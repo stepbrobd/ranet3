@@ -182,7 +182,11 @@ func (r *rows) timerHalfClosed(t *testing.T) {
 }
 
 // timerClosing closes the leaf's write side and withholds its acknowledgment
-// of the server's FIN, then checks the closing flow. The userspace adapter
+// of the server's FIN, then checks the closing flow. Where the backend
+// forwards, the server's acknowledgment of the leaf's FIN crosses the exit
+// before the server sends its own FIN, since connection tracking takes an
+// acknowledgment in LAST_ACK to TIME_WAIT, and one the FIN overtakes on the
+// way would end the closing phase before the reading. The userspace adapter
 // supplies untimed, so its four-minute floor is not checked here. In
 // userspace/closing_test.go, TestLastAckEndsWithoutAcknowledgments and
 // TestClosingEndsWithoutAcknowledgments check silent expiry, and
@@ -190,10 +194,14 @@ func (r *rows) timerHalfClosed(t *testing.T) {
 func (r *rows) timerClosing(t *testing.T) {
 	to := netip.AddrPortFrom(r.family.Server, closingPort)
 	leaf, server := r.connect(t, listen(t, r.network.Server, to), to, netip.AddrPort{})
+	back, handed := len(r.network.Back()), r.exit.handedCount()
 	if err := leaf.CloseWrite(); err != nil {
 		t.Fatal(err)
 	}
 	readToEnd(t, server, nil)
+	if !r.terminates {
+		r.acknowledged(t, back, handed, addrPort(leaf.LocalAddr()), to)
+	}
 	r.withhold(t, addrPort(leaf.LocalAddr()), addrPort(leaf.RemoteAddr()))
 	began := time.Now()
 	if err := server.CloseWrite(); err != nil {
@@ -330,6 +338,30 @@ func (r *rows) sendUnanswered(t *testing.T, in func(func() error) error, from ne
 	})
 	sent := []byte("never answered over " + r.family.Name)
 	return receiveFrom(t, udpReader(server), sent, func() { _, _ = conn.Write(sent) })
+}
+
+// acknowledged waits within stepBudget for a segment from server to leaf,
+// among the packets back from the back'th on, that carries nothing but an
+// acknowledgment of the last segment leaf handed the exit from the handed'th
+// packet on
+func (r *rows) acknowledged(t *testing.T, back, handed int, leaf, server netip.AddrPort) {
+	t.Helper()
+	end, _, ok := nextSequence(r.exit.handedSince(handed), leaf, server)
+	if !ok {
+		t.Fatalf("no segment from %s to %s reached the exit", leaf, server)
+	}
+	bare := func(packet []byte) bool {
+		p, ok := parse(packet)
+		// ACK set and FIN, SYN and RST clear, the bits 0x10, 0x01, 0x02 and 0x04
+		return ok && p.protocol == syscall.IPPROTO_TCP && p.src == server.Addr() && p.dst == leaf.Addr() && len(p.payload) >= 20 &&
+			binary.BigEndian.Uint16(p.payload) == server.Port() && binary.BigEndian.Uint16(p.payload[2:]) == leaf.Port() &&
+			p.payload[13]&0x17 == 0x10 && binary.BigEndian.Uint32(p.payload[8:]) == end && len(p.payload) == transportLength(p)
+	}
+	for deadline := time.Now().Add(stepBudget); !slices.ContainsFunc(r.network.Back()[back:], bare); time.Sleep(pollInterval) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no segment from %s acknowledging %d and carrying nothing else came back to %s within %s", server, end, leaf, stepBudget)
+		}
+	}
 }
 
 // withhold has the leaf's path lose each segment the leaf sends from from, to
