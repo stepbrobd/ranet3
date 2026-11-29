@@ -233,9 +233,8 @@ func (r *rows) arrived(t *testing.T, what string, read reader, match func(packet
 // and the acknowledgment it carries, from the last such segment of packets
 func nextSequence(packets [][]byte, from, to netip.AddrPort) (seq, ack uint32, ok bool) {
 	for _, packet := range packets {
-		p, parsed := parse(packet)
-		if !parsed || p.protocol != syscall.IPPROTO_TCP || p.src != from.Addr() || p.dst != to.Addr() || len(p.payload) < 20 ||
-			binary.BigEndian.Uint16(p.payload) != from.Port() || binary.BigEndian.Uint16(p.payload[2:]) != to.Port() {
+		p, carries := tcpSegment(packet, from, to)
+		if !carries {
 			continue
 		}
 		seq = binary.BigEndian.Uint32(p.payload[4:]) + uint32(len(p.payload)-transportLength(p))

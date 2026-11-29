@@ -58,7 +58,8 @@ const noTranslationPerEndpoint = "an external endpoint can name several leaves a
 // another writer's deletion of its table is the change it is held to notice
 // the second owner of its table is the antispoof filter, and the reload a host firewall's flush of the ruleset
 // another writer's masquerade is a nat chain at srcnat made after the exit's, or one below the exit's
-// the idle timers are each flow's conntrack entry as the namespace lists it
+// the idle timers are each flow's conntrack entry as the namespace lists it, and a close whose server's acknowledgment of
+// the leaf's FIN reaches the exit after the server's FIN leaves the entry in TIME_WAIT, as the arm records
 func TestKernelExitPassesTheExitBehaviorSuite(t *testing.T) {
 	// the frames across a stop fill the leaf's share, which forgetConntrack
 	// frees after them, so where the kernel lacks its module the step skips
@@ -119,6 +120,11 @@ func TestKernelExitPassesTheExitBehaviorSuite(t *testing.T) {
 		Reload:           reloadFirewall,
 		Masquerade:       masqueradeAsAnotherWriter,
 		Flows:            conntrackFlows,
+		ReorderedClose: &egresstest.Reordered{
+			Phase:  egresstest.NoPhase,
+			Timer:  2 * time.Minute,
+			Reason: "connection tracking takes an acknowledgment in LAST_ACK to TIME_WAIT without checking that it covers the later FIN, so the server's acknowledgment of the leaf's FIN arriving after the server's FIN moves the entry to TIME_WAIT while that FIN is unacknowledged, and the entry keeps the timeout of TIME_WAIT",
+		},
 	})
 }
 

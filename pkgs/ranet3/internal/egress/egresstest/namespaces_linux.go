@@ -178,6 +178,7 @@ func build(t testing.TB, owned bool, carrier *net.UDPConn) Network {
 		{"route the server", n.server, n.routeServer},
 		{"route the leaf", n.leaf, n.routeLeaf},
 		{"have the server drop a bare SYN to the simultaneous open's port", n.server, dropBareSYN},
+		{"have the server lose what it sends at the held hop limit but a FIN, a SYN or a reset", n.server, loseHeld},
 	} {
 		if err := step.where.Do(func() error {
 			netlink, err := netnstest.OpenNetlink()
@@ -638,6 +639,43 @@ func dropBareSYN(netnstest.Netlink) error {
 		return err
 	}
 	return conn.Batch([]nftables.Request{nftables.NewTable(unix.NFPROTO_INET, "suite"), input.Create(unix.NFPROTO_INET), rule})
+}
+
+// loseHeld has the server drop each TCP segment it sends at heldHops with none
+// of FIN, SYN and RST set, in a table of its own at the output hook, reading
+// the hop limit at its octet of the IPv4 header, RFC 791 section 3.1, and of
+// the IPv6 header, RFC 8200 section 3
+func loseHeld(netnstest.Netlink) error {
+	conn, err := nftables.Dial()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	output := nftables.Chain{Table: "held", Name: "output", Type: "filter", Hook: unix.NF_INET_LOCAL_OUT}
+	requests := []nftables.Request{nftables.NewTable(unix.NFPROTO_INET, "held"), output.Create(unix.NFPROTO_INET)}
+	for _, family := range []struct {
+		proto  uint8
+		offset uint32
+	}{{unix.NFPROTO_IPV4, 8}, {unix.NFPROTO_IPV6, 7}} {
+		rule, err := output.Rule(unix.NFPROTO_INET, "a segment sent at the held hop limit with no fin, syn or rst dropped", slices.Concat(
+			nftables.NFProto(family.proto),
+			nftables.MetaCompareValue(unix.NFT_META_L4PROTO, unix.NFT_CMP_EQ, []byte{unix.IPPROTO_TCP}),
+			[][]byte{
+				nftables.NetworkLoad(family.offset, 1),
+				nftables.Expression("cmp", nftables.Compare(unix.NFT_CMP_EQ, []byte{heldHops})),
+				// FIN, SYN and RST, the bits 0x01, 0x02 and 0x04 of octet 13, RFC 9293 section 3.1
+				nftables.TransportLoad(13, 1),
+				nftables.Bitwise([]byte{0x07}),
+				nftables.Expression("cmp", nftables.Compare(unix.NFT_CMP_EQ, []byte{0})),
+				nftables.Verdict(nftables.Drop),
+			},
+		))
+		if err != nil {
+			return err
+		}
+		requests = append(requests, rule)
+	}
+	return conn.Batch(requests)
 }
 
 // forward turns forwarding on in both families

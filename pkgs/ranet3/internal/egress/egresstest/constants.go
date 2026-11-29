@@ -43,6 +43,10 @@ const (
 	answeredFloor = 5 * time.Minute
 	// leftRounding is the second Flow.Left is rounded down to
 	leftRounding = time.Second
+	// heldHops is the hop limit the reordered close's server sends at, which no
+	// stack of the network sends at by default, so the server's side tells by it
+	// what it drops (Network)
+	heldHops = 32
 	// answeredAge is how long an answered UDP flow lasts before the leaf sends
 	// again, past the two seconds after which Linux's connection tracking keeps
 	// such a flow under its replied timeout rather than its unreplied one
@@ -104,6 +108,7 @@ const (
 	intoOpeningPort  = 10008
 	intoEchoID       = 10009
 	answeredPort     = 10010
+	reorderedPort    = 10014
 	ownAddressPort   = 10006
 	limitPort        = 10100
 	limitTCPPort     = 10101

@@ -148,6 +148,16 @@ type parsed struct {
 	payload  []byte
 }
 
+// tcpSegment is raw read where it carries a TCP segment from from to to
+func tcpSegment(raw []byte, from, to netip.AddrPort) (parsed, bool) {
+	p, ok := parse(raw)
+	if !ok || p.protocol != syscall.IPPROTO_TCP || p.src != from.Addr() || p.dst != to.Addr() || len(p.payload) < 20 ||
+		binary.BigEndian.Uint16(p.payload) != from.Port() || binary.BigEndian.Uint16(p.payload[2:]) != to.Port() {
+		return parsed{}, false
+	}
+	return p, true
+}
+
 func parse(raw []byte) (parsed, bool) {
 	whole, version := packet.Payload(raw)
 	switch version {

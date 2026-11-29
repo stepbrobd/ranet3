@@ -94,6 +94,9 @@ func (r *rows) timers(t *testing.T) {
 	t.Run("tcp holding data unacknowledged", r.timerUnacked)
 	t.Run("tcp half closed", r.timerHalfClosed)
 	t.Run("tcp closing", r.timerClosing)
+	if !r.terminates && r.class != None && r.exit.reordered != nil {
+		t.Run("tcp closing with the server's fin ahead of its acknowledgment", r.timerReordered)
+	}
 	t.Run("echo", r.timerEcho)
 	if r.terminates {
 		r.verdict()
@@ -209,6 +212,82 @@ func (r *rows) timerClosing(t *testing.T) {
 	}
 	readToEnd(t, leaf, nil)
 	r.keeps(t, began, timer{protocol: syscall.IPPROTO_TCP, from: r.family.Leaf, to: to, phase: Closing, floor: transitoryFloor, held: r.class != None})
+}
+
+// timerReordered closes as timerClosing does, but has the server's path lose
+// the server's acknowledgment of the leaf's FIN, then sends it from the server
+// once the server's FIN has crossed the exit, the order a path reordering the
+// two gives, so the server stays in LAST_ACK with its FIN unacknowledged. It
+// holds the backend to the phase and the timer its arm records
+// (Arm.ReorderedClose) exactly, so a change either way fails.
+func (r *rows) timerReordered(t *testing.T) {
+	to := netip.AddrPortFrom(r.family.Server, reorderedPort)
+	leaf, server := r.connect(t, listen(t, r.network.Server, to), to, netip.AddrPort{})
+	hops := ipv4.NewConn(server).SetTTL
+	if r.v6() {
+		hops = ipv6.NewConn(server).SetHopLimit
+	}
+	if err := hops(heldHops); err != nil {
+		t.Fatalf("have the server send at hop limit %d: %v", heldHops, err)
+	}
+	from, outside := addrPort(leaf.LocalAddr()), addrPort(server.RemoteAddr())
+	back, handed := len(r.network.Back()), r.exit.handedCount()
+	if err := leaf.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	readToEnd(t, server, nil)
+	end, _, ok := nextSequence(r.exit.handedSince(handed), from, to)
+	if !ok {
+		t.Fatalf("no segment from %s to %s reached the exit", from, to)
+	}
+	r.withhold(t, from, to)
+	began := time.Now()
+	if err := server.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	readToEnd(t, leaf, nil)
+	// the server's first segment back that acknowledges the leaf's FIN is its
+	// own FIN, which sets the bit 0x01
+	var fin []byte
+	for _, packet := range r.network.Back()[back:] {
+		if p, ok := tcpSegment(packet, to, from); ok && binary.BigEndian.Uint32(p.payload[8:]) == end {
+			fin = p.payload
+			break
+		}
+	}
+	switch {
+	case fin == nil:
+		t.Fatalf("no segment from %s acknowledging %d came back to %s", to, end, from)
+	case fin[13]&0x01 == 0:
+		t.Fatalf("the server's acknowledgment of the leaf's FIN came back to %s ahead of the server's FIN, where its path loses it", from)
+	}
+	seq := binary.BigEndian.Uint32(fin[4:])
+	sent := segment(to, outside, seq, end, 0x10, nil)
+	if _, err := r.serverIP(t, syscall.IPPROTO_TCP, r.family.Server).WriteToIP(sent[headerLength(sent):], &net.IPAddr{IP: outside.Addr().AsSlice()}); err != nil {
+		t.Fatalf("send the server's acknowledgment of the leaf's FIN to %s: %v", outside, err)
+	}
+	crossed := func(packet []byte) bool {
+		p, ok := tcpSegment(packet, to, from)
+		// ACK set and FIN, SYN and RST clear, the bits 0x10, 0x01, 0x02 and 0x04
+		return ok && p.payload[13]&0x17 == 0x10 && binary.BigEndian.Uint32(p.payload[4:]) == seq && binary.BigEndian.Uint32(p.payload[8:]) == end
+	}
+	for deadline := time.Now().Add(stepBudget); !slices.ContainsFunc(r.network.Back()[back:], crossed); time.Sleep(pollInterval) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no acknowledgment of the leaf's FIN sent from %s after its FIN came back to %s within %s", to, from, stepBudget)
+		}
+	}
+	recorded := r.exit.reordered
+	got := r.tracked(t, timer{protocol: syscall.IPPROTO_TCP, from: r.family.Leaf, to: to})
+	// a timer set since began lists at most what it was set to, and more than
+	// that less this
+	bound := time.Since(began) + leftRounding
+	if got.Phase != recorded.Phase {
+		t.Errorf("the backend holds the flow %s, want %s as its arm records", got.Phase, recorded.Phase)
+	}
+	if got.Left > recorded.Timer || got.Left+bound <= recorded.Timer {
+		t.Errorf("the backend keeps the flow idle %s more, want what is left of the %s its arm records", got.Left, recorded.Timer)
+	}
+	t.Logf("%s left, %s, as its arm records: %s", got.Left, got.Phase, recorded.Reason)
 }
 
 func (r *rows) timerEcho(t *testing.T) {
@@ -386,22 +465,9 @@ func (r *rows) withhold(t *testing.T, from, to netip.AddrPort) {
 // to its floor, its timer set last since began
 func (r *rows) keeps(t *testing.T, began time.Time, want timer) {
 	t.Helper()
-	flows, err := r.flows(r.exit.host)
-	if err != nil {
-		t.Fatalf("read the flows the backend tracks: %v", err)
-	}
+	got := r.tracked(t, want)
 	// what the timer was set to is below what it lists plus this
 	bound := time.Since(began) + leftRounding
-	i := slices.IndexFunc(flows, func(f Flow) bool {
-		if want.byLeaf {
-			return f.Protocol == want.protocol && f.From == netip.AddrPortFrom(want.from, want.to.Port())
-		}
-		return f.Protocol == want.protocol && f.From.Addr() == want.from && f.To == want.to
-	})
-	if i < 0 {
-		t.Fatalf("the backend tracks no flow of protocol %d from %s to %s among its %d", want.protocol, want.from, want.to, len(flows))
-	}
-	got := flows[i]
 	if got.Phase != want.phase {
 		t.Errorf("the backend holds the flow %s, want %s", got.Phase, want.phase)
 	}
@@ -412,6 +478,25 @@ func (r *rows) keeps(t *testing.T, began time.Time, want timer) {
 		t.Errorf("the backend keeps the flow idle %s more, which may reach the %s floor it keeps such a flow below", got.Left, want.floor)
 	}
 	t.Logf("%s left, %s", got.Left, got.Phase)
+}
+
+// tracked reads the flows the backend tracks and answers want's
+func (r *rows) tracked(t *testing.T, want timer) Flow {
+	t.Helper()
+	flows, err := r.flows(r.exit.host)
+	if err != nil {
+		t.Fatalf("read the flows the backend tracks: %v", err)
+	}
+	i := slices.IndexFunc(flows, func(f Flow) bool {
+		if want.byLeaf {
+			return f.Protocol == want.protocol && f.From == netip.AddrPortFrom(want.from, want.to.Port())
+		}
+		return f.Protocol == want.protocol && f.From.Addr() == want.from && f.To == want.to
+	})
+	if i < 0 {
+		t.Fatalf("the backend tracks no flow of protocol %d from %s to %s among its %d", want.protocol, want.from, want.to, len(flows))
+	}
+	return flows[i]
 }
 
 // keepsNone reads the flows the backend tracks until none is of protocol from

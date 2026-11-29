@@ -157,7 +157,9 @@ var Closed = func() <-chan struct{} {
 // built anew for each class so that no class meets another's state. The
 // server reads what the exit sends from any source, the leaf's own among
 // them, so a packet the exit leaves untranslated reaches it. The server's side
-// drops each SYN without ACK to simultaneousPort, the simultaneous open's.
+// drops each SYN without ACK to simultaneousPort, the simultaneous open's, and
+// each TCP segment it sends at heldHops with none of FIN, SYN and RST set,
+// which the reordered close's server sends at.
 type Network interface {
 	// Family is the network in IPv6 where v6 is set and in IPv4 where it is not
 	Family(v6 bool) Family
@@ -280,6 +282,16 @@ type Declared struct{ Reason, Row string }
 // as the page's first column names it
 type Missed struct{ Reason, LimitsRow string }
 
+// Reordered is the phase a backend is seen to read a connection in and the
+// idle timer it sets it to once the server's acknowledgment of the leaf's FIN
+// crosses the exit after the server's FIN, the leaf's last acknowledgment
+// lost, and the reason the backend keeps it so
+type Reordered struct {
+	Phase  Phase
+	Timer  time.Duration
+	Reason string
+}
+
 // Arm is a backend as the suite runs it. The suite holds every arm to all
 // six rows in both families, to carrying every protocol it can translate and
 // refusing those it cannot, to carrying no ICMP message RFC 5508 rules out, to
@@ -364,6 +376,10 @@ type Arm struct {
 	// Flows reads every flow the backend tracks on host, nil for a backend
 	// that cannot read how long it keeps each
 	Flows func(host Host) ([]Flow, error)
+	// ReorderedClose records what a backend that forwards keeps a connection
+	// it translates as in a reordered close, which the step holds it to
+	// exactly, nil for an arm the suite runs no reordered close for
+	ReorderedClose *Reordered
 }
 
 // Owner is a second owner of a backend's table, as Arm.Beside starts it
@@ -394,6 +410,9 @@ func (a Arm) check() error {
 	}
 	if m := a.MissesFlows; m != nil && (m.Reason == "" || m.LimitsRow == "") {
 		return errors.New("the arm declares its count misses flows without its reason and its limits row")
+	}
+	if c := a.ReorderedClose; c != nil && c.Reason == "" {
+		return errors.New("the arm records a reordered close without its reason")
 	}
 	return nil
 }
@@ -572,13 +591,14 @@ func (r *rows) steps(step func(name string, run func(*testing.T))) {
 // told
 type running struct {
 	egress.Exit
-	cfg     egress.Egress
-	host    Host
-	holds   func(Host) ([]string, error)
-	stopped func(egress.Status) bool
-	flows   func(Host) ([]Flow, error)
-	misses  *Missed
-	cancel  context.CancelFunc
+	cfg       egress.Egress
+	host      Host
+	holds     func(Host) ([]string, error)
+	stopped   func(egress.Status) bool
+	flows     func(Host) ([]Flow, error)
+	misses    *Missed
+	reordered *Reordered
+	cancel    context.CancelFunc
 	// closeMesh closes host.Lanes, and with it host.Done, for an arm that
 	// waits for it, nil for one that does not, and the backend was started for
 	// class on network
@@ -643,7 +663,7 @@ func start(t *testing.T, network Network, arm Arm, class Class, flows uint32) *r
 		t.Fatalf("the capability is refused: %v", err)
 	}
 	r := &running{cfg: cfg, host: network.Exit(), holds: arm.Holds, stopped: arm.Stopped, flows: arm.Flows, misses: arm.MissesFlows,
-		network: network, class: class, done: make(chan struct{})}
+		reordered: arm.ReorderedClose, network: network, class: class, done: make(chan struct{})}
 	if arm.Waits {
 		r.host.Done, r.closeMesh = r.host.Lanes.Done(), r.host.Lanes.Close
 	}
