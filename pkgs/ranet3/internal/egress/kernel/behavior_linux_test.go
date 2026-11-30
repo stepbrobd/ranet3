@@ -121,9 +121,10 @@ func TestKernelExitPassesTheExitBehaviorSuite(t *testing.T) {
 		Masquerade:       masqueradeAsAnotherWriter,
 		Flows:            conntrackFlows,
 		ReorderedClose: &egresstest.Reordered{
-			Phase:  egresstest.NoPhase,
-			Timer:  2 * time.Minute,
-			Reason: "connection tracking takes an acknowledgment in LAST_ACK to TIME_WAIT without checking that it covers the later FIN, so the server's acknowledgment of the leaf's FIN arriving after the server's FIN moves the entry to TIME_WAIT while that FIN is unacknowledged, and the entry keeps the timeout of TIME_WAIT",
+			Phase:         egresstest.NoPhase,
+			Timer:         4 * time.Minute,
+			FinalACKTaken: serverTookFinalACK,
+			Reason:        "connection tracking takes an acknowledgment in LAST_ACK to TIME_WAIT without checking that it covers the later FIN, so the server's acknowledgment of the leaf's FIN arriving after the server's FIN moves the entry to TIME_WAIT while that FIN is unacknowledged, and the entry keeps the timeout of TIME_WAIT",
 		},
 	})
 }
@@ -154,6 +155,26 @@ func udpLiteBefore71(t *testing.T, limits map[egresstest.Limit]egresstest.Declar
 		}
 	}
 	return limits
+}
+
+// serverTookFinalACK reads the server socket after it sent its FIN. Only the
+// final ACK can move it from LAST_ACK to CLOSE in this exchange.
+func serverTookFinalACK(server *net.TCPConn) (bool, error) {
+	raw, err := server.SyscallConn()
+	if err != nil {
+		return false, err
+	}
+	var info *unix.TCPInfo
+	var failed error
+	if err := raw.Control(func(fd uintptr) {
+		info, failed = unix.GetsockoptTCPInfo(int(fd), unix.IPPROTO_TCP, unix.TCP_INFO)
+	}); err != nil {
+		return false, err
+	}
+	if failed != nil {
+		return false, failed
+	}
+	return info.State == unix.BPF_TCP_CLOSE, nil
 }
 
 // phases is RFC 5382 section 5's phase of each TCP state conntrack lists:

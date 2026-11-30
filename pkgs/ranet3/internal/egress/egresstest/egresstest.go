@@ -290,6 +290,9 @@ type Reordered struct {
 	Phase  Phase
 	Timer  time.Duration
 	Reason string
+	// FinalACKTaken reports when the server socket has left LAST_ACK after
+	// taking the leaf's final ACK, not merely when the exit was handed it
+	FinalACKTaken func(*net.TCPConn) (bool, error)
 }
 
 // Arm is a backend as the suite runs it. The suite holds every arm to all
@@ -411,8 +414,8 @@ func (a Arm) check() error {
 	if m := a.MissesFlows; m != nil && (m.Reason == "" || m.LimitsRow == "") {
 		return errors.New("the arm declares its count misses flows without its reason and its limits row")
 	}
-	if c := a.ReorderedClose; c != nil && c.Reason == "" {
-		return errors.New("the arm records a reordered close without its reason")
+	if c := a.ReorderedClose; c != nil && (c.Reason == "" || c.FinalACKTaken == nil) {
+		return errors.New("the arm records a reordered close without its reason or a way to observe the server taking the final ACK")
 	}
 	return nil
 }

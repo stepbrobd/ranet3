@@ -214,12 +214,11 @@ func (r *rows) timerClosing(t *testing.T) {
 	r.keeps(t, began, timer{protocol: syscall.IPPROTO_TCP, from: r.family.Leaf, to: to, phase: Closing, floor: transitoryFloor, held: r.class != None})
 }
 
-// timerReordered closes as timerClosing does, but has the server's path lose
-// the server's acknowledgment of the leaf's FIN, then sends it from the server
-// once the server's FIN has crossed the exit, the order a path reordering the
-// two gives, so the server stays in LAST_ACK with its FIN unacknowledged. It
-// holds the backend to the phase and the timer its arm records
-// (Arm.ReorderedClose) exactly, so a change either way fails.
+// timerReordered sends the server's acknowledgment of the leaf's FIN behind
+// its FIN while the leaf's final ACK is lost. It then retransmits the server's
+// FIN and waits for the server to take the leaf's final ACK, checking the flow
+// at each crossing. It holds the backend to the phase and the timer its arm
+// records (Arm.ReorderedClose) exactly, so a change either way fails.
 func (r *rows) timerReordered(t *testing.T) {
 	to := netip.AddrPortFrom(r.family.Server, reorderedPort)
 	leaf, server := r.connect(t, listen(t, r.network.Server, to), to, netip.AddrPort{})
@@ -240,7 +239,7 @@ func (r *rows) timerReordered(t *testing.T) {
 	if !ok {
 		t.Fatalf("no segment from %s to %s reached the exit", from, to)
 	}
-	r.withhold(t, from, to)
+	release := r.withhold(t, from, to)
 	began := time.Now()
 	if err := server.CloseWrite(); err != nil {
 		t.Fatal(err)
@@ -288,6 +287,63 @@ func (r *rows) timerReordered(t *testing.T) {
 		t.Errorf("the backend keeps the flow idle %s more, want what is left of the %s its arm records", got.Left, recorded.Timer)
 	}
 	t.Logf("%s left, %s, as its arm records: %s", got.Left, got.Phase, recorded.Reason)
+	finPacket := segment(to, outside, seq, end, 0x11, nil)
+	sendFIN := func() {
+		t.Helper()
+		if _, err := r.serverIP(t, syscall.IPPROTO_TCP, r.family.Server).WriteToIP(finPacket[headerLength(finPacket):], &net.IPAddr{IP: outside.Addr().AsSlice()}); err != nil {
+			t.Fatalf("retransmit the server's FIN: %v", err)
+		}
+	}
+	for attempt := range 2 {
+		mark := len(r.network.Back())
+		handed := r.exit.handedCount()
+		began = time.Now()
+		sendFIN()
+		retransmitted := func(packet []byte) bool {
+			p, ok := tcpSegment(packet, to, from)
+			return ok && p.payload[13]&0x17 == 0x11 && binary.BigEndian.Uint32(p.payload[4:]) == seq
+		}
+		for deadline := time.Now().Add(stepBudget); !slices.ContainsFunc(r.network.Back()[mark:], retransmitted); time.Sleep(pollInterval) {
+			if time.Now().After(deadline) {
+				t.Fatal("the server's retransmitted FIN did not cross the exit")
+			}
+		}
+		got = r.tracked(t, timer{protocol: syscall.IPPROTO_TCP, from: r.family.Leaf, to: to})
+		if got.Phase != recorded.Phase || got.Left > recorded.Timer || got.Left+time.Since(began)+leftRounding <= recorded.Timer {
+			t.Errorf("after the server's retransmitted FIN the entry has %s left, %s, want the %s timer and %s", got.Left, got.Phase, recorded.Timer, recorded.Phase)
+		}
+		t.Logf("after the server's retransmitted FIN: %s left, %s", got.Left, got.Phase)
+		if attempt == 0 {
+			release()
+			continue
+		}
+		acknowledgedFIN := func(packet []byte) bool {
+			p, ok := tcpSegment(packet, from, to)
+			return ok && p.payload[13]&0x17 == 0x10 && binary.BigEndian.Uint32(p.payload[8:]) == seq+1
+		}
+		for deadline := time.Now().Add(stepBudget); !slices.ContainsFunc(r.exit.handedSince(handed), acknowledgedFIN); time.Sleep(pollInterval) {
+			if time.Now().After(deadline) {
+				t.Fatal("the leaf's final ACK did not reach the exit after the server's retransmitted FIN")
+			}
+		}
+		for deadline := time.Now().Add(stepBudget); ; time.Sleep(pollInterval) {
+			taken, err := recorded.FinalACKTaken(server)
+			if err != nil {
+				t.Fatalf("read the server's state after the leaf's final ACK: %v", err)
+			}
+			if taken {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("the server did not take the leaf's final ACK within %s", stepBudget)
+			}
+		}
+		got = r.tracked(t, timer{protocol: syscall.IPPROTO_TCP, from: r.family.Leaf, to: to})
+		if got.Phase != recorded.Phase || got.Left > recorded.Timer || got.Left+time.Since(began)+leftRounding <= recorded.Timer {
+			t.Errorf("after the leaf's final ACK the entry has %s left, %s, want the %s timer and %s", got.Left, got.Phase, recorded.Timer, recorded.Phase)
+		}
+		t.Logf("after the server took the leaf's final ACK: %s left, %s", got.Left, got.Phase)
+	}
 }
 
 func (r *rows) timerEcho(t *testing.T) {
@@ -443,9 +499,9 @@ func (r *rows) acknowledged(t *testing.T, back, handed int, leaf, server netip.A
 	}
 }
 
-// withhold has the leaf's path lose each segment the leaf sends from from, to
-// to where to is valid, from now until the test ends
-func (r *rows) withhold(t *testing.T, from, to netip.AddrPort) {
+// withhold has the leaf's path lose each TCP segment from from, restricted
+// to the destination to when to is valid, until release or test cleanup
+func (r *rows) withhold(t *testing.T, from, to netip.AddrPort) func() {
 	set := func(withheld func(packet []byte) bool) {
 		r.exit.mu.Lock()
 		defer r.exit.mu.Unlock()
@@ -458,7 +514,9 @@ func (r *rows) withhold(t *testing.T, from, to netip.AddrPort) {
 		}
 		return !to.IsValid() || p.dst == to.Addr() && binary.BigEndian.Uint16(p.payload[2:]) == to.Port()
 	})
-	t.Cleanup(func() { set(nil) })
+	release := func() { set(nil) }
+	t.Cleanup(release)
+	return release
 }
 
 // keeps reads the flows the backend tracks and holds want's to its phase and

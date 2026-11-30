@@ -6,6 +6,7 @@ package egresstest
 import (
 	"context"
 	"fmt"
+	"net"
 	"net/netip"
 	"slices"
 	"sync"
@@ -187,8 +188,10 @@ func TestArmRecordingAReorderedCloseWithoutItsReasonIsRefused(t *testing.T) {
 	if err := (Arm{Classes: []Class{Auto}, ReorderedClose: &Reordered{}}).check(); err == nil {
 		t.Error("an arm recording a reordered close without its reason was taken")
 	}
-	if err := (Arm{Classes: []Class{Auto}, ReorderedClose: &Reordered{Reason: "the platform's reason"}}).check(); err != nil {
-		t.Errorf("an arm recording a reordered close with its reason was refused: %v", err)
+	if err := (Arm{Classes: []Class{Auto}, ReorderedClose: &Reordered{
+		Reason: "the platform's reason", FinalACKTaken: func(*net.TCPConn) (bool, error) { return true, nil },
+	}}).check(); err != nil {
+		t.Errorf("an arm recording a reordered close with its reason and final ACK observation was refused: %v", err)
 	}
 }
 

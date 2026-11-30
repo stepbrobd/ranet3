@@ -72,11 +72,13 @@ const (
 	// keep establishedTimeout but holds data unacknowledged, has seen a zero
 	// window, or has spent its retransmissions
 	establishedFloor = 7440
-	// timeWaitTimeout and closeTimeout are the kernel's own, so a closed
-	// connection, which the per-source limit leaves out of its count, frees its
-	// entry when the host would
-	timeWaitTimeout = 120
-	closeTimeout    = 10
+	// timeWaitTimeout is four minutes for a translated flow in TIME_WAIT,
+	// including a reordered close while the server still awaits its FIN's ACK.
+	// A closed flow is outside the per-source count, so keeping every translated
+	// TIME_WAIT entry twice as long as the host does doubles its uncounted hold.
+	timeWaitTimeout = 240
+	// closeTimeout is the kernel's own short timeout for a closed connection
+	closeTimeout = 10
 	// udpUnrepliedTimeout is RFC 4787 REQ-5's two minutes for a flow the other
 	// side has not answered, and udpRepliedTimeout REQ-5c's five once it has
 	udpUnrepliedTimeout = 120
