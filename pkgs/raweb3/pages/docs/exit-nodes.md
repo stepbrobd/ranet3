@@ -286,7 +286,7 @@ NAT requirements allow:
 | TCP established                                                                           | 5 days                         |
 | TCP with 1 side closed, data unacknowledged, a window closed or its retransmissions spent | 2 hours 4 minutes              |
 | TCP closing, a FIN seen each way                                                          | 4 minutes                      |
-| TCP in TIME_WAIT                                                                          | 2 minutes                      |
+| TCP in TIME_WAIT                                                                          | 4 minutes                      |
 | TCP closed by a reset after a reply                                                       | 10 seconds                     |
 | TCP reset before any reply                                                                | none, the session ends at once |
 | an ICMP or ICMPv6 query                                                                   | 60 seconds                     |
@@ -302,6 +302,18 @@ gives the requirement behind each. They hold for as long as the host's
 connection tracking keeps the flow, and
 [what it evicts from a full table](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_core.c?id=940de590b839f71d6dc846160534bf202401b8b7#n1663)
 is the kernel's.
+
+The TIME_WAIT value also covers a reordered close in which the server's FIN
+crosses before its acknowledgment of the leaf's FIN. Conntrack can enter
+TIME_WAIT while the server still awaits an acknowledgment of its own FIN. The
+longer hold applies to every translated TCP flow in TIME_WAIT, not just
+reordered closes. Closed flows do not count toward a source's flow share. In a
+steady-state model without retransmissions, entries held equal the close rate
+times the TIME_WAIT timeout. At one close per second this is 120 entries for a
+120-second timeout or 240 entries for a 240-second timeout, an additional 120
+entries. These counts are modeled, not measured kernel memory, eviction, or
+sustained closes. Retransmissions restart the idle timer, and the host's total
+conntrack capacity still applies.
 
 Each family has a connection tracking timeout object for each protocol, named
 with the family's digit: `udp4`, `tcp4` and `icmp4` in IPv4, and `udp6`, `tcp6`
