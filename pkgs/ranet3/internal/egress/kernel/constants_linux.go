@@ -74,8 +74,9 @@ const (
 	establishedFloor = 7440
 	// timeWaitTimeout is four minutes for a translated flow in TIME_WAIT,
 	// including a reordered close while the server still awaits its FIN's ACK.
-	// A closed flow is outside the per-source count, so keeping every translated
-	// TIME_WAIT entry twice as long as the host does doubles its uncounted hold.
+	// A flow in TIME_WAIT or closed is outside the per-source count, so holding
+	// every translated TIME_WAIT entry twice the host's default 120 seconds
+	// doubles its uncounted hold at a fixed close rate.
 	timeWaitTimeout = 240
 	// closeTimeout is the kernel's own short timeout for a closed connection
 	closeTimeout = 10

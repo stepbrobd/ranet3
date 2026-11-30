@@ -183,10 +183,14 @@ func TestArmWithNoClassIsRefused(t *testing.T) {
 	}
 }
 
-// a reordered close is recorded with its reason, or Run refuses the arm
-func TestArmRecordingAReorderedCloseWithoutItsReasonIsRefused(t *testing.T) {
+// a reordered close is recorded with its reason and a final ACK observer, or
+// Run refuses the arm
+func TestArmRecordingAReorderedCloseWithoutItsReasonOrFinalACKObserverIsRefused(t *testing.T) {
 	if err := (Arm{Classes: []Class{Auto}, ReorderedClose: &Reordered{}}).check(); err == nil {
 		t.Error("an arm recording a reordered close without its reason was taken")
+	}
+	if err := (Arm{Classes: []Class{Auto}, ReorderedClose: &Reordered{Reason: "the platform's reason"}}).check(); err == nil {
+		t.Error("an arm recording a reordered close without its final ACK observer was taken")
 	}
 	if err := (Arm{Classes: []Class{Auto}, ReorderedClose: &Reordered{
 		Reason: "the platform's reason", FinalACKTaken: func(*net.TCPConn) (bool, error) { return true, nil },
