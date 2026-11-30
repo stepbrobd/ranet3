@@ -2540,12 +2540,13 @@ endpoints have terminated their half of the connection by sending a FIN packet."
 So an idle translated connection is kept 4 minutes while it opens, counted from
 its first SYN, and 5 days once established. It is kept 2 hours 4 minutes while
 one side alone has closed, and while data it carried is unacknowledged, a window
-is closed or its retransmissions are spent. The host can drop a half-closed flow
-after about 2 minutes and one with data unacknowledged after 5 minutes. With a
-FIN seen each way the exit keeps it 4 minutes in LAST_ACK. A connection closed
-by a reset after a reply is kept 10 seconds, the kernel's own. RFC 5382 section
-5 leaves handling of resets unspecified. A reset before any reply ends the
-session at once.
+is closed or its retransmissions are spent.
+[The host's TCP conntrack](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_proto_tcp.c?id=940de590b839f71d6dc846160534bf202401b8b7)
+can drop a half-closed flow after 1 to 2 minutes and one with data
+unacknowledged after 5 minutes. With a FIN seen each way the exit keeps it 4
+minutes in LAST_ACK. A connection closed by a reset after a reply is kept 10
+seconds, the kernel's own. RFC 5382 section 5 leaves handling of resets
+unspecified. A reset before any reply ends the session at once.
 
 RFC 5382 section 5 also leaves TIME_WAIT unspecified and exempts it from the
 transitory idle-timeout floor. The exit keeps every translated TCP flow in
