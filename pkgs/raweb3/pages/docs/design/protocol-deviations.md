@@ -2540,14 +2540,21 @@ endpoints have terminated their half of the connection by sending a FIN packet."
 So an idle translated connection is kept 4 minutes while it opens, counted from
 its first SYN, and 5 days once established. It is kept 2 hours 4 minutes while
 one side alone has closed, and while data it carried is unacknowledged, a window
-is closed or its retransmissions are spent, the states in which the host's
-timeouts would drop it after 5 minutes. With a FIN seen each way it is kept 4
-minutes in LAST_ACK. A reordered acknowledgment can move the exit's entry to
-TIME_WAIT while the server still awaits an acknowledgment of its FIN. The exit
-keeps that entry, and every other translated entry in TIME_WAIT, 4 minutes. A
-connection closed by a reset after a reply is kept 10 seconds, the kernel's own,
-which the requirement leaves unspecified. A reset before any reply ends the
+is closed or its retransmissions are spent. The host can drop a half-closed flow
+after about 2 minutes and one with data unacknowledged after 5 minutes. With a
+FIN seen each way the exit keeps it 4 minutes in LAST_ACK. A connection closed
+by a reset after a reply is kept 10 seconds, the kernel's own. RFC 5382 section
+5 leaves handling of resets unspecified. A reset before any reply ends the
 session at once.
+
+RFC 5382 section 5 also leaves TIME_WAIT unspecified and exempts it from the
+transitory idle-timeout floor. The exit keeps every translated TCP flow in
+TIME_WAIT 4 minutes, including a reordered close whose conntrack entry
+[can enter TIME_WAIT](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/net/netfilter/nf_conntrack_proto_tcp.c?id=940de590b839f71d6dc846160534bf202401b8b7)
+while the server still awaits its FIN's acknowledgment. This value answers no
+RFC 5382 section 5 requirement. RFC 7857 section 2 Figure 1 depicts a connection
+after both FINs on the transitory timer. That is a reading for this reordered
+close, not a conformance finding from its 4-minute value.
 
 The kernel does not renew an opening connection's timeout on a retransmitted
 SYN, so an attempt whose SYNs go unanswered is forgotten 4 minutes after the
