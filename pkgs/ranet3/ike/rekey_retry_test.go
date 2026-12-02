@@ -1072,7 +1072,7 @@ func testRefusalReadAfterAnAdoptionSettlesTheRekey(t *testing.T) {
 	request := requested(t, s, done, CREATE_CHILD_SA)
 	candidate := &ikeContext{suite: suite, spiI: 31, spiR: 32, responder: true, unconfirmed: true}
 	s.stateMu.Lock()
-	s.collision = candidate
+	s.collision, s.crossing = candidate, candidate
 	s.localRekey.peerNonce, s.localRekey.peerResponseNonce = bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{2}, 32)
 	s.stateMu.Unlock()
 	if !s.peerDeletedIKE(old) {
@@ -1220,6 +1220,7 @@ func testRefusalOnTheHeldCandidateIsRecordedOnceThisEndReplacesIt(t *testing.T) 
 	s.stateMu.Lock()
 	s.localRekey = local
 	s.retainCollisionLocked(candidate)
+	s.crossing = candidate
 	mid := candidate.nextPeerMID
 	header := Header{SPIInitiator: candidate.spiI, SPIResponder: candidate.spiR, ExchangeType: CREATE_CHILD_SA, MessageID: mid, Flags: FlagInitiator}
 	s.stateMu.Unlock()

@@ -585,7 +585,7 @@ func (s *Session) peerDeletedIKE(ctx *ikeContext) bool {
 	case ctx != s.current:
 		s.stateMu.Unlock()
 		return true
-	case s.collision != nil && !s.collision.ownDelete && s.localRekey != nil && s.localRekey.old == ctx:
+	case s.collision != nil && s.crossing == s.collision && !s.collision.ownDelete && s.localRekey != nil && s.localRekey.old == ctx:
 		// a rekey that decided it lost writes the line itself once stateMu is released
 		logged := !s.localRekey.lost
 		s.localRekey.adopted = true

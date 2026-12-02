@@ -48,7 +48,7 @@ func testLosingLocalIKERekeyAcceptsDeleteResponse(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.stateMu.Lock()
-	s.collision = winner
+	s.collision, s.crossing = winner, winner
 	s.localRekey.peerNonce = bytes.Repeat([]byte{2}, 32)
 	s.localRekey.peerResponseNonce = bytes.Repeat([]byte{2}, 32)
 	s.stateMu.Unlock()
@@ -385,7 +385,7 @@ func testOneSidedIKERekeyCollisionAdoptsPeersSA(t *testing.T) {
 	s.ownIKESPI(peerSA.localSPI)
 	// Only this end noticed: the peer's new SA is held as the collision
 	// candidate while this end's own rekey is still outstanding.
-	s.collision = peerSA
+	s.collision, s.crossing = peerSA, peerSA
 	s.localRekey = &ikeRekey{old: old, nonce: make([]byte, 32)}
 
 	if !s.peerDeletedIKE(old) {
@@ -405,6 +405,68 @@ func testOneSidedIKERekeyCollisionAdoptsPeersSA(t *testing.T) {
 	assertLocalSPI(t, s, peerSA.localSPI, true)
 	_ = mux.Close()
 	assertLocalSPI(t, s, peerSA.localSPI, false)
+}
+
+// a loser retained from an earlier crossing must not survive the current SA's Delete by becoming the winner of a later lineage
+func TestLaterRekeyCannotAdoptEarlierCrossingLoser(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		mux, _ := lifecycleMuxes(t)
+		first := &ikeContext{spiI: 11, spiR: 12}
+		loser := &ikeContext{spiI: 21, spiR: 22}
+		second := &ikeContext{spiI: 31, spiR: 32}
+		local := &ikeRekey{old: second}
+		s := &Session{mux: mux, old: first, current: second, collision: loser, localRekey: local}
+		if s.peerDeletedIKE(second) {
+			t.Fatal("the current SA's Delete kept a session alive on an earlier crossing's loser")
+		}
+		if s.current != second || s.collision != loser || local.adopted {
+			t.Fatal("the earlier crossing's loser was promoted into the next lineage")
+		}
+	})
+}
+
+func TestLaterIKERekeyKeepsEarlierLoserUntilItsDelete(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		mux, _ := lifecycleMuxes(t)
+		suite := SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, PRFID: PRF_HMAC_SHA2_256, DHGroup: DH_CURVE25519}
+		first := &ikeContext{suite: suite, spiI: 11, spiR: 12}
+		loser := &ikeContext{suite: suite, spiI: 21, spiR: 22, responder: true}
+		second := &ikeContext{suite: suite, spiI: 31, spiR: 32, skD: make([]byte, 32)}
+		s := seamed(&Session{mux: mux, old: first, collision: loser, current: second,
+			suites: func() Suites { return classicalLists }, requests: make(chan *localRequest, 1)})
+		done := rekeying(s)
+		create := requested(t, s, done, CREATE_CHILD_SA)
+		dh, err := GenerateDH(DH_CURVE25519)
+		if err != nil {
+			t.Fatal(err)
+		}
+		create.result <- requestResult{inner: []RawPayload{
+			{Type: PayloadSA, Body: EncodeSA([]Proposal{{Number: 1, Protocol: ProtoIKE,
+				SPI: binary.BigEndian.AppendUint64(nil, 42), Transforms: []Transform{
+					{Type: TransEncr, ID: ENCR_AES_GCM_16, KeyLengthBits: 128},
+					{Type: TransPRF, ID: PRF_HMAC_SHA2_256}, {Type: TransDH, ID: DH_CURVE25519},
+				}}})},
+			{Type: PayloadNonce, Body: bytes.Repeat([]byte{1}, 32)},
+			{Type: PayloadKE, Body: EncodeKE(DH_CURVE25519, dh.PublicBytes())},
+		}}
+		deletion := requested(t, s, done, INFORMATIONAL)
+		if deletion.context != second {
+			deletion.result <- requestResult{err: errors.New("stop invalid Delete")}
+			_ = ended(t, s, done)
+			t.Fatal("the second rekey deleted its candidate instead of the SA it replaced")
+		}
+		deletion.result <- requestResult{}
+		if err := ended(t, s, done); err != nil {
+			t.Fatal(err)
+		}
+		replacement := s.current
+		if replacement == second || replacement == loser || s.collision != loser {
+			t.Fatal("the second lineage did not keep its own winner and the earlier loser")
+		}
+		if !s.peerDeletedIKE(loser) || s.current != replacement || s.collision != nil {
+			t.Fatal("the earlier loser's Delete changed the second lineage")
+		}
+	})
 }
 
 // the peer's Delete of an IKE SA is taken by the slot that holds it: a retained SA is retired, an SA no slot holds changes nothing, the current SA gives way to the peer's candidate while this end's own rekey of it runs, and the current SA in any other state ends the session
@@ -475,6 +537,9 @@ func TestPeerDeleteOfAnIKESAIsTakenByItsSlot(t *testing.T) {
 			before, deleted := test.held(sa(11), sa(21), sa(31), own, sa(51))
 			events := &recorder{}
 			s := &Session{mux: mux, current: before.current, old: before.old, collision: before.collision, localRekey: before.local, events: events.record}
+			if before.local != nil && before.local.old == deleted && test.want != nil && before.collision != nil {
+				s.crossing = before.collision
+			}
 			if before.old != nil {
 				s.recovery.replaced = before.old
 			}
@@ -552,7 +617,7 @@ func testPeerDeleteOnOneSidedCollisionKeepsSessionOpen(t *testing.T) {
 	suite := SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, PRFID: PRF_HMAC_SHA2_256}
 	old := &ikeContext{suite: suite, spiI: spiI, spiR: spiR, skei: make([]byte, 20), sker: make([]byte, 20)}
 	peerSA := &ikeContext{suite: suite, spiI: 31, spiR: 32, responder: true}
-	s := &Session{mux: mux, current: old, collision: peerSA, localRekey: &ikeRekey{old: old, nonce: make([]byte, 32)}}
+	s := &Session{mux: mux, current: old, collision: peerSA, crossing: peerSA, localRekey: &ikeRekey{old: old, nonce: make([]byte, 32)}}
 	if err := mux.RegisterIKE(spiI); err != nil {
 		t.Fatal(err)
 	}
