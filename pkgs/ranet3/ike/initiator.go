@@ -877,6 +877,9 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 				return false
 			}
 			if m.find(PayloadSA) != nil {
+				if m.Header.SPIResponder == 0 {
+					return false
+				}
 				// RFC 7296 section 2.21.1: "In an IKE_SA_INIT exchange, any error notification causes the exchange to fail."
 				// section 2.21.1: "Because all error notifications are completely unauthenticated, the recipient should continue trying for some time before giving up."
 				// a notify that does not decode may be one

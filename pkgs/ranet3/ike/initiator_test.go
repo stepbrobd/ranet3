@@ -1967,14 +1967,20 @@ func initialAnswer(t *testing.T, request *Message) (*Message, SASuite, *DHKeyPai
 	return answer, suite, dh
 }
 
-// dialInitialAnswer returns the initiator's refusal of the IKE_SA_INIT answer shaped by the caller
-func dialInitialAnswer(t *testing.T, shape func([]RawPayload) []RawPayload) error {
+// dialInitialAnswer sends the IKE_SA_INIT answer shaped by the caller and returns the dial result.
+func dialInitialAnswer(t *testing.T, shape func([]RawPayload) []RawPayload, zeroSPI ...bool) error {
 	t.Helper()
+	budget := answerBudget
+	if len(zeroSPI) != 0 && zeroSPI[0] {
+		budget = 5 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), budget)
+	defer cancel()
 	peer := listenPeer(t)
 	addr := peer.LocalAddr().(*net.UDPAddr)
 	peerLoop(t, peer, func() {
 		buf := make([]byte, 4096)
-		if err := peer.SetReadDeadline(time.Now().Add(answerBudget)); err != nil {
+		if err := peer.SetReadDeadline(time.Now().Add(budget)); err != nil {
 			t.Error(err)
 			return
 		}
@@ -1990,17 +1996,63 @@ func dialInitialAnswer(t *testing.T, shape func([]RawPayload) []RawPayload) erro
 		}
 		answer, _, _ := initialAnswer(t, request)
 		answer.Payloads = shape(answer.Payloads)
+		expectedSPI := answer.Header.SPIResponder
+		if len(zeroSPI) != 0 && zeroSPI[0] {
+			answer.Header.SPIResponder = 0
+			if _, err := peer.WriteToUDP(withNonESPMarker(answer.Encode()), from); err != nil {
+				t.Error(err)
+				return
+			}
+			answer.Header.SPIResponder = expectedSPI
+		}
 		if _, err := peer.WriteToUDP(withNonESPMarker(answer.Encode()), from); err != nil {
 			t.Error(err)
+			return
+		}
+		if len(zeroSPI) != 0 && zeroSPI[0] {
+			_ = peer.SetReadDeadline(time.Now().Add(budget))
+			for {
+				n, _, err := peer.ReadFromUDP(buf)
+				if err != nil {
+					t.Errorf("no IKE_AUTH on the valid responder SPI: %v", err)
+					return
+				}
+				if n <= 4 {
+					continue
+				}
+				header, err := decodeHeader(buf[4:n])
+				if err != nil || header.ExchangeType != IKE_AUTH {
+					continue
+				}
+				if header.SPIResponder != expectedSPI {
+					t.Errorf("IKE_AUTH used responder SPI %016x, want %016x from the valid answer", header.SPIResponder, expectedSPI)
+				}
+				cancel()
+				return
+			}
 		}
 	})
-	ctx, cancel := context.WithTimeout(t.Context(), answerBudget)
-	defer cancel()
-	session, err := InitiateContext(ctx, PeerConfig{Hub: listenHub(t), RemoteAddr: addr.IP, RemotePort: addr.Port})
+	cfg := PeerConfig{Hub: listenHub(t), RemoteAddr: addr.IP, RemotePort: addr.Port}
+	if len(zeroSPI) != 0 && zeroSPI[0] {
+		_, private, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.Local, cfg.Remote, cfg.LocalPrivateKey = identity.MustParse("testorg/client:2"), identity.MustParse("testorg/server:1"), private
+	}
+	session, err := InitiateContext(ctx, cfg)
 	if session != nil {
 		session.mux.Close()
 	}
 	return err
+}
+
+// A zero-SPI success is discarded, and the next valid answer owns the IKE_AUTH exchange.
+func TestInitiatorRejectsSuccessfulInitWithZeroResponderSPI(t *testing.T) {
+	err := dialInitialAnswer(t, func(payloads []RawPayload) []RawPayload { return payloads }, true)
+	if err == nil {
+		t.Fatal("the initiator accepted a successful INIT reply with zero responder SPI")
+	}
 }
 
 // TestSendRecvIgnoresUnauthenticatedErrorNotify verifies the RFC 7815 section 2.1
