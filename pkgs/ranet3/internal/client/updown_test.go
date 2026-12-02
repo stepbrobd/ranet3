@@ -85,7 +85,7 @@ func downable(t *testing.T, dir string) (*Client, *switchRecord, *switchRecord) 
 	return c, reconciler, translator
 }
 
-func TestUpRestoresDownFlagWhenSourcedEnableFails(t *testing.T) {
+func TestUpRetainsDownFlagWhenSourcedEnableFails(t *testing.T) {
 	c, _, _ := downable(t, t.TempDir())
 	if _, err := c.Down(context.Background()); err != nil {
 		t.Fatal(err)
@@ -106,18 +106,20 @@ func TestUpRestoresDownFlagWhenSourcedEnableFails(t *testing.T) {
 		t.Fatalf("failed sourced up left the node active: result %v, error %v, down %v, toggles %v", result, err, c.downSince.Load(), calls)
 	}
 	if _, err := os.Stat(flagOf(c)); err != nil {
-		t.Fatalf("failed sourced up did not restore the persistent down flag: %v", err)
+		t.Fatalf("failed sourced up did not retain the persistent down flag: %v", err)
 	}
 }
 
-func TestDownRepairsFlagAfterRefusedUpCouldNotRestoreIt(t *testing.T) {
+// A refused admission cannot rely on writing a flag after its state directory
+// becomes unwritable, since a restart must still observe the original down.
+func TestRefusedUpRetainsDurableDownWhenFlagCannotBeRestored(t *testing.T) {
 	dir := t.TempDir()
 	c, _, _ := downable(t, dir)
 	if _, err := c.Down(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	since := c.Status().Down.Since
-	failure := errors.New("sourced admission refused")
+	failure := errors.New("admission refused")
 	c.SetReconciler(Reconciler{Enable: func(on bool) error {
 		if on {
 			c.stateDir = filepath.Join(dir, "missing", "state")
@@ -129,8 +131,39 @@ func TestDownRepairsFlagAfterRefusedUpCouldNotRestoreIt(t *testing.T) {
 		t.Fatalf("refused up: %v", err)
 	}
 	c.stateDir = dir
+	restarted := writable(t)
+	if err := restarted.SetStateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if status := restarted.Status().Down; status == nil || !status.Since.Equal(since) {
+		t.Errorf("restart after refused up reports %+v, want down since %s", status, since)
+	}
+}
+
+func TestDownRepairsMissingFlagAfterRefusedUp(t *testing.T) {
+	dir := t.TempDir()
+	c, _, _ := downable(t, dir)
+	if _, err := c.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	since := c.Status().Down.Since
+	failure := errors.New("sourced admission refused")
+	c.SetReconciler(Reconciler{Enable: func(on bool) error {
+		if on {
+			if err := os.Remove(filepath.Join(dir, downFlag)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			c.stateDir = filepath.Join(dir, "missing", "state")
+			return failure
+		}
+		return nil
+	}})
+	if _, err := c.Up(context.Background()); !errors.Is(err, failure) {
+		t.Fatalf("refused up: %v", err)
+	}
+	c.stateDir = dir
 	if _, err := os.Stat(flagOf(c)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("failed restoration left flag status %v, want absent", err)
+		t.Fatalf("externally removed flag has status %v, want absent", err)
 	}
 	if _, err := c.Down(context.Background()); err != nil {
 		t.Fatalf("down did not repair durable intent: %v", err)
@@ -187,9 +220,9 @@ func (h *heldSessions) adopt(t testing.TB, c *Client, path string) *ike.Session 
 	return sess
 }
 
-// down writes its flag before it stops anything, and up takes it away before it starts anything
+// down writes its flag before it stops anything, and up takes it away after admission, before it starts dialing
 // the flag holds the moment the status reports, and each session is told once with its Babel neighbor gone
-func TestFlagIsWrittenBeforeDownActsAndRemovedBeforeUpActs(t *testing.T) {
+func TestFlagIsWrittenBeforeDownActsAndRemovedAfterUpAdmission(t *testing.T) {
 	c, reconciler, translator := downable(t, t.TempDir())
 	sessions := holdSessions(c)
 	gateway := sessions.adopt(t, c, "example/gateway:1@0")
@@ -229,8 +262,8 @@ func TestFlagIsWrittenBeforeDownActsAndRemovedBeforeUpActs(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, record := range map[string]*switchRecord{"reconciler": reconciler, "translator": translator} {
-		if on, flagged := record.calls(); !slices.Equal(on, []bool{false, true}) || !slices.Equal(flagged, []bool{true, false}) {
-			t.Errorf("up told the %s %v with the flag there %v, want a start once the flag was gone", name, on, flagged)
+		if on, flagged := record.calls(); !slices.Equal(on, []bool{false, true}) || !slices.Equal(flagged, []bool{true, true}) {
+			t.Errorf("up told the %s %v with the flag there %v, want the flag retained through admission", name, on, flagged)
 		}
 	}
 	c.dialersMu.Lock()
