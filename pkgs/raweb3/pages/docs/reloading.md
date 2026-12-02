@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies without dropping a session, and what needs a restart."
 created: 2026-09-12
-updated: 2026-11-29
+updated: 2026-12-02
 order: 70
 ---
 
@@ -81,6 +81,11 @@ withdraws the policy after read-back. When both old and new keys exist, a
 different normalized sourced ID refuses the reload with
 `config: cap.table.sourced id changed, restart to apply`. An omitted ID and an
 equal explicit derived ID compare equal.
+
+The [sourced mirror budget](design/limits.md#kernel-routes) is reserved from
+configuration alone. An over-budget load or reload fails with
+`cap.table.sourced mirror expansion` before kernel changes. A refused reload
+keeps the previous configuration and running delivery, with no partial table.
 
 ## Sessions the trust document no longer admits
 
