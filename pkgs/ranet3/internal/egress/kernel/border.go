@@ -1216,8 +1216,8 @@ func (f *BorderFilter) countDrops(installed []Installed, desired []BorderRule) e
 	return now
 }
 
-// setReady logs and records the filter's readiness when it moved, with detail
-// saying why it is not ready
+// setReady publishes readiness to status and debug before it emits a change,
+// with detail saying why it is not ready
 func (f *BorderFilter) setReady(ok bool, detail string) { f.setReadyAt(ok, detail, slog.LevelWarn) }
 
 // stopping records the filter not ready at a stop, which is no fault, so it
@@ -1229,14 +1229,20 @@ func (f *BorderFilter) stopping() {
 
 // setReadyAt is setReady logging a transition to not ready at level
 func (f *BorderFilter) setReadyAt(ok bool, detail string, level slog.Level) {
+	wasReady, wasUnready := f.ready, f.unready
+	f.ready = ok
 	f.unready = ""
 	if !ok {
 		f.unready = detail
 	}
-	if ok == f.ready {
+	if ok != wasReady || f.unready != wasUnready {
+		stats := f.Stats()
+		stats.Ready, stats.Unready = ok, f.unready
+		f.stats.Store(&stats)
+	}
+	if ok == wasReady {
 		return
 	}
-	f.ready = ok
 	if ok {
 		slog.Info("antispoof filter ready", "where", f.Where())
 	} else {

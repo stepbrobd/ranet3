@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1067,6 +1068,49 @@ func TestAnotherWritersChangeTakesTheBorderDownUntilThePassRestoresIt(t *testing
 	}
 	if got, want := readyMoves(bus), []string{"true", "false", "true"}; !slices.Equal(got, want) {
 		t.Errorf("the antispoof filter's readiness moved %q, want %q", got, want)
+	}
+}
+
+// A change signal makes status and debug not ready before the pass can read
+// the changed chains, then both become ready when that pass repairs them
+func TestBorderChangePublishesReadinessBeforeReadback(t *testing.T) {
+	bus := events.New()
+	be := &fakeBorder{changed: make(chan struct{}, 1)}
+	f, err := startBorderFilter(overlay(t), borderRuntime(bus), be)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := f.Stats()
+	f.sweep = lateSweep
+	entered, resume := make(chan struct{}), make(chan struct{})
+	var paused atomic.Bool
+	f.rt.Sets = func(*egress.Border) egress.BorderSets {
+		if !paused.Swap(true) {
+			close(entered)
+			<-resume
+		}
+		return egress.BorderSets{}
+	}
+	runBorder(t, f)
+	release := sync.OnceFunc(func() { close(resume) })
+	t.Cleanup(release)
+	be.mu.Lock()
+	be.held = nil
+	be.mu.Unlock()
+	be.changed <- struct{}{}
+	select {
+	case <-entered:
+	case <-time.After(PassWait):
+		t.Fatal("the change did not wake a pass")
+	}
+	stats, debug := f.Stats(), f.Debug()
+	if stats.Ready || debug.Ready || stats.Unready != "another writer changed its table" || debug.Unready != stats.Unready || stats.At != before.At || stats.Installed != before.Installed {
+		t.Errorf("before readback status is %+v and debug readiness is %v (%q), want not ready with the previous pass's counts", stats, debug.Ready, debug.Unready)
+	}
+	release()
+	waitForPass(t, bus, "changed")
+	if stats, debug := f.Stats(), f.Debug(); !stats.Ready || !debug.Ready || stats.Unready != "" || debug.Unready != "" {
+		t.Errorf("after repair status is ready %v (%q), debug ready %v (%q)", stats.Ready, stats.Unready, debug.Ready, debug.Unready)
 	}
 }
 
