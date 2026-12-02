@@ -27,7 +27,7 @@ import (
 )
 
 // syncPeers starts a dialer for every pair dials names and stops the rest, and off the mesh stops every one
-// it reports the dialers it stopped, which a reload leaves to end on their own and a sweep waits for
+// it reports the dialers it stopped, which a reload and a sweep wait for
 func (c *Client) syncPeers() (stopped []*dialer) {
 	c.dialersMu.Lock()
 	defer c.dialersMu.Unlock()
@@ -213,7 +213,9 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	assigned := assignedAddresses(cfg)
 	c.speaker.SetAssigned(assigned)
 	c.Mesh.SetTunAddresses(assigned)
-	c.syncPeers()
+	for _, stopped := range c.syncPeers() {
+		<-stopped.done
+	}
 	c.speaker.SetConfig(cfg.Babel())
 	if old.Link.Listen != cfg.Link.Listen {
 		closed := c.syncResponder()

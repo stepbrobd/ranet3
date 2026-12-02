@@ -1622,6 +1622,30 @@ func TestReloadLeavesTheDialersAFreshStartRuns(t *testing.T) {
 	}
 }
 
+func TestReloadWaitsForCanceledDialCleanup(t *testing.T) {
+	m := newReloadMesh(t)
+	c := m.client(t, m.document(t), nil)
+	stopped := make(chan struct{})
+	done := make(chan struct{})
+	c.dialersMu.Lock()
+	c.dialers["example/b@0"] = &dialer{cancel: func() { close(stopped) }, done: done}
+	c.dialersMu.Unlock()
+	signedSuccessor(t, m.cfg.Auth.Trust, c.serving.Load().held, m.document(t, "example/b"))
+	returned := make(chan error, 1)
+	go func() { returned <- c.ReloadFrom(m.configPath) }()
+	<-stopped
+	select {
+	case err := <-returned:
+		close(done)
+		t.Fatalf("reload returned before canceled dial cleanup: %v", err)
+	case <-time.After(queuedWait):
+	}
+	close(done)
+	if err := <-returned; err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A reload that restores what a dialer was giving up on leaves a dialer at the
 // path, as a fresh start on the restored document runs one. The test holds the
 // lock of the underlay records, which the dialer takes after its refusal and
