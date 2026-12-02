@@ -2250,10 +2250,9 @@ func (k *stolenKernel) AddRoute(route Route) error {
 	return err
 }
 
-// A staged start keeps a 5110 only on a route of the pass at the prefix itself for every source that its own listing and writes
-// show standing, and adds one only where its reread of the routes shows such a route too: a 5110 that stands beside a
-// source-specific route at its prefix alone, or beside the mesh's route there whose add failed, goes, and one the start lacks stays
-// out where another writer deleted the mesh's route ahead of the reread, a source-specific route at the prefix notwithstanding
+// A staged start keeps a 5110 only on a standing route for every source.
+// Nondefault sourced entries neither enter the ordinary table nor justify a
+// 5110. A failed or stolen ordinary route also leaves that lookup withdrawn.
 func TestStagedStartKeepsA5110OnlyOnARouteForEverySourceThatStands(t *testing.T) {
 	busy := errors.New("netlink says no")
 	source := prefix("2001:db8:9::/48")
@@ -2299,8 +2298,8 @@ func TestStagedStartKeepsA5110OnlyOnARouteForEverySourceThatStands(t *testing.T)
 				k.failAdd[mesh] = busy
 			}
 			_ = r.reconcile()
-			if c.sourced && !k.has(Route{Destination: c.at, Source: source, Metric: routeMetric(c.at, false)}) {
-				t.Fatalf("the source-specific route at %s does not stand: %v", c.at, k.snapshot())
+			if c.sourced && k.has(Route{Destination: c.at, Source: source, Metric: routeMetric(c.at, false)}) {
+				t.Fatalf("the excluded source-specific route at %s entered the ordinary table", c.at)
 			}
 			if k.holdsAny([]Rule{lookup}) {
 				t.Errorf("after the start's pass %s stands, want it gone", lookup)
