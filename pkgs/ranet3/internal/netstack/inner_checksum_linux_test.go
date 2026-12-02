@@ -212,6 +212,47 @@ func TestBadIPv4HeaderInGROBatchNeverReachesLocalSocket(t *testing.T) {
 	expectNoDatagram("GRO batch")
 }
 
+// An empty datagram in a flow must reach the socket between its neighbors,
+// even when the writer could otherwise coalesce the two nonempty packets.
+func TestEmptyUDPDatagramKeepsHostArrivalOrder(t *testing.T) {
+	for _, version := range []int{4, 6} {
+		t.Run(fmt.Sprintf("ipv%d", version), func(t *testing.T) {
+			m := checksumMesh(t, version)
+			sock := checksumUDPListener(t, version)
+			empty := checksumUDP(version, 2)
+			empty = empty[:len(empty)-8]
+			iphLen := 20
+			if version == 4 {
+				binary.BigEndian.PutUint16(empty[2:], uint16(len(empty)))
+				binary.BigEndian.PutUint16(empty[10:], 0)
+				binary.BigEndian.PutUint16(empty[10:], ^uint16(packet.Sum(0, empty[:20])))
+			} else {
+				iphLen = 40
+				binary.BigEndian.PutUint16(empty[4:], uint16(len(empty)-40))
+			}
+			binary.BigEndian.PutUint16(empty[iphLen+4:], 8)
+			binary.BigEndian.PutUint16(empty[iphLen+6:], 0)
+			sum := ^uint16(packet.Sum(pseudoSum(empty, iphLen, 17), empty[iphLen:]))
+			if sum == 0 {
+				sum = 0xffff
+			}
+			binary.BigEndian.PutUint16(empty[iphLen+6:], sum)
+
+			checksumDelivery(t, m, version, checksumUDP(version, 1), empty, checksumUDP(version, 3))
+			buf := make([]byte, 16)
+			for i, want := range [][]byte{bytes.Repeat([]byte{1}, 8), nil, bytes.Repeat([]byte{3}, 8)} {
+				if err := sock.SetReadDeadline(time.Now().Add(deliveryTimeout)); err != nil {
+					t.Fatal(err)
+				}
+				n, _, err := sock.ReadFromUDP(buf)
+				if err != nil || !bytes.Equal(buf[:n], want) {
+					t.Fatalf("datagram %d: read %x, error %v, want %x", i, buf[:n], err, want)
+				}
+			}
+		})
+	}
+}
+
 func TestBadInnerChecksumNeverReachesASocket(t *testing.T) {
 	for _, version := range []int{4, 6} {
 		for _, protocol := range []string{"Tcp", "Udp"} {
