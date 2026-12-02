@@ -133,6 +133,7 @@ func (b *Bus) Recorded(match Match, window time.Duration) []control.Event {
 
 // Subscribe is Recorded and a subscription to every later event match takes
 // a ring that wraps before its copy is read marks the lost backlog before any event is returned
+// the count is ring-level and may include records a filter would exclude, since overwritten records are gone
 func (b *Bus) Subscribe(match Match, window time.Duration) ([]control.Event, *Subscription) {
 	sub := &Subscription{bus: b, match: match, queue: make(chan control.Delivery, queueSize)}
 	b.mu.Lock()
