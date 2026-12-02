@@ -308,6 +308,9 @@ func (s *Session) negotiateChild(old *ChildSA, generation uint64) error {
 	deleted, err := s.requestLocked(INFORMATIONAL, []RawPayload{{Type: PayloadD, Body: EncodeDelete(Delete{Protocol: ProtoESP, SPIs: [][]byte{oldLocalSPI}})}})
 	// RFC 7296 section 1.4.1 on a Delete that crosses the peer's own: "In that case, the responses MUST NOT include Delete payloads for the deleted SAs, since that would result in duplicate deletion and could in theory delete the wrong SA."
 	retireErr := s.retireChild(old.RemoteSPI)
+	if retireErr != nil {
+		s.ChildFailed(retireErr)
+	}
 	if err != nil && retireErr != nil {
 		return childRetirementError{fmt.Errorf("ike: retire replaced Child SA: %w, and its Delete failed: %w", retireErr, err)}
 	}
