@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -24,13 +25,14 @@ import (
 // configured is a file the config names, by its field
 type configured struct{ field, path string }
 
-// wait is the start's wait for the key and the trust document its config names. Each look reads the config again, so the
-// build takes the file as the wait last read it.
+// wait is the start's wait for the key and for a trust document when no stored
+// snapshot is present. Each look reads the config again, so the build takes
+// the file as the wait last read it.
 type wait struct {
-	path string
-	load func(string) (*config.Config, error)
-	mu   sync.Mutex
-	cfg  *config.Config
+	path, store string
+	load        func(string) (*config.Config, error)
+	mu          sync.Mutex
+	cfg         *config.Config
 	// files holds each file of the last look, true while it is missing and false once its stat failed otherwise
 	files map[configured]bool
 	ended bool
@@ -39,7 +41,7 @@ type wait struct {
 // await waits until no file the config names is missing, and reports false where asked ends the wait first. The control
 // socket, bound before it, answers through the wait meanwhile and stays bound for the node's server.
 func (d *daemon) await(load func(string) (*config.Config, error), asked <-chan struct{}) (bool, error) {
-	w := &wait{path: d.opts.configPath, load: load, cfg: d.cfg}
+	w := &wait{path: d.opts.configPath, store: filepath.Join(d.opts.stateDir, "trust.store"), load: load, cfg: d.cfg}
 	if !w.look() {
 		return true, nil
 	}
@@ -78,6 +80,14 @@ func (w *wait) look() (missing bool) {
 		_, err := os.Stat(f.path)
 		switch {
 		case errors.Is(err, fs.ErrNotExist):
+			if f.field == "auth.trust" {
+				// The node verifies the store and the offer together. A present
+				// but invalid store must refuse the start rather than wait.
+				if _, storeErr := os.Stat(w.store); !errors.Is(storeErr, fs.ErrNotExist) {
+					w.files[f] = false
+					continue
+				}
+			}
 			if !waiting {
 				slog.Warn("waiting for a file the config names to exist", "field", f.field, "path", f.path)
 			}

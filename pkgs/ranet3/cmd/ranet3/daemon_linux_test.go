@@ -899,6 +899,63 @@ func TestDaemonWarnsOfTheReloadItRefuses(t *testing.T) {
 	leftNothing(t, f, was)
 }
 
+func TestDaemonRestartsFromStoredTrustWithoutUsableOffer(t *testing.T) {
+	claimNamespace(t)
+	for _, offer := range []string{"absent", "unverifiable"} {
+		t.Run(offer, func(t *testing.T) {
+			f := writeDaemon(t, leafCaps)
+			was := before(t)
+			var bus atomic.Pointer[events.Bus]
+			code := runAsync(f, watched(&bus))
+			waitTill(t, "first start", func() bool { return recorded(&bus, "daemon.started") != 0 })
+			signalSelf(t, syscall.SIGTERM)
+			if got := exited(t, code); got != 0 {
+				t.Fatalf("first daemon exited %d", got)
+			}
+			store := filepath.Join(f.opts.stateDir, "trust.store")
+			if info, err := os.Stat(store); err != nil || info.Size() == 0 {
+				t.Fatalf("first start did not persist trust: %v, %v", info, err)
+			}
+			configuration, err := config.Load(f.opts.configPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch offer {
+			case "absent":
+				if err := os.Remove(configuration.Auth.Trust); err != nil {
+					t.Fatal(err)
+				}
+			case "unverifiable":
+				if err := os.WriteFile(configuration.Auth.Trust, []byte("not signed"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bus.Store(nil)
+			dials := f.dials.Load()
+			code = runAsync(f, watched(&bus))
+			stopped := false
+			t.Cleanup(func() {
+				if !stopped {
+					signalSelf(t, syscall.SIGTERM)
+					_ = exited(t, code)
+				}
+			})
+			waitTill(t, "stored-trust restart", func() bool { return recorded(&bus, "daemon.started") != 0 })
+			status, err := control.Dial(f.opts.controlPath).Status()
+			if err != nil || status.Trust == nil || status.Trust.Height == nil || *status.Trust.Height != 1 {
+				t.Errorf("stored-trust restart status: %+v, %v", status.Trust, err)
+			}
+			waitTill(t, "stored-trust restart dial", func() bool { return f.dials.Load() > dials })
+			signalSelf(t, syscall.SIGTERM)
+			if got := exited(t, code); got != 0 {
+				t.Errorf("stored-trust daemon exited %d", got)
+			}
+			stopped = true
+			leftNothing(t, f, was)
+		})
+	}
+}
+
 // A running sourced node refuses an oversized reload before changing any
 // policy, then removes its own sourced rules when only that key leaves.
 func TestDaemonSourcedReloadRefusalAndKeyOnlyRemoval(t *testing.T) {
