@@ -754,6 +754,9 @@ func (c *Config) Validate() error {
 		if err := c.Cap.Table.Sourced.Refuse(c.sourcedLimits()); err != nil {
 			return err
 		}
+		if err := c.ReconcilerTable().RefuseSourcedExpansion(c.Routes().Announced()); err != nil {
+			return err
+		}
 	}
 	return c.validateAcrossCapabilities()
 }

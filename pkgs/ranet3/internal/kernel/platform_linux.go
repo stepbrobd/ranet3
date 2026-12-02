@@ -44,7 +44,11 @@ type netlinkPlatform struct {
 	sourced atomic.Pointer[Sourced]
 	// The initial pair limit is fixed at admission. Later links add refusal
 	// without withdrawing already admitted pairs.
-	sourcedStarted bool
+	sourcedStarted  bool
+	sourcedVerified bool
+	// sourcedPeers journals unguarded owned admissions and writes whose
+	// acknowledgement or readback may be lost. Only the reconcile loop uses it.
+	sourcedPeers []Rule
 
 	table   Table
 	rt      Runtime
@@ -108,9 +112,10 @@ func newPlatform(t Table, rt Runtime) (platform, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("kernel: look up interface %s: %w", rt.Interface, err)
 	}
+	p := &netlinkPlatform{table: t, rt: rt, index: tun.index, conn: conn}
+	p.sourced.Store(t.Sourced)
 	if t.Sourced != nil {
-		probe := &netlinkPlatform{table: t, index: tun.index, conn: conn}
-		if err := probe.preflightSourcedOccupancy(t, rt.Interface); err != nil {
+		if err := p.preflightSourcedOccupancy(t, rt.Interface); err != nil {
 			_ = conn.Close()
 			return nil, err
 		}
@@ -119,8 +124,6 @@ func newPlatform(t Table, rt Runtime) (platform, error) {
 		_ = conn.Close()
 		return nil, fmt.Errorf("kernel: promote secondary addresses on %s: %w", rt.Interface, err)
 	}
-	p := &netlinkPlatform{table: t, rt: rt, index: tun.index, conn: conn}
-	p.sourced.Store(t.Sourced)
 	monitor, err := newRouteMonitor(uint32(t.ID), t.Proto, tun.index, conn.socket.Pid(), &p.sourced)
 	if err != nil {
 		_ = conn.Close()

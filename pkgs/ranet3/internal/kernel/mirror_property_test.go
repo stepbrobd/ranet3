@@ -138,6 +138,9 @@ func sectionOneThree(entries []mirrorEntry, overlay []schema.Prefix, carved []ne
 			continue
 		}
 		route := Route{Destination: d, Source: entry.source}
+		if entry.source.Bits() == 0 {
+			route.Source = netip.Prefix{}
+		}
 		switch {
 		case entry.value == learned && counts(d) && (exit || !capture):
 			// a learned route that counts, on an exit or while capture is not allowed

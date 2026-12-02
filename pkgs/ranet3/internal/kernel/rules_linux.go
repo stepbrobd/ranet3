@@ -157,6 +157,7 @@ func (p *netlinkPlatform) SourcedRules() ([]DumpedRule, error) {
 			out = append(out, rule)
 		}
 	}
+	p.rememberSourcedPeers(out)
 	return out, nil
 }
 

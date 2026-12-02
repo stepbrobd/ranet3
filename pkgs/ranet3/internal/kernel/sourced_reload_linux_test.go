@@ -49,6 +49,8 @@ func (p *sourcedTransactionPlatform) AddRule(rule Rule) error {
 		return err
 	}
 	conn := p.source.conn.(*sourcedMirrorConn)
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
 	conn.rules = append(conn.rules, netlink.Message{Kind: unix.RTM_NEWRULE, Data: p.source.ruleMessage(rule)})
 	return nil
 }
@@ -57,6 +59,8 @@ func (p *sourcedTransactionPlatform) DelRule(rule Rule) error {
 		return err
 	}
 	conn := p.source.conn.(*sourcedMirrorConn)
+	conn.mu.Lock()
+	defer conn.mu.Unlock()
 	for i, message := range conn.rules {
 		held, ok := decodeDumpedRule(message)
 		if ok && sourcedExactShape(held, rule, p.source.table.Proto) {

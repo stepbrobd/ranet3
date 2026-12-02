@@ -7,6 +7,7 @@ package kernel
 
 import (
 	"cmp"
+	"iter"
 	"maps"
 	"net/netip"
 	"slices"
@@ -85,20 +86,22 @@ func sourcedPeerRules(destinations []schema.Prefix, networks map[netip.Prefix]st
 // only a part of it intersects a named destination. The table's later lookup
 // must still see broader peer, hold and source-specific entries as written.
 // Original defaults and their derived cover members authorize no pair.
-func sourcedMirrors(destinations []schema.Prefix, desired []Route) []Route {
-	var mirrored []Route
-	for _, route := range desired {
-		if !route.Destination.IsValid() || !route.Destination.Addr().Is6() || route.Destination.Bits() == 0 || route.Cover {
-			continue
-		}
-		for _, destination := range destinations {
-			if route.Destination.Overlaps(destination.Prefix) {
-				mirrored = append(mirrored, route)
-				break
+func sourcedMirrors(destinations []schema.Prefix, desired []Route) iter.Seq[Route] {
+	return func(yield func(Route) bool) {
+		for _, route := range desired {
+			if !route.Destination.IsValid() || !route.Destination.Addr().Is6() || route.Destination.Bits() == 0 || route.Cover {
+				continue
+			}
+			for _, destination := range destinations {
+				if route.Destination.Overlaps(destination.Prefix) {
+					if !yield(route) {
+						return
+					}
+					break
+				}
 			}
 		}
 	}
-	return mirrored
 }
 
 // sourcedExpectedDump is the full shape of one rule we request. Matching a

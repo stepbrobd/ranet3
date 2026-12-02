@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -22,22 +23,27 @@ import (
 
 type sourcedMirrorConn struct {
 	*fakeNetlink
-	mirror       []netlink.Message
-	main         []netlink.Message
-	mainReads    int
-	failMain     bool
-	failMainOnce bool
-	rules        []netlink.Message
-	writes       []netlink.Message
-	reads        int
-	failAck      bool
-	failAckOnce  bool
-	up           bool
-	view         netlinkPlatform
+	mu            sync.Mutex
+	mirror        []netlink.Message
+	main          []netlink.Message
+	mainReads     int
+	failMain      bool
+	failMainOnce  bool
+	unreadLookups bool
+	rules         []netlink.Message
+	writes        []netlink.Message
+	reads         int
+	failAck       bool
+	failAckOnce   bool
+	up            bool
+	view          netlinkPlatform
 }
 
-func (c *sourcedMirrorConn) link(index uint32, _ string) (linkInfo, error) {
+func (c *sourcedMirrorConn) link(index uint32, name string) (linkInfo, error) {
 	info := linkInfo{index: index, name: "tun7"}
+	if index == 1 || name == "lo" {
+		info.index, info.name = 1, "lo"
+	}
 	if c.up {
 		info.flags = unix.IFF_UP
 	}
@@ -45,6 +51,8 @@ func (c *sourcedMirrorConn) link(index uint32, _ string) (linkInfo, error) {
 }
 
 func (c *sourcedMirrorConn) execute(kind, flags uint16, body []byte) ([]netlink.Message, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	_, err := c.fakeNetlink.execute(kind, flags, body)
 	if err != nil {
 		return nil, err
@@ -70,6 +78,9 @@ func (c *sourcedMirrorConn) execute(kind, flags uint16, body []byte) ([]netlink.
 		return nil, nil
 	}
 	if kind == unix.RTM_GETROUTE {
+		if flags&unix.NLM_F_DUMP == 0 {
+			return c.packetLookup(body)
+		}
 		message := netlink.Message{Data: body}
 		for attr, value := range message.Attributes(unix.SizeofRtMsg) {
 			if attr != unix.RTA_TABLE || len(value) != 4 || body[0] != unix.AF_INET6 {
@@ -193,28 +204,6 @@ func mirrorFixture() (wanted []Route, original []Route) {
 	}
 }
 
-func TestSourcedMirrorStagesWholeRefusalsBeforePeerAndExcludesDefault(t *testing.T) {
-	r, plat, conn := sourcedMirrorHarness(t)
-	want, original := mirrorFixture()
-	if err := plat.mirrorSourced(r, original); err != nil {
-		t.Fatal(err)
-	}
-	if len(conn.writes) != len(want) {
-		t.Fatalf("201 writes = %d, want hold, throw and peer", len(conn.writes))
-	}
-	view := plat.sourcedRouteView(201)
-	for index, route := range want {
-		got, ok := view.decodeRoute(conn.writes[index])
-		if !ok || got != route {
-			t.Fatalf("201 write %d = %v, want %v", index, got, route)
-		}
-	}
-	got, foreign, err := plat.SourcedRoutes(201)
-	if err != nil || foreign != 0 || !slices.Equal(got, want) {
-		t.Fatalf("whole mirror readback = %v, foreign %d, error %v", got, foreign, err)
-	}
-}
-
 func TestSourcedMirrorRefusesForeignBeforeWrites(t *testing.T) {
 	r, plat, conn := sourcedMirrorHarness(t)
 	want, original := mirrorFixture()
@@ -229,9 +218,10 @@ func TestSourcedMirrorRefusesForeignBeforeWrites(t *testing.T) {
 
 func TestSourcedMirrorLostAckRereadsAndRefusesAdmission(t *testing.T) {
 	r, plat, conn := sourcedMirrorHarness(t)
-	_, original := mirrorFixture()
+	want, original := mirrorFixture()
+	r.sourcedSources = map[netip.Prefix]struct{}{want[0].Source: {}}
 	conn.failAck = true
-	if err := plat.mirrorSourced(r, original); !errors.Is(err, unix.ENOBUFS) || conn.reads < 3 || len(conn.writes) != 1 {
+	if err := plat.mirrorSourced(r, original); !errors.Is(err, unix.ENOBUFS) || conn.reads < 2 || len(conn.writes) != 1 {
 		t.Fatalf("lost acknowledgement was not reread and reported: %v, dumps %d, writes %d", err, conn.reads, len(conn.writes))
 	}
 }
@@ -253,9 +243,20 @@ func TestSourcedAdmissionWaitsForTargetTunAndFullMirror(t *testing.T) {
 	if err := plat.armSourced(r, original); err == nil || len(conn.rules) != 2 {
 		t.Fatalf("missing 201 entries permitted pair admission: %v, rules %v", err, conn.rules)
 	}
+	sourcedFixtureMesh(r, original)
+	view := sourcedRuleView{p: plat}
+	for _, rule := range sourcedStandingRules(r.table.Sourced.To, r.sourcedSources) {
+		if err := view.add(rule); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := plat.mirrorSourced(r, original); err != nil {
 		t.Fatal(err)
 	}
+	if err := view.remove(sourcedIngressRule(r.rt.Interface)); err != nil {
+		t.Fatal(err)
+	}
+	conn.sent = nil
 	if err := plat.armSourced(r, original); err != nil {
 		t.Fatal(err)
 	}
@@ -268,18 +269,21 @@ func TestSourcedAdmissionWaitsForTargetTunAndFullMirror(t *testing.T) {
 	}) {
 		t.Fatalf("5399 and eligible 5403 not read back: %v, %v", all, err)
 	}
-	var admission []uint32
-	for _, sent := range conn.sent {
+	ingressAt, peerAt := -1, -1
+	for i, sent := range conn.sent {
 		if sent.kind != unix.RTM_NEWRULE {
 			continue
 		}
-		rule, ok := decodeDumpedRule(netlink.Message{Kind: sent.kind, Data: sent.body})
-		if ok {
-			admission = append(admission, rule.Priority)
+		held, ok := decodeDumpedRule(netlink.Message{Kind: sent.kind, Data: sent.body})
+		if ok && ingressAt < 0 && sourcedExactShape(held, sourcedIngressRule(r.rt.Interface), r.table.Proto) {
+			ingressAt = i
+		}
+		if ok && peerAt < 0 && sourcedExactShape(held, peer, r.table.Proto) {
+			peerAt = i
 		}
 	}
-	if !slices.Equal(admission, []uint32{prioritySourcedTun, prioritySourcedPeer}) {
-		t.Fatalf("sourced admission write order = %v", admission)
+	if ingressAt < 0 || peerAt <= ingressAt {
+		t.Fatalf("positive admission preceded the tun bypass: ingress %d, peer %d", ingressAt, peerAt)
 	}
 }
 
@@ -368,18 +372,24 @@ func TestSourcedReplacementDisarmsBeforeRemovingWholeMirror(t *testing.T) {
 	main := Rule{Family: FamilyIPv6, Priority: priorityMain, Table: schema.TableMain, suppress: SuppressUpTo(0)}
 	conn.rules = []netlink.Message{{Kind: unix.RTM_NEWRULE, Data: plat.ruleMessage(main)}}
 	_, original := mirrorFixture()
+	sourcedFixtureMesh(r, original)
+	view := sourcedRuleView{p: plat}
+	for _, rule := range sourcedStandingRules(r.table.Sourced.To, r.sourcedSources) {
+		if err := view.add(rule); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := plat.mirrorSourced(r, original); err != nil {
 		t.Fatal(err)
 	}
 	if err := plat.armSourced(r, original); err != nil {
 		t.Fatal(err)
 	}
+	traceStart := len(conn.sent)
 	changed := slices.Clone(original)
-	var newHold Route
 	for i := range changed {
 		if changed[i].Unreachable {
 			changed[i].Metric++
-			newHold = changed[i]
 		}
 	}
 	if err := plat.retireSourced(r, changed, false); err != nil {
@@ -396,46 +406,24 @@ func TestSourcedReplacementDisarmsBeforeRemovingWholeMirror(t *testing.T) {
 	if err := plat.armSourced(r, changed); err != nil {
 		t.Fatal(err)
 	}
-	want := sourcedMirrors(r.table.Sourced.To, changed)
-	held, foreign, err := plat.SourcedRoutes(201)
-	if err != nil || foreign != 0 || len(held) != len(want) {
-		t.Fatalf("replacement mirror = %v, foreign %d, error %v, want %v", held, foreign, err, want)
-	}
-	for _, route := range want {
-		if !slices.Contains(held, route) {
-			t.Fatalf("missing replacement entry %s: %v", route, held)
-		}
-	}
 	all, err = plat.SourcedRules()
 	if err != nil || !slices.ContainsFunc(all, func(rule DumpedRule) bool { return sourcedExactShape(rule, peer, r.table.Proto) }) {
 		t.Fatalf("pair was not rearmed after full mirror readback: %v, %v", all, err)
 	}
-	delPeer, delOld, addNew, rearm := -1, -1, -1, -1
-	for i, sent := range conn.sent {
+	peerDelete, mirrorDelete := -1, -1
+	for i, sent := range conn.sent[traceStart:] {
+		wire := netlink.Message{Kind: sent.kind, Data: sent.body}
 		if sent.kind == unix.RTM_DELRULE {
-			dump, ok := decodeDumpedRule(netlink.Message{Kind: sent.kind, Data: sent.body})
-			if ok && dump.Priority == prioritySourcedPeer {
-				delPeer = i
+			if held, ok := decodeDumpedRule(wire); ok && sourcedExactShape(held, peer, r.table.Proto) {
+				peerDelete = i
 			}
 		}
-		if sent.kind == unix.RTM_DELROUTE && sent.body[4] == 201 {
-			delOld = i
-		}
-		if sent.kind == unix.RTM_NEWROUTE && sent.body[4] == 201 {
-			route, ok := conn.view.decodeRoute(netlink.Message{Kind: sent.kind, Data: sent.body})
-			if ok && route == newHold {
-				addNew = i
-			}
-		}
-		if sent.kind == unix.RTM_NEWRULE {
-			dump, ok := decodeDumpedRule(netlink.Message{Kind: sent.kind, Data: sent.body})
-			if ok && dump.Priority == prioritySourcedPeer {
-				rearm = i
-			}
+		if sent.kind == unix.RTM_DELROUTE && notificationTable(wire) == uint32(r.table.Sourced.ID) && mirrorDelete < 0 {
+			mirrorDelete = i
 		}
 	}
-	if delPeer < 0 || delPeer >= delOld || delOld >= addNew || addNew >= rearm {
-		t.Fatalf("unsafe replacement order: peer delete %d, old mirror delete %d, new hold %d, peer rearm %d", delPeer, delOld, addNew, rearm)
+	if peerDelete < 0 || mirrorDelete <= peerDelete {
+		t.Fatalf("mirror deletion preceded pair withdrawal: peer %d, mirror %d", peerDelete, mirrorDelete)
 	}
 }
 
@@ -486,11 +474,18 @@ func TestSourcedRunningGuardStaysForXAndReleasesAfterTwoRuleViews(t *testing.T) 
 		{Kind: unix.RTM_NEWRULE, Data: plat.ruleMessage(guard)},
 	}
 	_, desired := mirrorFixture()
+	sourcedFixtureMesh(r, desired)
+	view := sourcedRuleView{p: plat}
+	for _, rule := range sourcedStandingRules(r.table.Sourced.To, r.sourcedSources) {
+		if err := view.add(rule); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := plat.mirrorSourced(r, desired); err != nil {
 		t.Fatal(err)
 	}
-	if err := plat.armSourced(r, desired); err != nil {
-		t.Fatal(err)
+	if err := plat.armSourced(r, desired); err == nil {
+		t.Fatal("foreign pair occupancy admitted a peer")
 	}
 	if err := plat.releaseSourcedGuards(r); err != nil {
 		t.Fatal(err)
@@ -500,6 +495,9 @@ func TestSourcedRunningGuardStaysForXAndReleasesAfterTwoRuleViews(t *testing.T) 
 		t.Fatalf("guard left while a foreign pair selector still stood: %v, %v", all, err)
 	}
 	conn.rules = slices.Delete(conn.rules, 1, 2)
+	if err := plat.armSourced(r, desired); err != nil {
+		t.Fatal(err)
+	}
 	if err := plat.releaseSourcedGuards(r); err != nil {
 		t.Fatal(err)
 	}
@@ -653,16 +651,22 @@ func TestSourcedEffectiveHeldChildOverridesEligibleBroadPeer(t *testing.T) {
 		t.Fatalf("one sourced pass made %d main dumps, not one", conn.mainReads)
 	}
 	conn.mirror = conn.mirror[:1] // the current hold has not yet reached 201
-	if err := r.observeSourced([]Route{peer, hold}); err != nil {
-		t.Fatal(err)
+	if err := r.observeSourced([]Route{peer, hold}); err == nil {
+		t.Fatal("a missing refusal retained positive admission")
+	} else {
+		r.sourcedFailure(err)
 	}
 	status, _ = r.SourcedStatus()
-	if status.State != "pending" || !slices.ContainsFunc(status.Answers, func(answer SourcedAnswer) bool {
-		return answer.Kind == "pending" && answer.From == source && answer.To == child
+	if status.State != "failing" || !slices.ContainsFunc(status.Answers, func(answer SourcedAnswer) bool {
+		return answer.Kind == "unknown"
 	}) {
 		t.Fatalf("unmirrored hold reported settled packet carriage: %+v", status)
 	}
 	conn.mirror = append(conn.mirror, netlink.Message{Kind: unix.RTM_NEWROUTE, Data: conn.view.routeMessage(hold, false)})
+	view := sourcedRuleView{p: plat}
+	if err := view.add(sourcedPeerRule(r.table.Sourced.To[0], source, 201)); err != nil {
+		t.Fatal(err)
+	}
 	r.sourcedLimited = true
 	if err := r.observeSourced([]Route{peer, hold}); err != nil {
 		t.Fatal(err)

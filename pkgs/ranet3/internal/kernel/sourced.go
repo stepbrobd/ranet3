@@ -118,12 +118,31 @@ func (t Table) refuseSourcedCapacity(network func() NetworkState, announced []ne
 	if t.Sourced == nil {
 		return nil
 	}
+	if err := t.RefuseSourcedExpansion(announced); err != nil {
+		return err
+	}
 	destinations := len(t.Sourced.To)
 	pairs := destinations * len(t.sourcedSources(network, announced))
 	if destinations <= sourcedPairLimit && pairs <= sourcedPairLimit {
 		return nil
 	}
 	return sourcedCapacityError(destinations, pairs)
+}
+
+// RefuseSourcedExpansion reserves the complete mirror and its rebuild anchors
+// using only accepted configuration, before reading or writing kernel state.
+func (t Table) RefuseSourcedExpansion(announced []netip.Prefix) error {
+	if t.Sourced == nil {
+		return nil
+	}
+	sources := len(t.sourcedSources(nil, announced))
+	cells := uint64(len(t.Sourced.To)) * uint64(max(1, sources))
+	slots := (max(2, cells) + 1) * meshRouteKeys
+	if slots <= sourcedTableBudget {
+		return nil
+	}
+	return fmt.Errorf("kernel: cap.table.sourced mirror expansion needs %d route slots (limit %d): %w",
+		slots, sourcedTableBudget, sourcedCapacityError(len(t.Sourced.To), len(t.Sourced.To)*sources))
 }
 
 // PreflightSourcedStartup reads capacity and reserved ownership before the

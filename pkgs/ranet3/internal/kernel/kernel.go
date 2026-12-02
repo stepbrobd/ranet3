@@ -1609,19 +1609,25 @@ func (r *Reconciler) settle(ctx context.Context, changed, notify <-chan struct{}
 // diagnostic reports is the error Run logged rather than part of it: a
 // node whose rules fail on every pass would otherwise answer `ranet3 status`
 // with a clean route count and no error at all.
-func (r *Reconciler) reconcile() error {
+func (r *Reconciler) reconcile() (err error) {
 	started := time.Now()
+	defer func() {
+		if err != nil && r.table.Sourced != nil {
+			if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok {
+				err = errors.Join(err, disarm.disarmSourcedPeers(r))
+			}
+		}
+		r.recordPass(err, time.Since(started))
+	}()
 	if r.table.Sourced != nil && r.trigger == "enable" {
 		preflight, ok := r.plat.(interface {
 			preflightSourcedOccupancy(Table, string) error
 		})
 		if !ok {
 			err := fmt.Errorf("kernel: sourced occupancy preflight is unavailable on %s", r.Where())
-			r.recordPass(err, time.Since(started))
 			return err
 		}
 		if err := preflight.preflightSourcedOccupancy(r.table, r.rt.Interface); err != nil {
-			r.recordPass(err, time.Since(started))
 			return err
 		}
 	}
@@ -1638,11 +1644,9 @@ func (r *Reconciler) reconcile() error {
 		})
 		if !ok {
 			err := fmt.Errorf("kernel: sourced protection is unavailable on %s", r.Where())
-			r.recordPass(err, time.Since(started))
 			return err
 		}
 		if err := stand.standSourced(r, network); err != nil {
-			r.recordPass(err, time.Since(started))
 			return err
 		}
 	}
@@ -1663,17 +1667,17 @@ func (r *Reconciler) reconcile() error {
 		own = r.ownPrefixes(snapshot)
 	}
 	desired := r.desired(snapshot, network)
+	sourcedDesired := desired
 	if r.table.Sourced != nil {
+		sourcedDesired = r.projected(snapshot, network, true)
 		retire, ok := r.plat.(interface {
 			retireSourced(*Reconciler, []Route, bool) error
 		})
 		if !ok {
 			err := fmt.Errorf("kernel: sourced admission withdrawal is unavailable on %s", r.Where())
-			r.recordPass(err, time.Since(started))
 			return err
 		}
-		if err := retire.retireSourced(r, desired, rules != nil && (rules.staging || slices.ContainsFunc(rules.rules, isDownRule))); err != nil {
-			r.recordPass(err, time.Since(started))
+		if err := retire.retireSourced(r, sourcedDesired, rules != nil && (rules.staging || slices.ContainsFunc(rules.rules, isDownRule))); err != nil {
 			return err
 		}
 	}
@@ -1713,7 +1717,7 @@ func (r *Reconciler) reconcile() error {
 		r.exitStatus.Fallback = fallback
 	}
 	exit.unheld = fallback == nil || fallback.State == FallbackNotHolding
-	err := errors.Join(addressErr, routesErr, r.applyRules(rules, own, exit, judged), fallbackErr)
+	err = errors.Join(addressErr, routesErr, r.applyRules(rules, own, exit, judged), fallbackErr)
 	if err == nil && r.table.Sourced != nil {
 		mirror, ok := r.plat.(interface {
 			mirrorSourced(*Reconciler, []Route) error
@@ -1724,9 +1728,9 @@ func (r *Reconciler) reconcile() error {
 		if !ok {
 			err = fmt.Errorf("kernel: sourced mirror is unavailable on %s", r.Where())
 		} else {
-			err = mirror.mirrorSourced(r, desired)
+			err = mirror.mirrorSourced(r, sourcedDesired)
 			if err == nil {
-				err = mirror.armSourced(r, desired)
+				err = mirror.armSourced(r, sourcedDesired)
 			}
 			if err == nil {
 				err = mirror.releaseSourcedGuards(r)
@@ -1741,9 +1745,8 @@ func (r *Reconciler) reconcile() error {
 		r.lookUp()
 	}
 	if err == nil {
-		err = r.observeSourced(desired)
+		err = r.observeSourced(sourcedDesired)
 	}
-	r.recordPass(err, time.Since(started))
 	return err
 }
 
@@ -2274,7 +2277,15 @@ func (r *Reconciler) reportMemberless(desired []Route, families []Family) []Rout
 // goes, because the mesh picks the peer after the kernel hands over the
 // packet.
 func (r *Reconciler) desired(snapshot []sadr.Route[*netstack.Peer], network passNetwork) []Route {
-	out := make([]Route, 0, len(snapshot)+len(r.rt.Overlay))
+	return r.projected(snapshot, network, false)
+}
+
+func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network passNetwork, sourced bool) []Route {
+	capacity := len(snapshot)
+	if !sourced {
+		capacity += len(r.rt.Overlay)
+	}
+	out := make([]Route, 0, capacity)
 	// the throw rows stand with the policy rules that read them, which linux
 	// alone has, and the overlay holds with them or with a platform writing
 	// the holds apart from the tun, which darwin's on lo0 is
@@ -2293,7 +2304,7 @@ func (r *Reconciler) desired(snapshot []sadr.Route[*netstack.Peer], network pass
 			continue
 		}
 		if reason, whole := schema.Unroutable(destination); whole {
-			if r.warned.mark(Route{Destination: destination}) {
+			if !sourced && r.warned.mark(Route{Destination: destination}) {
 				slog.Warn("kernel is not installing a prefix the mesh cannot carry",
 					"destination", destination, "detail", reason)
 			}
@@ -2308,6 +2319,7 @@ func (r *Reconciler) desired(snapshot []sadr.Route[*netstack.Peer], network pass
 			Metric:      routeMetric(destination, unreachable),
 			Unreachable: unreachable,
 		}
+		counts := r.captures(route)
 		// A hold or this node's own entry that counts as a default is declined,
 		// since an unreachable route of that width would answer every lookup of
 		// the host's own traffic that ends at it with an error. RFC 8966 section
@@ -2320,7 +2332,7 @@ func (r *Reconciler) desired(snapshot []sadr.Route[*netstack.Peer], network pass
 		// Mode 3 declines every route that counts as well, and installs its
 		// own two defaults below in their place: what such a route covers
 		// would otherwise leave by an exit the path does not name.
-		if r.captures(route) && (unreachable || !r.capture || exit || steered) {
+		if counts && (sourced || unreachable || !r.capture || exit || steered) {
 			continue
 		}
 		// This node's own prefix outside the overlay that counts as no default
@@ -2347,9 +2359,14 @@ func (r *Reconciler) desired(snapshot []sadr.Route[*netstack.Peer], network pass
 				}
 				continue
 			}
-			route.Source = source
+			if source.Bits() > 0 {
+				route.Source = source
+			}
 		}
 		out = append(out, route)
+	}
+	if sourced {
+		return out
 	}
 	r.warned.end()
 	if policy || apart {
@@ -2686,6 +2703,7 @@ func (r *Reconciler) withdraw(cause error) error {
 		var safe bool
 		safe, sourcedErr = withdraw.withdrawSourcedAdmission(r)
 		if !safe {
+			r.sourcedFailure(sourcedErr)
 			return sourcedErr
 		}
 	}

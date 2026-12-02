@@ -66,7 +66,7 @@ func TestSourcedMirrorPreservesWholeIntersectingEntries(t *testing.T) {
 				}
 			}
 		}
-		if got := sourcedMirrors(destinations, original); !slices.Equal(got, want) {
+		if got := slices.Collect(sourcedMirrors(destinations, original)); !slices.Equal(got, want) {
 			ht.Fatalf("mirrored %v, want original intersecting entries %v, from %v", got, want, original)
 		}
 	})

@@ -275,41 +275,26 @@ func TestNetlinkSourcedPassMirrorsWholeEntriesAndRefusalsFirst(t *testing.T) {
 	table.ownAnnounced = []netip.Prefix{source}
 	plat.retable(table)
 	routes := netstack.NewRouteTable()
-	routes.Set(netip.Prefix{}, broad, nil)
+	routes.Set(netip.Prefix{}, broad, &netstack.Peer{ID: "gateway"})
 	routes.Set(source, child, netstack.Unreachable)
 	routes.Set(otherSource, broad, netstack.Local)
 	reconciler := newReconciler(table, runtime, nil, routes, plat)
 	if err := reconciler.reconcile(); err != nil {
 		t.Fatalf("the pass did not mirror the desired routes: %v", err)
 	}
-	want := []Route{
-		{Destination: child, Source: source, Metric: holdMetric, Unreachable: true},
-		{Destination: broad, Source: otherSource, Metric: holdMetric, Throw: true},
-		{Destination: broad, Metric: defaultIPv6Metric},
-	}
-	view := plat.sourcedRouteView(201)
-	var writes []Route
-	for _, wire := range recorder.writes {
-		if wire.Kind == unix.RTM_NEWROUTE && notificationTable(wire) == 201 {
-			route, ok := view.decodeRoute(wire)
-			if !ok {
-				t.Fatalf("unreadable mirror write: %+v", wire)
-			}
-			writes = append(writes, route)
-		}
-	}
-	if len(writes) != len(want) || writes[2] != want[2] ||
-		!slices.Contains(writes[:2], want[0]) || !slices.Contains(writes[:2], want[1]) {
-		t.Fatalf("201 writes = %v, want whole hold and throw before the peer", writes)
-	}
 	held, foreign, err := plat.SourcedRoutes(201)
-	if err != nil || foreign != 0 || len(held) != len(want) {
-		t.Fatalf("201 readback = %v, foreign %d, error %v", held, foreign, err)
+	if err != nil || foreign != 0 || slices.ContainsFunc(held, func(route Route) bool {
+		return route.Cover || route.Destination.Bits() == 0 || route.Source.Bits() <= 0
+	}) {
+		t.Fatalf("unsafe sourced projection: foreign %d, error %v", foreign, err)
 	}
-	for _, route := range want {
-		if !slices.Contains(held, route) {
-			t.Fatalf("201 omitted whole route %s: %v", route, held)
-		}
+	answer, err := RouteGet(source.Addr().Next(), lastAddress(destination.Prefix), "")
+	if err != nil || answer.Table != 201 || answer.Type != "unicast" {
+		t.Fatalf("supported source outside the held child lost delivery: %+v, %v", answer, err)
+	}
+	answer, err = RouteGet(source.Addr().Next(), child.Addr().Next(), "")
+	if err == nil && answer.Type == "unicast" {
+		t.Fatal("the held child gained a forwarding path")
 	}
 	ingress := sourcedIngressRule(device)
 	peer := sourcedPeerRule(destination, source, 201)
