@@ -91,7 +91,11 @@ func TestTrustLoadedRefusalRowsHaveVerifiedClosedAttributes(t *testing.T) {
 				t.Fatal(err)
 			}
 			result, err := LoadTrust(f.cfg, f.dir, first.Record, first.Held, nil)
-			if err != nil || result.Row != tc.row || result.Offered == nil || result.Offered.Verified.Digest != proof.Digest || result.Held != first.Held || result.Prepared != nil || len(result.Events) != 1 || result.Events[0].Kind != "trust.refused" {
+			expectedEvents := 1
+			if tc.row == trustdoc.D5 || tc.row == trustdoc.D6 {
+				expectedEvents = 2
+			}
+			if err != nil || result.Row != tc.row || result.Offered == nil || result.Offered.Verified.Digest != proof.Digest || result.Held != first.Held || result.Prepared != nil || len(result.Events) != expectedEvents || result.Events[0].Kind != "trust.refused" {
 				t.Fatalf("loaded row: %+v, %v", result, err)
 			}
 			attrs := map[string]string{
@@ -104,6 +108,11 @@ func TestTrustLoadedRefusalRowsHaveVerifiedClosedAttributes(t *testing.T) {
 			}
 			if !equalTrustAttrs(result.Events[0].Attrs, attrs) || result.Refused == nil || result.Refused.Reason != tc.reason {
 				t.Fatalf("closed row attributes: %+v, want %+v", result.Events, attrs)
+			}
+			if expectedEvents == 2 && (result.Events[1].Kind != "trust.evidence" || !equalTrustAttrs(result.Events[1].Attrs, map[string]string{
+				"path": filepath.Join(f.dir, trustConflictName), "height": fmt.Sprint(tc.offerHeight),
+			})) {
+				t.Fatalf("conflict evidence event: %+v", result.Events)
 			}
 			if after, err := os.ReadFile(filepath.Join(f.dir, trustStoreName)); err != nil || !bytes.Equal(after, before) {
 				t.Fatalf("refused reload changed store: %x, %v", after, err)

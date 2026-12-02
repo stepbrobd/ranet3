@@ -23,6 +23,8 @@ import (
 
 const trustStoreName = "trust.store"
 
+var errTrustSizeLimit = errors.New("exceeds its size limit")
+
 // TrustHeld is the serving snapshot, separate from the last renamed image.
 type TrustHeld struct {
 	Signed   []byte
@@ -94,14 +96,14 @@ func readTrustBytes(path string, limit int) ([]byte, error) {
 		return nil, err
 	}
 	if stat.Size() > int64(limit) {
-		return nil, fmt.Errorf("trust: %s exceeds its size limit", path)
+		return nil, fmt.Errorf("trust: %s %w", path, errTrustSizeLimit)
 	}
 	body, err := io.ReadAll(io.LimitReader(file, int64(limit)+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(body) > limit {
-		return nil, fmt.Errorf("trust: %s exceeds its size limit", path)
+		return nil, fmt.Errorf("trust: %s %w", path, errTrustSizeLimit)
 	}
 	return body, nil
 }
@@ -525,6 +527,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 		previous.FailureStage = result.FailureStage
 	}
 	result.finishTrust(cfg.Auth.Trust, path, absent, floor, entryHeight, result.Held)
+	result.keepConflict(dir, persistence)
 	result.Applies = result.Row != trustdoc.D15 && !rowRefuses(result.Row, start, result.Held, result.Offered, floor, entryHeight) ||
 		start && result.Row == trustdoc.D15 && result.CanFallback && result.Held != nil
 	if result.Applies {

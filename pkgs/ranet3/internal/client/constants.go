@@ -51,7 +51,8 @@ const (
 	// babelStateFile is the file in the state directory holding the Babel router id and seqno limit a start takes, with the node they belong to
 	babelStateFile = "babel.json"
 	// stateDirMode is the state directory's mode where the daemon makes it, which keeps it to the daemon's own user, as each file in it is
-	stateDirMode = 0o700
+	stateDirMode      = 0o700
+	trustConflictName = "trust.conflict"
 )
 
 // routeHopLimit is the hop limit of the packet debug route follows, the one linux and darwin send with by default

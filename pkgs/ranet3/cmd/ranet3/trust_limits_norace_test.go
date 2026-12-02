@@ -18,8 +18,9 @@ import (
 
 func TestTrustSigningAuthoredByteLimit(t *testing.T) {
 	keyPath, input, public := trustSigningFixture(t)
+	paths := publisherTestArgs(t)
 	parent := filepath.Join(t.TempDir(), "parent.cose")
-	if _, _, err := runTrustCommand("trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
+	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
 		t.Fatal(err)
 	}
 	for _, size := range []int64{trust.MaxJSONBytes, trust.MaxJSONBytes + 1} {
@@ -32,7 +33,7 @@ func TestTrustSigningAuthoredByteLimit(t *testing.T) {
 			if verb == "sign" {
 				args = append(args, "--previous", parent, "--authority", public)
 			}
-			out, stderr, err := runTrustCommand(append(args, input)...)
+			out, stderr, err := runTrustAtPublisher(paths, append(args, input)...)
 			if err == nil || out != "" {
 				t.Fatalf("%s read %d bytes: stdout %q, stderr %q, error %v", verb, size, out, stderr, err)
 			}
