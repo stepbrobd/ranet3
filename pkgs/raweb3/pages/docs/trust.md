@@ -19,12 +19,12 @@ private key is separate from the keys that sign snapshots.
 ## Signed documents and running nodes
 
 The `ranet3 trust init` command signs an initial COSE_Sign1 snapshot at height 1
-with a new mesh identifier. The `ranet3 trust sign --previous` command verifies
-a signed parent, preserves its mesh identifier, increments its height and
-records the parent's payload digest. The authority private key signs each
-snapshot. Put its public key in `auth.authority` on every node that should
-accept that signature. [Signed trust commands](cli.md#signed-trust-commands)
-gives the flags and file checks.
+with a new mesh identifier. The `ranet3 trust sign --previous` command compares
+an expected signed parent with the [publisher head](#publisher-state). The
+authority private key signs each snapshot. Put its public key in
+`auth.authority` on every node that should accept that signature.
+[Signed trust commands](cli.md#signed-trust-commands) gives the flags and file
+checks.
 
 An authored document is canonical JSON with a `nodes` array. The signed payload
 carries a height, an optional previous payload digest, the document and a mesh
@@ -56,8 +56,8 @@ replaces its held document.
 The [signed trust commands](cli.md#signed-trust-commands) inspect or produce
 files without contacting the daemon. `trust show` and `trust verify`
 authenticate the file under the explicitly selected authority source before
-reporting facts. Only `trust show` renders the verified document. Both signing
-verbs publish to a previously absent output path, without replacement.
+reporting facts. Only `trust show` renders the verified document. Signing uses
+the [publisher state](#publisher-state) before delivering output bytes.
 
 `auth.revoked` identifies compromised authority keys and recovery heights. The
 daemon keeps their record in `trust.store`. `trust reset` targets a stopped
@@ -83,6 +83,64 @@ The stage is `while writing`, `at the file sync`, `at the rename` or
 `at the directory sync`. The first three report `store unchanged`. Directory
 sync reports `replacement not durable`, even if the replacement is at the path.
 These are command diagnostics, not D24's running-daemon event grammar.
+
+## Publisher state
+
+Each mesh has one logical publisher with recorded approval and custody. Both
+signing verbs require `--publisher` and `--backup`, naming two existing,
+distinct directories. Keep the second copy on durable storage that survives loss
+of the signing machine. Distinct directories alone do not establish independent
+failure domains. Keep the signing key offline during normal routing, and do not
+run independent publishers with copies of that key.
+
+The publisher locks both directories through delivery. Each holds an append-only
+`journal` of pending, committed and burned heights, and a recoverable signed
+`head`. Both journal appends and both head replacements are synced before any
+output is distributed. The journal stores fixed 41-byte records and is bounded
+to 256 MiB per copy when read. Preserve the journal and head together.
+
+The `--previous` file is the expected parent, not an arbitrary source of a new
+height. For a new issuance, its digest must match the durable head. A different
+payload cannot reuse a recorded height. An identical retry of the latest
+issuance delivers the exact stored signed bytes. An existing output is accepted
+only for that retry when its bytes match. No output file is overwritten.
+
+On restart, only the longer journal is parsed. If it is complete and valid, a
+shorter exact-prefix copy is extended and synced. If the longer copy ends in a
+partial record, issuance stops with `publisher: incomplete issuance journal`,
+even when the other copy is complete. The partial record is not applied, but an
+interrupted append can lose a requested burn bound. Stop signing and restore the
+torn journal by copying the matching complete journal over it.
+
+Restoring journal integrity does not authorize new issuance, even if the
+complete copy ends in a commit. Before any new issuance after restoration, carry
+forward and reapply any known burn bound using the command below. Keep issuance
+stopped if a required bound cannot be recovered.
+
+A complete pending issuance with matching verified head bytes rolls forward. If
+its signed bytes are unavailable but a prior head is recoverable, that head is
+retained and the pending height is burned. The next issuance is at least 2 above
+the burned height. For an observed fork or other known uncertainty, use
+`trust sign --burn-through <bound>` with the expected parent and other required
+signing options. Set `<bound>` at least as high as both the journal's highest
+recorded height and the highest known uncertain height, including any bound
+supplied to an interrupted `--burn-through`. This rule also applies after
+restoring journal files. Recovery from a fork at height h starts at h+2 or
+higher.
+
+Missing journals, inconsistent evidence, or a head that cannot be recovered from
+matching signed bytes stop successor issuance. Restore the preserved journal and
+matching verified head, not just a reported digest. If the evidence is
+irrecoverable, rotate the authority through trusted configuration on every node.
+The highest height reachable peers report is only a lower bound. A consistent
+rollback of both publisher copies cannot be detected locally. Nodes can keep
+using last-verified membership while issuance is stopped.
+
+Managed delivery supplies each node's first signed snapshot until enrollment
+exists. A shared full-view mesh requires participating organizations' explicit
+agreement to mutual inventory visibility. Private inventories need separate
+meshes with explicit peering. Peer snapshot transport and enrollment are not
+implemented by these file commands.
 
 ## Format
 
@@ -227,6 +285,17 @@ whole. A foreign-mesh file also refuses a start while leaving S on disk. An
 absent or unverified F with a stored S can still allow a start on S with a
 warning, but fails a reload. A start refused by these rules has no running
 status or debug view.
+
+For D5 (verified same-height conflict) or D6 (wrong-parent successor), the
+daemon attempts to keep both signed snapshots and their verifying keys in
+`trust.conflict` under its state directory. Other refusals, including D23, do
+not write conflict evidence. This is one bounded evidence pair in total, at most
+128 MiB plus 32 KiB and 16 bytes. A repeated refusal at the same offered height
+keeps the first pair. A refusal at a different height replaces it. The
+`trust.evidence` event reports the path and offered height, and
+`trust.evidence_failed` adds the persistence error as `reason`. Neither event
+changes the refusal or membership. The file contains the full signed inventory
+and needs the same access restrictions as `trust.store`.
 
 The compromise list grows only at loads reaching its update step. Its keys are
 excluded from F's authority selection even before its write becomes durable. A

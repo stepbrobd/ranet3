@@ -190,14 +190,14 @@ files of the same signed format at startup and reload, as
 describes. [Trust order](trust.md#order-and-refusals) describes what the daemon
 takes.
 
-| Command                      | Help                                               | Flags                                                     |
-| ---------------------------- | -------------------------------------------------- | --------------------------------------------------------- |
-| `key generate`               | Generate an authority key                          | `--type`, `--out`                                         |
-| `trust show <signed file>`   | Show a verified trust document                     | `--authority`, `--config`, `--mesh`                       |
-| `trust verify <signed file>` | Verify a signed trust document                     | `--authority`, `--config`                                 |
-| `trust init <document.json>` | Sign a new mesh trust document                     | `--key`, `--out`                                          |
-| `trust sign <document.json>` | Sign a successor trust document                    | `--key`, `--previous`, `--out`, `--authority`, `--config` |
-| `trust reset`                | Replace the stopped daemon's stored trust snapshot | `--digest`, `--config`, `--state-dir`                     |
+| Command                      | Help                                               | Flags                                                                                                  |
+| ---------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `key generate`               | Generate an authority key                          | `--type`, `--out`                                                                                      |
+| `trust show <signed file>`   | Show a verified trust document                     | `--authority`, `--config`, `--mesh`                                                                    |
+| `trust verify <signed file>` | Verify a signed trust document                     | `--authority`, `--config`                                                                              |
+| `trust init <document.json>` | Sign a new mesh trust document                     | `--key`, `--out`, `--publisher`, `--backup`                                                            |
+| `trust sign <document.json>` | Sign a successor trust document                    | `--key`, `--previous`, `--out`, `--authority`, `--config`, `--publisher`, `--backup`, `--burn-through` |
+| `trust reset`                | Replace the stopped daemon's stored trust snapshot | `--digest`, `--config`, `--state-dir`                                                                  |
 
 - `key generate` requires `--type` (`ed25519`, `p256` or `p384`) and `--out`. It
   writes a new PKCS8 PEM private key at mode 0600 without replacing a file, then
@@ -214,16 +214,15 @@ takes.
   `trust show --mesh` prints the mesh identifier, after verification.
   `trust verify` prints verified facts to standard error, without the document
   or a `--mesh` flag. Neither prints an unverified payload.
-- `trust init <document.json>` requires `--key` (an authority private key) and
-  `--out` (an absent signed-output path). It creates a UUIDv7 mesh identifier
-  and signs height 1. `trust sign <document.json>` requires `--key`, a verified
-  `--previous` signed parent, `--out`, and an explicitly selected parent
-  authority source through `--authority` or `--config`. It copies the parent's
-  mesh, increments its height and records its payload digest as `previous`. Both
-  compare the input bytes against the canonical render, self-verify the signed
-  output under the signing key, and publish durably to a previously absent path
-  without replacing an existing file, even in a race. Neither has a force or
-  overwrite flag.
+- `trust init <document.json>` requires `--key` (an authority private key),
+  `--out`, `--publisher` and `--backup`. It creates a UUIDv7 mesh identifier and
+  signs height 1. `trust sign <document.json>` also requires a verified
+  `--previous` expected parent and an explicitly selected parent authority
+  source through `--authority` or `--config`. Both compare the authored bytes
+  against the canonical render and self-verify the signed output.
+  [Publisher state](trust.md#publisher-state) specifies durable issuance,
+  identical retries, `--burn-through` and recovery. Neither command has a force
+  or overwrite flag.
 - `trust reset` takes no arguments. `--digest` is a required 64-character
   lowercase SHA-256 payload digest. `--config` defaults to
   `/etc/ranet3/config.toml` and `--state-dir` to `/var/lib/ranet3` on Linux or
