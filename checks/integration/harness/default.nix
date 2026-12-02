@@ -2018,6 +2018,8 @@ testers.runNixOSTest {
 
       # strongSwan answers, ranet3 dials.
       initiator = ''
+        import json
+
         try:
             gateway.wait_for_unit("systemd-networkd-wait-online.service")
             gateway.wait_for_unit("strongswan-swanctl.service")
@@ -2124,7 +2126,7 @@ testers.runNixOSTest {
                 # IKE and ESP share UDP 13000, and the four zero octets after the UDP header, the non-ESP marker, pick out the IKE, so ESP passes
                 # the drop outlasts a rekey's first send, so a rekey starting in it lives on its resends, and only the margin decides whether the SA lives that long
                 lost = journal_after(client, "ranet3.service")
-                client.succeed("systemd-run --unit=iperf-under-ike-loss iperf3 --client ${gatewayTunnel} --parallel 8 --time 10")
+                client.succeed("systemd-run --unit=iperf-under-ike-loss iperf3 --client ${gatewayTunnel} --parallel 8 --time 10 --json --logfile /tmp/iperf-under-ike-loss.json")
                 client.succeed(
                     "nft add table inet ike_sent",
                     "nft add chain inet ike_sent output '{ type filter hook output priority 0; }'",
@@ -2135,6 +2137,12 @@ testers.runNixOSTest {
                     "nft add chain inet ike_loss input '{ type filter hook input priority 0; }'",
                     "nft add rule inet ike_loss input udp dport 13000 @th,64,32 0 counter drop",
                 )
+
+                client.wait_until_succeeds(
+                    "ss -tn state established '( dport = :5201 )' | grep -q 5201",
+                    timeout=timeout,
+                )
+                client.succeed("systemctl is-active --quiet iperf-under-ike-loss.service")
 
                 def counted():
                     """the client's IKE sends, and the drop's takes of them"""
@@ -2155,6 +2163,12 @@ testers.runNixOSTest {
                 client.succeed("nft delete table inet ike_sent")
                 gateway.succeed("nft delete table inet ike_loss")
                 client.wait_until_fails("systemctl is-active iperf-under-ike-loss.service", timeout=iperf_timeout)
+                assert client.succeed("systemctl show -p Result --value iperf-under-ike-loss.service").strip() == "success"
+                assert client.succeed("systemctl show -p ExecMainStatus --value iperf-under-ike-loss.service").strip() == "0"
+                transfer = json.loads(client.succeed("cat /tmp/iperf-under-ike-loss.json"))
+                assert not transfer.get("error"), transfer
+                assert transfer["end"]["sum_sent"]["bytes"] > 0, transfer
+                assert transfer["end"]["sum_received"]["bytes"] > 0, transfer
                 client.wait_until_succeeds(f"{lost} | grep -F 'ike rekey completed' | grep -F 'sa=\"Child SA\"'", timeout=timeout)
                 client.fail(f"{lost} | grep -F 'ike stopping ESP on a Child SA past its lifetime'")
                 client.wait_until_succeeds("ping -c 1 ${gatewayTunnel}", timeout=timeout)
