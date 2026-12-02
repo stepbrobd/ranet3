@@ -2291,6 +2291,9 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 	// the holds apart from the tun, which darwin's on lo0 is
 	exit, policy, steered := r.exit(), r.rules != nil, r.table.steers()
 	apart := r.keyer != nil
+	// Only explicit wildcard sources can alias an unsourced kernel key.
+	// Allocate their index lazily, keeping ordinary source-free passes unchanged.
+	var wildcards map[netip.Prefix]int
 	for _, entry := range snapshot {
 		// the host's kernel holds every address cap.table assigns as one of its
 		// own already, so the mirror copies no entry for one this node does not
@@ -2359,9 +2362,31 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 				}
 				continue
 			}
+			if policy && !sourced && source.Bits() > 0 && !counts {
+				continue
+			}
 			if source.Bits() > 0 {
 				route.Source = source
 			}
+			if source.Bits() == 0 && wildcards == nil {
+				wildcards = make(map[netip.Prefix]int)
+				for i, held := range out {
+					if held.Destination.Addr().Is6() && !held.Source.IsValid() {
+						wildcards[held.Destination] = i
+					}
+				}
+			}
+		}
+		if wildcards != nil && destination.Addr().Is6() && !route.Source.IsValid() {
+			if i, exists := wildcards[destination]; exists {
+				// Among eligible entries, explicit ::/0 outranks no source,
+				// including when it holds a destination the plain peer offers.
+				if entry.Source.IsValid() {
+					out[i] = route
+				}
+				continue
+			}
+			wildcards[destination] = len(out)
 		}
 		out = append(out, route)
 	}

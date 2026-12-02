@@ -206,3 +206,38 @@ func TestSourcedDeliveryUnreadableRulesGuardRunningAndUnconfirmedPairs(t *testin
 		})
 	}
 }
+
+func TestSourcedDeliveryDefaultSourceCollisionKeepsVerdict(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		t.Run(map[bool]string{false: "peer", true: "hold"}[held], func(t *testing.T) {
+			r, p := sourcedDeliveryPlatform(t)
+			destination := r.table.Sourced.To[0].Prefix
+			r.table.Sourced = nil
+			p.retable(r.table)
+			mesh := netstack.NewRouteTable()
+			plain, explicit := learned, netstack.Unreachable
+			if !held {
+				plain, explicit = explicit, plain
+			}
+			mesh.Set(netip.Prefix{}, destination, plain)
+			mesh.Set(netip.PrefixFrom(netip.IPv6Unspecified(), 0), destination, explicit)
+			r.src = mesh
+			if err := r.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			want := Route{Destination: destination, Metric: routeMetric(destination, held), Unreachable: held}
+			routes, err := p.Routes()
+			if err != nil || !slices.Equal(routes, []Route{want}) {
+				t.Fatalf("wildcard collision installed %v, want %v: %v", routes, want, err)
+			}
+			answer, err := RouteGet(steeredSource, destination.Addr().Next(), "")
+			if held {
+				if !errors.Is(err, unix.EHOSTUNREACH) {
+					t.Fatalf("the explicit wildcard hold was bypassed: %v", err)
+				}
+			} else if err != nil || answer.Table != uint32(r.table.ID) || len(answer.NextHops) != 1 || answer.NextHops[0].Device != r.rt.Interface {
+				t.Fatalf("the explicit wildcard peer did not reach the tunnel: %v", err)
+			}
+		})
+	}
+}

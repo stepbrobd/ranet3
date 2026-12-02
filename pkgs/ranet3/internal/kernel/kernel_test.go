@@ -481,17 +481,18 @@ func TestReconcileLeavesUnchangedRoutesAlone(t *testing.T) {
 	}
 }
 
-// A source-specific route and an ordinary route to the same destination are
-// two kernel routes, not one, which is the distinction RTA_SRC carries.
-func TestReconcileKeepsSourceSpecificAndOrdinaryApart(t *testing.T) {
+// Nondefault source-specific entries cannot create a path in the ordinary
+// policy table, including beside an ordinary entry at the same destination.
+func TestReconcileKeepsSourceSpecificOutOfOrdinaryPolicyTable(t *testing.T) {
 	reconciler, table, fake := harness(t, Table{})
 	table.Set(netip.Prefix{}, prefix("3fff:a::/36"), nil)
 	table.Set(prefix("3fff:a:1::/48"), prefix("3fff:a::/36"), nil)
 	if err := reconciler.reconcile(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	if got := len(fake.snapshot()); got != 2 {
-		t.Fatalf("installed %d routes, want 2", got)
+	want := []Route{{Destination: prefix("3fff:a::/36"), Metric: defaultIPv6Metric}}
+	if got := fake.snapshot(); !slices.Equal(got, want) {
+		t.Fatalf("ordinary policy table = %v, want %v", got, want)
 	}
 
 	// retracting only the source-specific entry must leave the ordinary one.
@@ -499,7 +500,6 @@ func TestReconcileKeepsSourceSpecificAndOrdinaryApart(t *testing.T) {
 	if err := reconciler.reconcile(); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	want := []Route{{Destination: prefix("3fff:a::/36"), Metric: defaultIPv6Metric}}
 	if got := fake.snapshot(); !slices.Equal(got, want) {
 		t.Fatalf("installed %v, want %v", got, want)
 	}
@@ -1068,8 +1068,8 @@ func TestRetractedPrefixIsHeldInKernelTable(t *testing.T) {
 
 // This node's own entry inside the overlay goes into the kernel exactly as a
 // hold does, and outside it, on a platform with the policy rules, as a throw at
-// the hold's metric, whatever its key: a prefix, a host route, a
-// source-specific route, and an IPv4 prefix and host route. The overlay's own
+// the hold's metric, for ordinary prefix and host routes in both families.
+// Nondefault sourced IPv6 entries stay out of the ordinary table. The overlay's own
 // holds are taken out, so each pass compares the
 // entries alone.
 func TestLocalIsInstalledAsTheHoldInsideTheOverlayAndAsAThrowOutside(t *testing.T) {
@@ -1094,8 +1094,8 @@ func TestLocalIsInstalledAsTheHoldInsideTheOverlayAndAsAThrowOutside(t *testing.
 		})
 	}
 	held, local := installed(netstack.Unreachable, overlay), installed(netstack.Local, overlay)
-	if len(held) != len(keys) {
-		t.Fatalf("the holds installed as %v, want one route for each of %d keys", held, len(keys))
+	if len(held) != len(keys)-1 || slices.ContainsFunc(held, func(route Route) bool { return route.Source.IsValid() }) {
+		t.Fatalf("the holds installed as %v, want the four ordinary keys without the sourced key", held)
 	}
 	for _, route := range held {
 		if !route.Unreachable || route.Metric != holdMetric {
@@ -1106,8 +1106,8 @@ func TestLocalIsInstalledAsTheHoldInsideTheOverlayAndAsAThrowOutside(t *testing.
 		t.Errorf("this node's own entries inside the overlay installed as %v, want what the holds installed, %v", local, held)
 	}
 	outside := installed(netstack.Local, nil)
-	if len(outside) != len(keys) {
-		t.Fatalf("this node's own entries outside the overlay installed as %v, want one route for each of %d keys", outside, len(keys))
+	if len(outside) != len(keys)-1 || slices.ContainsFunc(outside, func(route Route) bool { return route.Source.IsValid() }) {
+		t.Fatalf("this node's own entries outside the overlay installed as %v, want the four ordinary keys without the sourced key", outside)
 	}
 	for _, route := range outside {
 		if !route.Throw || route.Unreachable || route.Metric != holdMetric {

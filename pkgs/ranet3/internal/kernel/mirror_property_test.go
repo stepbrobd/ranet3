@@ -137,10 +137,10 @@ func sectionOneThree(entries []mirrorEntry, overlay []schema.Prefix, carved []ne
 		if entry.value == netstack.Assigned || classWhole(d) || entry.source.IsValid() && d.Addr().Is4() {
 			continue
 		}
-		route := Route{Destination: d, Source: entry.source}
-		if entry.source.Bits() == 0 {
-			route.Source = netip.Prefix{}
+		if policy && entry.source.Bits() > 0 && !counts(d) {
+			continue
 		}
+		route := Route{Destination: d, Source: entry.source}
 		switch {
 		case entry.value == learned && counts(d) && (exit || !capture):
 			// a learned route that counts, on an exit or while capture is not allowed
@@ -160,6 +160,21 @@ func sectionOneThree(entries []mirrorEntry, overlay []schema.Prefix, carved []ne
 			// darwin has no throw, and installs nothing for the prefix
 			continue
 		}
+		out[route] = true
+	}
+	// Resolve wildcard aliases after selecting eligible entries, independently
+	// of their input order, before the synthetic overlay holds join the table.
+	for route := range out {
+		if route.Source.Bits() != 0 {
+			continue
+		}
+		delete(out, route)
+		for plain := range out {
+			if plain.Destination == route.Destination && !plain.Source.IsValid() {
+				delete(out, plain)
+			}
+		}
+		route.Source = netip.Prefix{}
 		out[route] = true
 	}
 	for _, prefix := range overlay {
