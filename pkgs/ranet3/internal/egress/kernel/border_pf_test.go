@@ -757,10 +757,9 @@ func TestPfBorderPassOfEachKindCallsWhatItNeeds(t *testing.T) {
 	}
 }
 
-// a stop over a pfctl that hangs, each run failing at its timeout, reads the
-// anchor once and withdraws it once, and the backend's close then tries the
-// release once, since the failed withdrawal returned before it
-func TestPfBorderStopOverAHungPfctlTriesEachStepOnce(t *testing.T) {
+// a failed flush keeps the reference and the anchor for the next start,
+// which can reclaim them and withdraw both
+func TestPfBorderFailedFlushKeepsCustodyForRestart(t *testing.T) {
 	f, p, ref := pfFilter(t, nil, nil, nil)
 	p.mu.Lock()
 	p.failRead, p.failWithdraw, p.calls = true, true, nil
@@ -768,9 +767,24 @@ func TestPfBorderStopOverAHungPfctlTriesEachStepOnce(t *testing.T) {
 	err := f.finish()
 	p.mu.Lock()
 	calls := slices.Clone(p.calls)
+	held := len(p.rules) != 0
+	p.failRead, p.failWithdraw = false, false
 	p.mu.Unlock()
-	if err == nil || !slices.Equal(calls, []string{"Read", "Withdraw"}) || ref.releases != 1 {
-		t.Errorf("the stop over a hung pfctl returned %v after calling %q and %d releases, want an error after Read, Withdraw and 1 release", err, calls, ref.releases)
+	if err == nil || !slices.Equal(calls, []string{"Read", "Withdraw"}) || !held || ref.released || !ref.closed {
+		t.Fatalf("failed flush returned %v after %q, anchor held %v, released %v, record closed %v", err, calls, held, ref.released, ref.closed)
+	}
+	rt := fakePFRuntime(nil, nil)
+	be, next := pfBackend(p, rt)
+	next.inherited = true
+	restarted, err := startBorderFilter(overlay(t, "192.0.2.0/24", "3fff:10::/32"), rt, be)
+	if err != nil || !restarted.Stats().Ready {
+		t.Fatalf("restart over the held anchor returned %v, ready %v", err, restarted != nil && restarted.Stats().Ready)
+	}
+	if err := restarted.finish(); err != nil {
+		t.Fatal(err)
+	}
+	if read, _ := p.Read(""); len(read.Rules) != 0 || !next.released {
+		t.Errorf("restart left %+v and released the reference %v", read, next.released)
 	}
 }
 
