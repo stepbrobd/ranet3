@@ -122,6 +122,50 @@ let
     [ "$RANET3_REFUSED" = no ] || exit 3
     readlink -e "$RANET3_ROOT/etc/ranet3/config.toml" > "$RANET3_ROOT/running"
   '';
+  daemonNext = writeShellScriptBin "ranet3" ''
+    exit 0
+  '';
+  firewallOld = darwin { networking.ranet3.openFirewall = true; };
+  firewallNext = darwin {
+    networking.ranet3.openFirewall = true;
+    networking.ranet3.package = daemonNext;
+  };
+  firewallCtl = writeShellScriptBin "socketfilterfw" ''
+    case "$1" in
+      --listapps)
+        if [ "''${RANET3_LIST_FAIL:-no}" = yes ]; then
+          head -n 1 "$RANET3_ROOT/apps"
+          exit 7
+        fi
+        cat "$RANET3_ROOT/apps"
+        ;;
+      --add)
+        echo "$2" >> "$RANET3_ROOT/apps"
+        echo "add $2" >> "$RANET3_ROOT/firewall-calls"
+        ;;
+      --unblockapp)
+        echo "unblock $2" >> "$RANET3_ROOT/firewall-calls"
+        ;;
+      --remove)
+        grep -Fxv "$2" "$RANET3_ROOT/apps" > "$RANET3_ROOT/remaining" || [ "$?" = 1 ]
+        mv "$RANET3_ROOT/remaining" "$RANET3_ROOT/apps"
+        echo "remove $2" >> "$RANET3_ROOT/firewall-calls"
+        ;;
+    esac
+  '';
+  firewallActivation =
+    config:
+    writeShellScript "activate-firewall" (
+      lib.replaceStrings
+        [
+          "/usr/libexec/ApplicationFirewall/socketfilterfw"
+          "/var/db/ranet3-firewall-apps.lock"
+          "/var/db/ranet3-firewall-apps"
+        ]
+        [ (lib.getExe firewallCtl) ''"$RANET3_ROOT/lock"'' ''"$RANET3_ROOT/owned"'' ]
+        config.system.activationScripts.extraActivation.text
+    );
+  foreignApp = "${builtins.storeDir}/00000000000000000000000000000000-ranet3/bin/ranet3";
   # launchd, which answers a print of the module's job in the system domain alone, the job loaded while RANET3_LOADED is
   # yes, and records any other question as unasked
   launchctl = writeShellScriptBin "launchctl" ''
@@ -141,7 +185,7 @@ let
         {
           networking.ranet3 = {
             enable = true;
-            package = daemon;
+            package = lib.mkDefault daemon;
             inherit settings;
           };
         }
@@ -219,6 +263,11 @@ runCommand "ranet3-modules"
   {
     nativeBuildInputs = [ launchctl ];
     darwinScript = darwinDefault.launchd.daemons.ranet3.script;
+    firewallOldScript = firewallActivation firewallOld;
+    firewallNextScript = firewallActivation firewallNext;
+    firewallOldApp = lib.getExe daemon;
+    firewallNextApp = lib.getExe daemonNext;
+    inherit foreignApp;
     # the job's serviceConfig rendered with toPlist as nix-darwin's launchd module renders it (modules/launchd/default.nix:12),
     # which reads each value
     darwinPlist = lib.generators.toPlist {
@@ -351,6 +400,33 @@ runCommand "ranet3-modules"
     root A
     activate "the control socket moved" ${activation darwinMoved} B yes no 0 1 config-b
     holds "the reload with the control socket moved" "$(cat root/calls)" "ranet3 reload --control /var/run/ranet3/moved.sock"
+
+    mkdir firewall-root
+    export RANET3_ROOT=$PWD/firewall-root
+    printf '%s\n' "$foreignApp" > "$RANET3_ROOT/apps"
+    touch "$RANET3_ROOT/firewall-calls"
+    printf '%s\n%s\n' "$foreignApp" "$firewallOldApp" > "$RANET3_ROOT/apps"
+    if "$firewallOldScript"; then
+      echo "the pre-existing unowned firewall entry was adopted" >&2
+      failed=1
+    fi
+    same "a pre-existing unowned entry has no writes" "$(cat "$RANET3_ROOT/firewall-calls")" ""
+    printf '%s\n' "$foreignApp" > "$RANET3_ROOT/apps"
+    "$firewallOldScript"
+    same "first firewall activation keeps the unrelated entry" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s' "$foreignApp" "$firewallOldApp")"
+    same "first firewall custody" "$(cat "$RANET3_ROOT/owned")" "$firewallOldApp"
+    "$firewallNextScript"
+    same "next firewall activation replaces only its own entry" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s' "$foreignApp" "$firewallNextApp")"
+    same "next firewall custody" "$(cat "$RANET3_ROOT/owned")" "$firewallNextApp"
+    same "firewall removal targets" "$(grep '^remove ' "$RANET3_ROOT/firewall-calls")" "remove $firewallOldApp"
+    cp "$RANET3_ROOT/firewall-calls" "$RANET3_ROOT/before-failure"
+    if RANET3_LIST_FAIL=yes "$firewallOldScript"; then
+      echo "the partial firewall listing let activation continue" >&2
+      failed=1
+    fi
+    same "a partial firewall listing has no writes" "$(cat "$RANET3_ROOT/firewall-calls")" "$(cat "$RANET3_ROOT/before-failure")"
+    same "a partial firewall listing keeps custody" "$(cat "$RANET3_ROOT/owned")" "$firewallNextApp"
+    same "a partial firewall listing keeps both entries" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s' "$foreignApp" "$firewallNextApp")"
 
     # networkd <case> <settings> <want>
     networkd() {

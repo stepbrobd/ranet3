@@ -101,14 +101,50 @@ in
     '';
 
     system.activationScripts.extraActivation.text = lib.mkIf cfg.openFirewall ''
-      ${socketfilterfw} --add ${lib.escapeShellArg ranet3}
-      ${socketfilterfw} --unblockapp ${lib.escapeShellArg ranet3}
-      ranet3_entries=$(${socketfilterfw} --listapps | sed -n 's|^.*\(${builtins.storeDir}/[^/ ]*/bin/${baseNameOf ranet3}\).*$|\1|p') || echo "ranet3: could not list the firewall entries" >&2
-      for ranet3_entry in $ranet3_entries; do
-        if [ "$ranet3_entry" != ${lib.escapeShellArg ranet3} ]; then
-          ${socketfilterfw} --remove "$ranet3_entry" || echo "ranet3: could not remove the firewall entry $ranet3_entry" >&2
+      ranet3_record=/var/db/ranet3-firewall-apps
+      ranet3_app=${lib.escapeShellArg ranet3}
+      ranet3_lock=/var/db/ranet3-firewall-apps.lock
+      if ! mkdir -m 700 "$ranet3_lock"; then
+        echo "ranet3: firewall custody is locked" >&2
+        exit 1
+      fi
+      trap 'if [ -d "$ranet3_lock" ] && [ -O "$ranet3_lock" ]; then rmdir "$ranet3_lock"; fi' EXIT
+      umask 077
+      if [ -e "$ranet3_record" ] || [ -L "$ranet3_record" ]; then
+        if [ ! -f "$ranet3_record" ] || [ -L "$ranet3_record" ] || [ ! -O "$ranet3_record" ] || [ "$(stat -c '%a' "$ranet3_record" 2>/dev/null || stat -f '%Lp' "$ranet3_record")" != 600 ]; then
+          echo "ranet3: firewall custody record is not a private regular root-owned file" >&2
+          exit 1
         fi
-      done
+        while IFS= read -r ranet3_entry || [ -n "$ranet3_entry" ]; do
+          if ! printf '%s\n' "$ranet3_entry" | grep -Eq '^${builtins.storeDir}/[^/ ]+/bin/${baseNameOf ranet3}$'; then
+            echo "ranet3: invalid firewall custody entry" >&2
+            exit 1
+          fi
+        done < "$ranet3_record"
+      fi
+      if ! ranet3_listing=$(${socketfilterfw} --listapps); then
+        echo "ranet3: could not list the firewall entries" >&2
+        exit 1
+      fi
+      ranet3_entries=$(printf '%s\n' "$ranet3_listing" | sed -n 's|^.*\(${builtins.storeDir}/[^/ ]*/bin/${baseNameOf ranet3}\).*$|\1|p')
+      if printf '%s\n' "$ranet3_entries" | grep -Fxq "$ranet3_app"; then
+        if [ ! -f "$ranet3_record" ] || ! grep -Fxq "$ranet3_app" "$ranet3_record"; then
+          echo "ranet3: the firewall entry already exists without custody" >&2
+          exit 1
+        fi
+      else
+        ${socketfilterfw} --add "$ranet3_app" || exit 1
+        printf '%s\n' "$ranet3_app" >> "$ranet3_record" || exit 1
+      fi
+      ${socketfilterfw} --unblockapp "$ranet3_app" || exit 1
+      while IFS= read -r ranet3_entry; do
+        if [ "$ranet3_entry" != "$ranet3_app" ] && printf '%s\n' "$ranet3_entries" | grep -Fxq "$ranet3_entry"; then
+          ${socketfilterfw} --remove "$ranet3_entry" || exit 1
+        fi
+      done < "$ranet3_record"
+      ranet3_next=$(mktemp "''${ranet3_record}.XXXXXX") || exit 1
+      printf '%s\n' "$ranet3_app" > "$ranet3_next" || exit 1
+      mv -f "$ranet3_next" "$ranet3_record"
     '';
   };
 }
