@@ -243,12 +243,12 @@ func TestSourcedOfficePacketUsesInstalledMirrorAndRefusesOtherSource(t *testing.
 	destination := netip.MustParsePrefix("fd5e:db8:10:2::/96")
 	receiverHost := netip.MustParsePrefix("fd5e:db8:10:2::3/128")
 	specs := []labSpec{
-		{announce: []string{office.String()}, dial: []int{1}, change: func(cfg *config.Config) {
+		{announce: []string{office.String()}, dial: []int{1}, forwards: true, change: func(cfg *config.Config) {
 			cfg.Cap.Table = &kernel.Table{Sourced: &kernel.Sourced{To: []schema.Prefix{schema.PrefixFrom(destination)}}}
 		}},
-		{hosts: []netip.Prefix{receiverHost}, change: func(cfg *config.Config) {
+		{forwards: true, change: func(cfg *config.Config) {
 			cfg.Cap.Route = &babel.Routes{Announce: []schema.Announce{{
-				Prefix: schema.PrefixFrom(destination), From: schema.PrefixFrom(office),
+				Prefix: schema.PrefixFrom(destination), From: schema.PrefixFrom(netip.PrefixFrom(office.Addr(), 48).Masked()),
 			}}}
 		}},
 	}
@@ -259,6 +259,35 @@ func TestSourcedOfficePacketUsesInstalledMirrorAndRefusesOtherSource(t *testing.
 		},
 	}})
 	here, far := nodes[0], nodes[1]
+	serviceEnds := [2][2]netip.Prefix{
+		{netip.MustParsePrefix("192.0.2.248/31"), netip.MustParsePrefix("2001:db8:90:2::1/64")},
+		{netip.MustParsePrefix("192.0.2.249/31"), netip.MustParsePrefix("2001:db8:90:2::2/64")},
+	}
+	service := labForwardingNeighbor(t, far, "service", 1, 3, serviceEnds, []netip.Prefix{office})
+	if err := service.ns.Do(func() error {
+		conn, err := netnstest.OpenNetlink()
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		return conn.AddAddresses("vdb", receiverHost)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := far.ns.Do(func() error {
+		conn, err := netnstest.OpenNetlink()
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		link, err := net.InterfaceByName("vbd")
+		if err != nil {
+			return err
+		}
+		return conn.RouteVia(link.Index, destination, serviceEnds[1][1].Addr())
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := here.ns.Do(func() error {
 		conn, err := netnstest.OpenNetlink()
 		if err != nil {
@@ -393,7 +422,7 @@ func TestSourcedOfficePacketUsesInstalledMirrorAndRefusesOtherSource(t *testing.
 		t.Errorf("office peer was not actually admitted: %+v", status)
 	}
 	var receiver *net.UDPConn
-	if err := far.ns.Do(func() (err error) {
+	if err := service.ns.Do(func() (err error) {
 		receiver, err = net.ListenUDP("udp6", &net.UDPAddr{IP: receiverHost.Addr().AsSlice(), Port: lineListen})
 		return err
 	}); err != nil {
@@ -426,6 +455,7 @@ func TestSourcedOfficePacketUsesInstalledMirrorAndRefusesOtherSource(t *testing.
 	defer unix.Close(capture)
 	peer := &net.UDPAddr{IP: receiverHost.Addr().AsSlice(), Port: lineListen}
 	payload := []byte("sourced office delivery")
+	labRouteTUN(t, far, office)
 	if _, err := sender.WriteToUDP(payload, peer); err != nil {
 		t.Fatalf("eligible office packet: %v", err)
 	}
@@ -438,6 +468,41 @@ func TestSourcedOfficePacketUsesInstalledMirrorAndRefusesOtherSource(t *testing.
 		from.AddrPort().Addr() != officeHost.Addr() {
 		t.Fatalf("peer did not receive the office payload: %q from %v, error %v", got[:n], from, err)
 	}
+	expectReply := func(socket *net.UDPConn, target *net.UDPAddr) {
+		t.Helper()
+		if _, err := receiver.WriteToUDP(payload, target); err != nil {
+			t.Fatalf("gateway reply: %v", err)
+		}
+		if err := socket.SetReadDeadline(time.Now().Add(convergeBudget)); err != nil {
+			t.Fatal(err)
+		}
+		reply := make([]byte, 256)
+		n, from, err := socket.ReadFromUDP(reply)
+		if err != nil || !bytes.Equal(reply[:n], payload) || from.AddrPort().Addr() != receiverHost.Addr() {
+			t.Fatalf("gateway return path failed: %v", err)
+		}
+	}
+	expectReply(sender, from)
+	var unbound *net.UDPConn
+	if err := here.ns.Do(func() (err error) {
+		unbound, err = net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6unspecified})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer unbound.Close()
+	if _, err := unbound.WriteToUDP(payload, peer); err != nil {
+		t.Fatalf("unbound local delivery was refused: %v", err)
+	}
+	if err := receiver.SetReadDeadline(time.Now().Add(convergeBudget)); err != nil {
+		t.Fatal(err)
+	}
+	n, from, err = receiver.ReadFromUDP(got)
+	if err != nil || !bytes.Equal(got[:n], payload) || !office.Contains(from.AddrPort().Addr()) {
+		t.Fatalf("unbound local send did not use a supported source: %v", err)
+	}
+	expectReply(unbound, from)
+	t.Log("unbound local send selected a supported source and returned through the gateway")
 	_, _ = ineligible.WriteToUDP([]byte("must not reach the peer"), peer)
 	if err := receiver.SetReadDeadline(time.Now().Add(3 * labRetry)); err != nil {
 		t.Fatal(err)
@@ -457,11 +522,90 @@ func TestSourcedOfficePacketUsesInstalledMirrorAndRefusesOtherSource(t *testing.
 		}
 		packet := wire[:n]
 		if len(packet) >= 40 && packet[0]>>4 == 6 &&
-			netip.AddrFrom16([16]byte(packet[8:24])) == uplinkHost.Addr() &&
 			netip.AddrFrom16([16]byte(packet[24:40])) == receiverHost.Addr() {
-			t.Error("ineligible sourced packet escaped on the uplink")
+			t.Error("a protected local sourced packet escaped on the uplink")
 			break
 		}
+	}
+	ends := [2][2]netip.Prefix{
+		{netip.MustParsePrefix("192.0.2.246/31"), netip.MustParsePrefix("2001:db8:90:1::1/64")},
+		{netip.MustParsePrefix("192.0.2.247/31"), netip.MustParsePrefix("2001:db8:90:1::2/64")},
+	}
+	lan := labForwardingNeighbor(t, here, "lan", 0, 2, ends, []netip.Prefix{destination})
+	lanHost := netip.PrefixFrom(officeHost.Addr().Next(), 128)
+	otherHost := netip.PrefixFrom(netip.PrefixFrom(office.Addr(), 48).Masked().Addr().Next(), 128)
+	var lanSender, otherSender *net.UDPConn
+	t.Cleanup(func() {
+		if lanSender != nil {
+			_ = lanSender.Close()
+		}
+		if otherSender != nil {
+			_ = otherSender.Close()
+		}
+	})
+	if err := lan.ns.Do(func() error {
+		conn, err := netnstest.OpenNetlink()
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		if err := conn.AddAddresses("vca", lanHost, otherHost); err != nil {
+			return err
+		}
+		lanSender, err = net.ListenUDP("udp6", &net.UDPAddr{IP: lanHost.Addr().AsSlice()})
+		if err != nil {
+			return err
+		}
+		otherSender, err = net.ListenUDP("udp6", &net.UDPAddr{IP: otherHost.Addr().AsSlice()})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := here.ns.Do(func() error {
+		conn, err := netnstest.OpenNetlink()
+		if err != nil {
+			return err
+		}
+		defer conn.Close()
+		link, err := net.InterfaceByName("vac")
+		if err != nil {
+			return err
+		}
+		return conn.RouteVia(link.Index, lanHost, ends[1][1].Addr())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lanSender.WriteToUDP(payload, peer); err != nil {
+		t.Fatalf("forwarded LAN packet: %v", err)
+	}
+	_ = receiver.SetReadDeadline(time.Now().Add(convergeBudget))
+	n, from, err = receiver.ReadFromUDP(got)
+	if err != nil || !bytes.Equal(got[:n], payload) || from.AddrPort().Addr() != lanHost.Addr() {
+		t.Fatalf("gateway did not receive the forwarded LAN packet: %v", err)
+	}
+	expectReply(lanSender, from)
+	if _, err := otherSender.WriteToUDP(payload, &net.UDPAddr{IP: peer.IP, Port: lineListen + 1}); err != nil {
+		t.Fatalf("ordinary unsupported-source send: %v", err)
+	}
+	ordinary := false
+	for until := time.Now().Add(convergeBudget); time.Now().Before(until); {
+		n, _, err := unix.Recvfrom(capture, wire, 0)
+		if err == unix.EAGAIN {
+			time.Sleep(labRetry)
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n >= 40 && wire[0]>>4 == 6 &&
+			netip.AddrFrom16([16]byte(wire[8:24])) == otherHost.Addr() &&
+			netip.AddrFrom16([16]byte(wire[24:40])) == receiverHost.Addr() {
+			ordinary = true
+			break
+		}
+	}
+	if !ordinary {
+		t.Fatal("an unsupported forwarded source lost its ordinary uplink path")
 	}
 	if err := far.ns.Do(func() error {
 		_, err := far.client.Down(context.Background())

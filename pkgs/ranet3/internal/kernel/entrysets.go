@@ -5,6 +5,7 @@ package kernel
 
 import (
 	"net/netip"
+	"runtime"
 	"slices"
 
 	"ranet3.com/pkgs/ranet3/internal/egress"
@@ -190,6 +191,9 @@ func Promised(handed []sadr.Route[*netstack.Peer], overlay []schema.Prefix) []Ro
 		}
 		route := Route{Destination: destination, Metric: routeMetric(destination, false)}
 		if source, ok := canonicalPrefix(entry.Source); ok {
+			if runtime.GOOS == "linux" && source.Addr().Is6() && source.Bits() > 0 && !schema.CapturesTheMachine(destination, overlay) {
+				continue
+			}
 			route.Source = source
 		}
 		out = append(out, route)

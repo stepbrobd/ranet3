@@ -5,6 +5,7 @@ package kernel
 
 import (
 	"net/netip"
+	"runtime"
 	"slices"
 	"sync"
 	"syscall"
@@ -207,9 +208,8 @@ func TestKeptIsWhatRoutesTheKernelHoldsTakeOutOfNone(t *testing.T) {
 	}
 }
 
-// Promised is the route of each handed learned entry that routes into the
-// tun, a source-specific one with its source, and nothing for a hold, an entry
-// of this node's own or a default
+// Promised contains only routes that may enter the ordinary table, not a Linux
+// nondefault IPv6 source-specific route that needs its configured keyed table.
 func TestPromisedIsWhatHandedEntriesMayInstall(t *testing.T) {
 	overlay := []schema.Prefix{schema.MustPrefix("203.0.113.0/24")}
 	peer := &netstack.Peer{ID: "example/router"}
@@ -224,6 +224,9 @@ func TestPromisedIsWhatHandedEntriesMayInstall(t *testing.T) {
 		{Destination: prefix("198.51.100.32/27")},
 		{Destination: prefix("203.0.112.0/23")},
 		{Destination: prefix("2001:db8:76::/48"), Source: prefix("2001:db8:5::/48"), Metric: defaultIPv6Metric},
+	}
+	if runtime.GOOS == "linux" {
+		want = want[:2]
 	}
 	got := Promised(table.Snapshot(), overlay)
 	slices.SortFunc(got, compareRoutes)

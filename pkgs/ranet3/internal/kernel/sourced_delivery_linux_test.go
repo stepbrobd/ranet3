@@ -139,6 +139,38 @@ func TestSourcedDeliveryForeignMirrorWithdrawsRunningPair(t *testing.T) {
 	}
 }
 
+func TestSourcedDeliveryProjectsGatewayOutsideOrdinaryTable(t *testing.T) {
+	r, p := sourcedDeliveryPlatform(t)
+	source := prefix("2001:db8:40::/48")
+	destination := r.table.Sourced.To[0].Prefix
+	mesh := netstack.NewRouteTable()
+	mesh.Set(source, destination, &netstack.Peer{ID: "gateway"})
+	r.src = mesh
+	r.table.ownAnnounced = []netip.Prefix{source}
+	p.retable(r.table)
+	if err := r.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := r.withdraw(nil); err != nil {
+			t.Errorf("withdraw ordinary policy: %v", err)
+		}
+	})
+	ordinary, err := p.Routes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(ordinary, func(route Route) bool {
+		return route.Destination == destination && route.Source.IsValid()
+	}) {
+		t.Fatal("gateway route escaped into ordinary forwarding")
+	}
+	sourcedDeliveryLookup(t, r, source)
+	if _, err := RouteGet(source.Addr().Next(), destination.Addr().Next(), r.rt.Interface); err == nil {
+		t.Fatal("unmarked tunnel ingress gained a sourced forwarding path")
+	}
+}
+
 func TestSourcedDeliveryUnreadableKernelLookupWithdrawsAdmission(t *testing.T) {
 	r, p, conn := sourcedMirrorHarness(t)
 	conn.up = true

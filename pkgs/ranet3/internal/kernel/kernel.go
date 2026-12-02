@@ -2362,6 +2362,9 @@ func (r *Reconciler) projected(snapshot []sadr.Route[*netstack.Peer], network pa
 				}
 				continue
 			}
+			if policy && !sourced && source.Bits() > 0 && !counts {
+				continue
+			}
 			if source.Bits() > 0 {
 				route.Source = source
 			}
