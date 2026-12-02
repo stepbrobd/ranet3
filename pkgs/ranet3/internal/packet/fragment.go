@@ -35,7 +35,7 @@ const (
 // every header is then as long as the packet's, every fragment at most mtu bytes, and each with more fragments set carries a nonempty multiple of 8 bytes of data
 // the last keeps the packet's more fragments flag, which lets a fragment cut again reassemble where it came from
 // it reports false for anything but one whole IPv4 packet whose header HeaderValid passes, as RFC 1812 section 5.2.2 has a router discard any other
-// for DF, for an option list that does not describe itself, for data past the largest reassembled datagram, for empty or misaligned data with more fragments set, and for an mtu with no room for 8 bytes of data past the header
+// for DF, for an option list that does not describe itself, for a reassembled datagram past the IPv4 length limit, for empty or misaligned data with more fragments set, and for an mtu with no room for 8 bytes of data past the header
 // fault is the octet an option list that does not describe itself goes wrong at, counted from the header's first, and 0 for every other refusal
 func AppendFragments(dst, outer, packet []byte, mtu int) (out []byte, fault int, ok bool) {
 	if Version(packet) != 4 || !HeaderValid(packet) {
@@ -46,7 +46,7 @@ func AppendFragments(dst, outer, packet []byte, mtu int) (out []byte, fault int,
 	offset := int(field&fragmentOffset) * fragmentUnit
 	data := packet[headerLen:]
 	chunk := (mtu - headerLen) &^ (fragmentUnit - 1)
-	if field&dontFragment != 0 || offset+len(data) > maxDatagram-ipv4HeaderLen ||
+	if field&dontFragment != 0 || headerLen+offset+len(data) > maxDatagram ||
 		field&moreFragments != 0 && (len(data) == 0 || len(data)%fragmentUnit != 0) || chunk < fragmentUnit {
 		return dst, 0, false
 	}
