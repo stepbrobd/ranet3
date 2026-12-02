@@ -27,7 +27,7 @@ import (
 
 func TestDaemonKeyedUpRefusalKeepsDownThroughRestart(t *testing.T) {
 	claimNamespace(t)
-	f := writeDaemon(t, "    sourced:\n      to: [3fff:a::/96]\n"+leafCaps)
+	f := writeDaemon(t, "    sourced:\n      to: [fd5e:db8:10:2::/96]\n"+leafCaps)
 	was := before(t)
 	var bus atomic.Pointer[events.Bus]
 	code := runAsync(f, watched(&bus))
@@ -49,7 +49,7 @@ func TestDaemonKeyedUpRefusalKeepsDownThroughRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	destination := netip.MustParsePrefix("3fff:a::/96")
+	destination := netip.MustParsePrefix("fd5e:db8:10:2::/96")
 	foreign := []byte{unix.AF_INET6, 96, 0, 0, 201, unix.RTPROT_STATIC, unix.RT_SCOPE_UNIVERSE, unix.RTN_THROW, 0, 0, 0, 0}
 	foreign = netlink.PutAttr(foreign, unix.RTA_DST, netlink.AddressBytes(destination.Addr()))
 	if _, err := conn.Execute(unix.RTM_NEWROUTE, unix.NLM_F_REQUEST|unix.NLM_F_ACK|unix.NLM_F_CREATE|unix.NLM_F_EXCL, foreign); err != nil {
