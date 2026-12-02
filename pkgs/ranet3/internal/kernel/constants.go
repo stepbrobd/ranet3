@@ -18,6 +18,9 @@ const (
 	// sourcedPairLimit bounds named destinations and destination-source pairs
 	// accepted before the first write of sourced policy
 	sourcedPairLimit = 16
+	// reserve a complete mesh per admitted pair plus rebuild anchors
+	sourcedTableBudget = meshRouteKeys * (sourcedPairLimit + 1)
+	sourcedProbeBatch  = sourcedPairLimit
 
 	// minRetryInterval is the first delay of a RetryTimer's backoff, and a
 	// sweep below it is every delay.

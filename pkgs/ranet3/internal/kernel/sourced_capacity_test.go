@@ -66,7 +66,7 @@ func TestSourcedCapacityCountsAcceptedNetworksAndKeepsRefusedReload(t *testing.T
 	}
 	own := netip.MustParsePrefix("2001:db8:bb::/64")
 	assigned := schema.MustPrefix("2001:db8:cc::1/64")
-	base := (Table{Addresses: []schema.Prefix{assigned}, Sourced: &Sourced{To: namedDestinations(2)}}).WithSourcedOwn(
+	base := (Table{Addresses: []schema.Prefix{assigned}, Sourced: &Sourced{To: namedDestinations(4)}}).WithSourcedOwn(
 		[]schema.Announce{{Prefix: schema.PrefixFrom(own)}, {Prefix: schema.MustPrefix("2001:db8:bb::/80")}}, nil)
 	if got := len(base.sourcedSources(state, nil)); got != 4 {
 		t.Fatalf("nested unsourced announcements, link and assigned address yielded %d networks, want 4", got)
@@ -168,7 +168,7 @@ func TestSourcedMirrorKeepsWholeNondefaultEntries(t *testing.T) {
 		{Destination: netip.MustParsePrefix("2001:db8:90::/48")},
 		{Destination: netip.MustParsePrefix("198.51.100.0/24")},
 	}
-	if got, want := sourcedMirrors(destinations, desired), []Route{broad, bareThrow, held, thrown}; !slices.Equal(got, want) {
+	if got, want := slices.Collect(sourcedMirrors(destinations, desired)), []Route{broad, bareThrow, held, thrown}; !slices.Equal(got, want) {
 		t.Fatalf("nondefault whole-prefix mirror = %v, want %v", got, want)
 	}
 }

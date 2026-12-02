@@ -6,6 +6,7 @@
 package kernel
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -130,8 +131,8 @@ func sourcedAnswerAt(r *Reconciler, destination schema.Prefix, source, target ne
 		return answer
 	}
 	if source.IsValid() && ingress && mainTarget && sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedPeer, destination, source) {
-		peer, verdict, _ := r.src.Resolve(source, target)
-		if verdict == netstack.RoutePeer && peer != nil {
+		peer, verdict, match := r.src.Resolve(source, target)
+		if verdict == netstack.RoutePeer && peer != nil && match.Bits > 0 && !match.Counted {
 			if route, ok := sourcedMirrorWinner(mirror, source, target); ok && !route.Unreachable && !route.Throw {
 				answer.Kind = "tunnel"
 				return answer
@@ -148,8 +149,13 @@ func sourcedAnswerAt(r *Reconciler, destination schema.Prefix, source, target ne
 	return answer
 }
 
-func (p *netlinkPlatform) sourcedObserved(r *Reconciler, desired []Route) (SourcedStatus, error) {
-	status := SourcedStatus{Named: len(r.table.Sourced.To), Supported: len(r.sourcedSources),
+func (p *netlinkPlatform) sourcedObserved(r *Reconciler, desired []Route) (status SourcedStatus, err error) {
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, p.disarmSourcedPeers(r))
+		}
+	}()
+	status = SourcedStatus{Named: len(r.table.Sourced.To), Supported: len(r.sourcedSources),
 		Pairs: len(r.table.Sourced.To) * len(r.sourcedSources), Limited: r.sourcedLimited, State: "active"}
 	if r.sourcedLimited {
 		status.State = "limited"
@@ -185,6 +191,28 @@ func (p *netlinkPlatform) sourcedObserved(r *Reconciler, desired []Route) (Sourc
 	ingress := slices.ContainsFunc(rules, func(held DumpedRule) bool {
 		return sourcedExactShape(held, sourcedIngressRule(r.rt.Interface), r.table.Proto)
 	})
+	var arrivals []string
+	if slices.ContainsFunc(rules, func(rule DumpedRule) bool {
+		return rule.Family == FamilyIPv6 && rule.Priority == prioritySourcedPeer && rule.Protocol == p.table.Proto
+	}) {
+		arrivals, err = p.sourcedProbeArrivals()
+		if err != nil {
+			return status, err
+		}
+	}
+	var reads [sourcedProbeBatch]RouteRead
+	var expected [sourcedProbeBatch]SourcedAnswer
+	used := 0
+	probe := func(read RouteRead, answer SourcedAnswer) error {
+		reads[used], expected[used] = read, answer
+		used++
+		if used == len(reads) {
+			err := p.verifySourcedProbes(r, reads[:used], expected[:used])
+			used = 0
+			return err
+		}
+		return nil
+	}
 	sources := slices.SortedFunc(maps.Keys(r.sourcedSources), comparePrefixes)
 	for _, destination := range r.table.Sourced.To {
 		var destinationCuts, sourceCuts []netip.Prefix
@@ -233,6 +261,13 @@ func (p *netlinkPlatform) sourcedObserved(r *Reconciler, desired []Route) (Sourc
 				sourceUniform, inherited := true, true
 				for i, section := range sections {
 					answer := sourcedAnswerAt(r, destination, part.Addr(), section.Addr(), main, mirror, desired, rules, ingress, mainTarget)
+					if sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedPeer, destination, part.Addr()) {
+						for _, arrival := range arrivals {
+							if err := probe(RouteRead{Source: part.Addr(), Destination: section.Addr(), IIF: arrival}, answer); err != nil {
+								return status, err
+							}
+						}
+					}
 					answer.To, answer.From = section, part
 					sourceAnswers[i] = answer
 					if i > 0 && !sourcedSameAnswer(answer, sourceAnswers[0]) {
@@ -255,6 +290,10 @@ func (p *netlinkPlatform) sourcedObserved(r *Reconciler, desired []Route) (Sourc
 			}
 		}
 	}
+	if err := p.verifySourcedProbes(r, reads[:used], expected[:used]); err != nil {
+		return status, err
+	}
+	p.sourcedVerified = true
 	if slices.ContainsFunc(status.Answers, func(answer SourcedAnswer) bool { return answer.Kind == "pending" }) {
 		status.State = "pending"
 	}
