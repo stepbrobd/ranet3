@@ -195,6 +195,40 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	peers := effectivePeers(cfg, x)
 	warnReloadMembership(validation)
 
+	// A refused device write must not publish the new configuration: an
+	// identical retry must reach the write again, not treat it as applied.
+	if tun.to != tun.from {
+		previousSteering := c.Mesh.Steering()
+		previousMTU := c.Mesh.MTU()
+		if mtuErr := c.Mesh.SetMTU(tun.to, tun.steering); mtuErr != nil {
+			var restoreErr error
+			if current := c.Mesh.MTU(); previousMTU != 0 && current != 0 && current != previousMTU {
+				restoreErr = c.Mesh.SetMTU(previousMTU, previousSteering)
+				if restoreErr == nil && c.Mesh.MTU() != previousMTU {
+					restoreErr = errors.New("the old tun mtu did not read back")
+				}
+			}
+			c.Mesh.SetSteering(previousSteering)
+			if border != nil && !reflect.DeepEqual((*border).Capability(), beforeBorder) {
+				borderErr := (*border).SetConfig(beforeBorder)
+				if borderErr == nil && !reflect.DeepEqual((*border).Capability(), beforeBorder) {
+					borderErr = errors.New("the old antispoof configuration did not read back")
+				}
+				restoreErr = errors.Join(restoreErr, borderErr)
+			}
+			if retabled {
+				restoreErr = errors.Join(restoreErr, c.retable(cfg, old))
+			}
+			stage = "tun mtu"
+			result.ApplyFailure(stage)
+			c.refusedTrust(result)
+			emitTrustEvents(c.events, result)
+			if restoreErr != nil {
+				return fmt.Errorf("config: reload failed and the old policy could not be restored: %w", errors.Join(mtuErr, restoreErr))
+			}
+			return mtuErr
+		}
+	}
 	literals := !slices.Equal(oldView.index.Underlay(), x.Underlay())
 	c.sessions.publishAndRevoke(func() {
 		c.serving.Store(&servingState{cfg: cfg, held: held, index: x, result: frozenTrust(result, held)})
@@ -227,23 +261,14 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	if !sameOverlay(old, cfg) {
 		c.Mesh.SetOverlay(cfg.Overlay)
 	}
-	var tunErr error
-	switch {
-	case tun.to != tun.from:
-		tunErr = c.Mesh.SetMTU(tun.to, tun.steering)
-	case tun.tables:
-		// the device keeps its MTU
-		// so swapping the table is the whole change
-		c.Mesh.SetSteering(tun.steering)
+	if tun.tables {
+		if tun.to == tun.from {
+			// The device keeps its MTU, so swapping the table is the whole change.
+			c.Mesh.SetSteering(tun.steering)
+		}
 	}
-	// every live session's search takes the new link.mtu and the steering table in force
-	// each session made from here on takes them too
+	// Every live session's search takes the new link.mtu and steering table.
 	c.sessions.relink(cfg.Link.SessionMTU(), tun.tables, tun.steering)
-	// SetMTU fails only for a device that is gone
-	// and by then everything else here has applied
-	if tunErr != nil {
-		return tunErr
-	}
 	nodes := len(x.Nodes())
 	applied = changedCapabilities(old, cfg)
 	slog.Info(fmt.Sprintf("reloaded %s: %d peers, %d nodes in the trust document", path, len(peers), nodes))
