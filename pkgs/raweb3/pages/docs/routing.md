@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-11-30
+updated: 2026-12-02
 order: 45
 ---
 
@@ -594,7 +594,7 @@ it derives.
 | Metric      | the kernel's default, 0 for IPv4 and 1024 for IPv6, on Linux                                                                                                                                                                                                                                                           |
 | Hold        | an `unreachable` route at metric 4294967295, with no device, read back over IPv6 as `dev lo`, on Linux, and on macOS a reject route scoped to the utun, or its pieces around the live routes inside it, as [holds around live routes](#holds-around-live-routes-on-macos) gives, an overlay prefix's unscoped on `lo0` |
 | Throw       | a `throw` route at metric 4294967295, with no device, read back over IPv6 as `dev lo`, on Linux only                                                                                                                                                                                                                   |
-| IPv6 source | on Linux a source-specific route carries its source prefix, and on macOS it is scoped to the utun instead                                                                                                                                                                                                              |
+| IPv6 source | on Linux nondefault sourced entries use only the explicit keyed path below, while default-counting entries retain their source. On macOS scoped to the utun                                                                                                                                                            |
 | IPv4 source | none written, so the kernel picks the tun's own IPv4 address, or another link's where the tun has none                                                                                                                                                                                                                 |
 
 Each entry of the mesh's table becomes:
@@ -638,19 +638,46 @@ destination D for host output and for forwarded packets from up non-tun
 ingresses, including an unnumbered ingress carrying a source this node
 announces. Its marked transport keeps its separate lookup. For each supported
 source network it chooses an eligible peer in the configured sourced table
-(`cap.table.sourced.id`), or holds the packet against the uplink. A route in
-main at least as specific as D wins first, regardless of origin: connected
-`kernel` routes and installed `ra` routes count when present. The status answer
-names the actual winning prefix and numeric protocol, including a more specific
-route within D. A shorter covering route does not make an exception. A held
-child remains held even when another part of its source and destination pair has
-a peer.
+(`cap.table.sourced.id`), or holds the packet against the uplink. A non-throw
+route in main at least as specific as D wins first, regardless of origin:
+connected `kernel` routes and installed `ra` routes count when present. A throw
+continues to the sourced policy. The status answer names the actual winning
+prefix and numeric protocol, including a more specific route within D. A shorter
+covering route does not make an exception. A held child remains held even when
+another part of its source and destination pair has a peer.
+
+The keyed mirror preserves each original destination prefix and selects the
+longest destination before the longest source, as RFC 9079 requires. Wildcard
+sources become two fixed nonzero source roots. Other source prefixes stay whole.
+This avoids Linux's plain-sibling miss without deriving expansion from link
+state or foreign routes. Replacements withdraw positive pair admission, anchor
+each old sourced destination, remove all source siblings, then remove the
+anchors before installing and checking the replacement.
+
+Nondefault sourced IPv6 entries never enter the ordinary mesh table, whether the
+key is on or off. Unsupported forwarded sources and unmarked tun ingress
+therefore keep ordinary Form N routing, including its main-route outcomes,
+without acquiring a copied D/S route. Default-counting entries keep their
+existing admission policy.
+
+An explicit source `::/0` and an absent source share the kernel's wildcard
+source selector. If both entries produce a route at one destination, the
+explicit source wins and only one route is emitted. Its hold cannot be bypassed
+by an unsourced peer. Entries excluded by table policy do not participate in
+this collision.
 
 The read-back answer distinguishes `tunnel`, `main`, `refused`, `pending` and
-`unknown`. `pending` means the requested hold has not read back and an older
-cover might still admit the packet. `unknown` follows a failed listing or
-ownership check. Installed protection is not proof of packet carriage. The
-initial admission refuses more than 16 named destinations or 16
+`unknown`. `pending` means a requested refusal has not read back and an older
+route may still answer, not confirmed carriage. Positive admission requires real
+kernel lookups across every source and destination decision region, from
+loopback and every up non-tun ingress. The lookups must select the keyed table
+and a live tun hop, the intended main exception, or refusal. Missing refusal,
+unreadable state or foreign occupancy withdraws or guards complete positive
+pairs, and reports `failing` with unknown answers. If rules cannot be read,
+exact pair guards use the recorded owned admissions, including writes awaiting
+readback. A tunnel answer describes kernel selection, not gateway or translator
+health. Native delivery checks exercise forward and return traffic separately.
+The initial admission refuses more than 16 named destinations or 16
 destination/source pairs before a kernel write, at startup, enable or reload. A
 later new source over that limit leaves earlier eligible pairs in place and
 reports `limited` without admitting the new peer. Initial IPv6 rules, including
@@ -1143,9 +1170,10 @@ program's rule changes where a lookup ends, with the layouts measured.
   source is one of this node's own prefixes and no row before L11 answers it,
   and refused again where L4, L7 or L9 refused it. A forwarded packet is an
   unmarked lookup carrying its own source.
-- The mesh's longest match is the longest route of `cap.table.id` covering the
-  destination, a hold or a throw among them. Over IPv6 a source-specific route
-  matches only a lookup from its source.
+- The mesh's longest match is the longest ordinary route of `cap.table.id`
+  covering the destination, a hold or a throw among them. Nondefault sourced
+  IPv6 entries are absent there. The explicit keyed path above preserves their
+  destination-first, then source-specific ordering.
 - Within a table the first row that matches gives where the lookup ends. Each
   row holds for both families unless it names one.
 
@@ -2133,9 +2161,8 @@ elsewhere, at a link whose network lies inside the prefix or with no hold there
 at all, the host's own routes carry the send, such as onto its LAN or out of its
 uplink. On Linux the hold refuses such a send where the route that takes it on a
 Mac is shorter than the overlay prefix, as row L4 of
-[where a lookup ends](#where-a-lookup-ends-on-linux) gives, and a
-source-specific route inside the prefix takes a send from its own source into
-the tun, as row L3 gives.
+[where a lookup ends](#where-a-lookup-ends-on-linux) gives. The
+[sourced path](#sourced-routing-on-linux) is separate from that ordinary table.
 
 The switch's lifetime:
 
