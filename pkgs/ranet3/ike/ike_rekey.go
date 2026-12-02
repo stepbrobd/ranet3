@@ -205,6 +205,9 @@ func (s *Session) RekeyIKE() (err error) {
 		}
 	}
 	collision, chain := s.collision, s.peerChain
+	if collision != s.crossing {
+		collision = nil
+	}
 	// a peer's chain opened as this rekey started collides with it only where it rekeys the IKE SA
 	if s.chainKindLocked() != "ike" {
 		chain = nil
@@ -472,7 +475,7 @@ func (s *Session) refusedIKERekey(local *ikeRekey, err error) error {
 		s.stateMu.Unlock()
 		return nil
 	}
-	if _, refused := errors.AsType[*rejectedError](err); !refused || s.collision == nil || local.peerNonce == nil {
+	if _, refused := errors.AsType[*rejectedError](err); !refused || s.collision == nil || s.collision != s.crossing || local.peerNonce == nil {
 		s.stateMu.Unlock()
 		return err
 	}

@@ -210,7 +210,7 @@ func TestRekeyIKETellsOfARefusedDeleteOfAnIKESAItLeaves(t *testing.T) {
 					t.Fatal(err)
 				}
 				s.stateMu.Lock()
-				s.collision = winner
+				s.collision, s.crossing = winner, winner
 				s.localRekey.peerNonce, s.localRekey.peerResponseNonce = bytes.Repeat([]byte{2}, 32), bytes.Repeat([]byte{2}, 32)
 				s.stateMu.Unlock()
 			}
