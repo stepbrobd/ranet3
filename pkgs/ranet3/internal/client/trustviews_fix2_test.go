@@ -91,7 +91,16 @@ func TestTrustLoadedRefusalRowsHaveVerifiedClosedAttributes(t *testing.T) {
 				t.Fatal(err)
 			}
 			result, err := LoadTrust(f.cfg, f.dir, first.Record, first.Held, nil)
-			if err != nil || result.Row != tc.row || result.Offered == nil || result.Offered.Verified.Digest != proof.Digest || result.Held != first.Held || result.Prepared != nil || len(result.Events) != 1 || result.Events[0].Kind != "trust.refused" {
+			var refusal *TrustEvent
+			for i := range result.Events {
+				if result.Events[i].Kind == "trust.refused" {
+					if refusal != nil {
+						t.Fatal("duplicate refusal event")
+					}
+					refusal = &result.Events[i]
+				}
+			}
+			if err != nil || result.Row != tc.row || result.Offered == nil || result.Offered.Verified.Digest != proof.Digest || result.Held != first.Held || result.Prepared != nil || refusal == nil {
 				t.Fatalf("loaded row: %+v, %v", result, err)
 			}
 			attrs := map[string]string{
@@ -102,7 +111,7 @@ func TestTrustLoadedRefusalRowsHaveVerifiedClosedAttributes(t *testing.T) {
 			if tc.retire {
 				attrs["stored_signer_status"] = "signer not listed"
 			}
-			if !equalTrustAttrs(result.Events[0].Attrs, attrs) || result.Refused == nil || result.Refused.Reason != tc.reason {
+			if !equalTrustAttrs(refusal.Attrs, attrs) || result.Refused == nil || result.Refused.Reason != tc.reason {
 				t.Fatalf("closed row attributes: %+v, want %+v", result.Events, attrs)
 			}
 			if after, err := os.ReadFile(filepath.Join(f.dir, trustStoreName)); err != nil || !bytes.Equal(after, before) {

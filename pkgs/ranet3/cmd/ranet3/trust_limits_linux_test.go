@@ -22,8 +22,9 @@ import (
 func TestTrustSigningShortStatByteLimit(t *testing.T) {
 	// A FIFO reports zero at stat but supplies exactly one byte beyond the cap.
 	keyPath, input, public := trustSigningFixture(t)
+	paths := publisherTestArgs(t)
 	parent := filepath.Join(t.TempDir(), "parent.cose")
-	if _, _, err := runTrustCommand("trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
+	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
 		t.Fatal(err)
 	}
 	for _, verb := range []string{"init", "sign"} {
@@ -79,7 +80,7 @@ func TestTrustSigningShortStatByteLimit(t *testing.T) {
 		if verb == "sign" {
 			args = append(args, "--previous", parent, "--authority", public)
 		}
-		out, stderr, err := runTrustCommand(append(args, path)...)
+		out, stderr, err := runTrustAtPublisher(paths, append(args, path)...)
 		close(stop)
 		if writeErr := <-sent; writeErr != nil {
 			t.Fatalf("%s supplied fewer than %d bytes: %v", verb, trust.MaxJSONBytes+1, writeErr)

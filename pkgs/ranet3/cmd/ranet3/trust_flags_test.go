@@ -11,8 +11,9 @@ import (
 
 func TestTrustSignRequiresNamedFiles(t *testing.T) {
 	key, input, public := trustSigningFixture(t)
+	paths := publisherTestArgs(t)
 	parent := filepath.Join(t.TempDir(), "parent.cose")
-	if _, _, err := runTrustCommand("trust", "init", "--key", key, "--out", parent, input); err != nil {
+	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", key, "--out", parent, input); err != nil {
 		t.Fatal(err)
 	}
 	output := filepath.Join(t.TempDir(), "successor.cose")
@@ -26,7 +27,7 @@ func TestTrustSignRequiresNamedFiles(t *testing.T) {
 		{"out", []string{"--key", key, "--previous", parent, "--authority", public}, "--out is required\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			out, stderr, err := runTrustCommand(append([]string{"trust", "sign"}, append(test.args, input)...)...)
+			out, stderr, err := runTrustAtPublisher(paths, append([]string{"trust", "sign"}, append(test.args, input)...)...)
 			if err == nil || out != "" || stderr != test.want {
 				t.Fatalf("sign without %s: stdout %q, stderr %q, error %v", test.name, out, stderr, err)
 			}

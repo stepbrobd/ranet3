@@ -46,12 +46,13 @@ func TestTrustSigningRoundTripProperty(t *testing.T) {
 			document += `]}`
 		}
 		dir := t.TempDir()
+		paths := publisherTestArgs(t)
 		input := filepath.Join(dir, "document.json")
 		if err := os.WriteFile(input, []byte(document), 0600); err != nil {
 			ht.Fatal(err)
 		}
 		first := filepath.Join(dir, "first.cose")
-		if _, stderr, err := runTrustCommand("trust", "init", "--key", keyPath, "--out", first, input); err != nil {
+		if _, stderr, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", first, input); err != nil {
 			ht.Fatalf("init %s: %s: %v", document, stderr, err)
 		}
 		shown, stderr, err := runTrustCommand("trust", "show", "--authority", public, first)
@@ -59,7 +60,7 @@ func TestTrustSigningRoundTripProperty(t *testing.T) {
 			ht.Fatalf("show(init(J)) = %q, want %q: %s, %v", shown, document, stderr, err)
 		}
 		second := filepath.Join(dir, "second.cose")
-		if _, stderr, err := runTrustCommand("trust", "sign", "--key", keyPath, "--previous", first, "--authority", public, "--out", second, input); err != nil {
+		if _, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", first, "--authority", public, "--out", second, input); err != nil {
 			ht.Fatalf("sign %s: %s: %v", document, stderr, err)
 		}
 		shown, stderr, err = runTrustCommand("trust", "show", "--authority", public, second)

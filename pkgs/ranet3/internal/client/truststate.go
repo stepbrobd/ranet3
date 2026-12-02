@@ -483,6 +483,7 @@ func loadTrust(cfg *config.Config, dir string, previous *TrustRecord, serving *T
 		previous.FailureStage = result.FailureStage
 	}
 	result.finishTrust(cfg.Auth.Trust, path, absent, floor, entryHeight, result.Held)
+	result.keepConflict(dir, persistence)
 	result.Applies = result.Row != trustdoc.D15 && !rowRefuses(result.Row, start, result.Held, result.Offered, floor, entryHeight) ||
 		start && result.Row == trustdoc.D15 && result.CanFallback && result.Held != nil
 	if result.Applies {

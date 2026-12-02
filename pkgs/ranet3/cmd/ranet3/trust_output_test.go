@@ -39,8 +39,9 @@ func runTrustWithPublisher(verb string, publish func(string, []byte, fs.FileMode
 
 func TestTrustSigningPublisherError(t *testing.T) {
 	keyPath, input, public := trustSigningFixture(t)
+	paths := publisherTestArgs(t)
 	parent := filepath.Join(t.TempDir(), "parent.cose")
-	if _, _, err := runTrustCommand("trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
+	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
 		t.Fatal(err)
 	}
 	parentBody, err := os.ReadFile(parent)
@@ -66,7 +67,7 @@ func TestTrustSigningPublisherError(t *testing.T) {
 				}
 				return fault
 			}
-			args := []string{"--key", keyPath, "--out", output}
+			args := append([]string{"--key", keyPath, "--out", output}, paths...)
 			if verb == "sign" {
 				args = append(args, "--previous", parent, "--authority", public)
 			}
