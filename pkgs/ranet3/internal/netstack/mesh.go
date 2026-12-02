@@ -54,12 +54,14 @@ type Mesh struct {
 
 	// dev is the tun, nil for a mesh with none, and each of its queues a lane
 	// a lane has a reader of its own, and write hands packets to the queue the lane names
-	dev              tun.Device
-	queues           []tun.Queue
-	write            func(lane int, bufs [][]byte, offset int) (int, error)
-	outboundJobs     chan *outboundBatch
-	outboundFree     chan *outboundBatch
-	inboundWriters   []chan inboundWriteBatch
+	dev            tun.Device
+	queues         []tun.Queue
+	write          func(lane int, bufs [][]byte, offset int) (int, error)
+	outboundJobs   chan *outboundBatch
+	outboundFree   chan *outboundBatch
+	inboundWriters []chan inboundWriteBatch
+	// inboundSendMu keeps accepted sends ahead of writer-queue closure
+	inboundSendMu    sync.RWMutex
 	closed           chan struct{}
 	closeOnce        sync.Once
 	outboundReaderWG sync.WaitGroup
@@ -1057,8 +1059,15 @@ func (m *Mesh) writeHost(frames [][]byte, hold Hold, egress bool) {
 		if len(group) == 0 {
 			continue
 		}
-		// retained before the send, since the lane may write and release before the send returns
-		// an entry left in a lane after Close is never written or released, and its storage is the collector's
+		// The close signal wakes blocked sends, and the lock prevents a
+		// concurrent close from shutting the queue before this send resolves.
+		m.inboundSendMu.RLock()
+		select {
+		case <-m.closed:
+			m.inboundSendMu.RUnlock()
+			continue
+		default:
+		}
 		if hold != nil {
 			hold.Retain()
 		}
@@ -1069,6 +1078,7 @@ func (m *Mesh) writeHost(frames [][]byte, hold Hold, egress bool) {
 				hold.Release()
 			}
 		}
+		m.inboundSendMu.RUnlock()
 	}
 }
 
@@ -1091,9 +1101,8 @@ func (m *Mesh) startInboundWriters() {
 					first = next
 					hasNext = false
 				} else {
-					select {
-					case first = <-queue:
-					case <-m.closed:
+					var ok bool
+					if first, ok = <-queue; !ok {
 						return
 					}
 				}
@@ -1127,7 +1136,10 @@ func collectReadyInbound(first inboundWriteBatch, queue <-chan inboundWriteBatch
 	pending, holds = appendInbound(first, pending, holds)
 	for len(pending) < inboundWriteBatchSize {
 		select {
-		case batch := <-queue:
+		case batch, ok := <-queue:
+			if !ok {
+				return pending, holds, inboundWriteBatch{}, false
+			}
 			if batch.egress != first.egress {
 				return pending, holds, batch, true
 			}
@@ -1224,13 +1236,16 @@ func hashBytes(raw []byte) uint64 {
 	return h
 }
 
-// a session's delivery may run during or after Close, and touches only what outlives the mesh
-// the route table and the peers it forwards segments and answers through, a closed descriptor, which refuses the write,
-// a lane nobody reads any more, where it leaves its entry or gives way to the closed mesh,
-// and the forward pool, whose batch it gives back once the job queue is closing
+// a session's delivery may run during or after Close and touch only state
+// that outlives the mesh. Accepted inbound writes drain before Close returns
 func (m *Mesh) Close() {
 	m.closeOnce.Do(func() {
 		close(m.closed)
+		m.inboundSendMu.Lock()
+		for _, queue := range m.inboundWriters {
+			close(queue)
+		}
+		m.inboundSendMu.Unlock()
 		m.closeTraces()
 		if m.dev != nil {
 			_ = m.dev.Close()

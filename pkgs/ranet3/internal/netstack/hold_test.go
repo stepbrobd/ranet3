@@ -298,9 +298,8 @@ func TestEgressCarriesTheHoldToTheLane(t *testing.T) {
 	}
 }
 
-// Close may leave frames in a lane nobody reads any more, and gives back no hold for them a second time
-// a frame left is never written and keeps its reference for the collector, one a writer took before it saw the close is written and given back once
-// and a write after Close returns, keeping its reference only where it lands in a lane
+// Close drains every accepted batch and gives back its hold, even when a write
+// is in progress. A delivery after Close cannot leave a hold without a reader.
 func TestCloseWithFramesInALaneReleasesNoneTwice(t *testing.T) {
 	m := ownEverything(&Mesh{closed: make(chan struct{})})
 	lanes := pausedLanes(t, m, 2)
@@ -324,22 +323,20 @@ func TestCloseWithFramesInALaneReleasesNoneTwice(t *testing.T) {
 	}
 	lanes[0].wrote(t)
 	first.released(t, "the hold of the write Close waited for")
-	written := len(lanes[0].writes) == 1
-	if got := queued.refs.Load(); written != (got == 0) || got < 0 || got > 1 {
-		t.Errorf("the hold of the frame queued at the close counts %d references, and its frame was written %v", got, written)
-	}
+	queued.released(t, "the hold of the frame queued at close")
+	lanes[0].wrote(t)
 
-	late := newCountedHold()
-	returned := make(chan struct{})
-	go func() { m.WriteHost(framed(flow), late); close(returned) }()
-	select {
-	case <-returned:
-	case <-time.After(deliveryTimeout):
-		t.Fatal("a write after Close never returned")
-	}
-	late.Release()
-	if got := late.refs.Load(); got < 0 || got > 1 {
-		t.Errorf("the hold of a write after Close counts %d references", got)
+	for range 32 {
+		late := newCountedHold()
+		returned := make(chan struct{})
+		go func() { m.WriteHost(framed(flow), late); close(returned) }()
+		select {
+		case <-returned:
+		case <-time.After(deliveryTimeout):
+			t.Fatal("a write after Close never returned")
+		}
+		late.Release()
+		late.released(t, "the hold of a rejected write after Close")
 	}
 }
 
