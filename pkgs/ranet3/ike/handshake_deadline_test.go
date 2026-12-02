@@ -53,12 +53,12 @@ func TestResponderHandshakeHandoffOutlivesDeadline(t *testing.T) {
 	})(t)
 }
 
-// an authenticated handshake that loses its commit reports whether its deadline or the responder's stop ended it
+// an authenticated handshake that loses its commit reports a deadline, but a responder stop is local cancellation, not a remote failure
 func TestResponderHandshakeReportsCancellation(t *testing.T) {
 	for _, stop := range []bool{false, true} {
-		name, cause := "deadline", context.DeadlineExceeded
+		name := "deadline"
 		if stop {
-			name, cause = "responder stop", context.Canceled
+			name = "responder stop"
 		}
 		t.Run(name, bubble.Run(func(t *testing.T) {
 			ended := make(chan string, 1)
@@ -84,10 +84,23 @@ func TestResponderHandshakeReportsCancellation(t *testing.T) {
 				})
 			mux := childRefusedMux(t, h)
 			dialRefusedChild(t, h, mux)
+			if stop {
+				select {
+				case <-h.done:
+				case <-time.After(authPause + answerBudget):
+					t.Fatal("the responder did not stop after cancellation")
+				}
+				select {
+				case failure := <-ended:
+					t.Errorf("the responder reported local cancellation as a handshake failure: %q", failure)
+				default:
+				}
+				return
+			}
 			select {
 			case failure := <-ended:
-				if !strings.Contains(failure, "authenticated handshake") || !strings.Contains(failure, cause.Error()) {
-					t.Errorf("the responder reported %q, want authenticated handshake and %q", failure, cause)
+				if !strings.Contains(failure, "authenticated handshake") || !strings.Contains(failure, context.DeadlineExceeded.Error()) {
+					t.Errorf("the responder reported %q, want authenticated handshake and %q", failure, context.DeadlineExceeded)
 				}
 			case <-time.After(authPause + answerBudget):
 				t.Fatal("the responder did not report why the authenticated handshake ended")
