@@ -261,7 +261,7 @@ func TestDarwinSendsNameTheInterfaceTheDatagramsLeaveBy(t *testing.T) {
 	}{
 		{"an endpoint with no pin", unpinned(peer), Send{Destination: peer.Addr(), Interface: loopback.Index}},
 		{"a link-local endpoint", unpinned(linkLocal), Send{Destination: linkLocal.Addr().WithZone(""), Interface: loopback.Index}},
-		{"a pin lo0 holds", pinnedEndpoint(peer, host, 0), Send{Destination: peer.Addr(), Source: host, PinInterface: loopback.Index}},
+		{"a pin lo0 holds", pinnedEndpoint(peer, host, 0), Send{Destination: peer.Addr(), Source: host, Interface: loopback.Index, PinInterface: loopback.Index}},
 		{"a link-local pin", pinnedEndpoint(linkLocal, linkHost, loopback.Index),
 			Send{Destination: linkLocal.Addr().WithZone(""), Source: linkHost, Interface: loopback.Index, PinInterface: loopback.Index}},
 		{"a pin no interface holds", pinnedEndpoint(peer, gone, 0), Send{Destination: peer.Addr(), Source: gone}},

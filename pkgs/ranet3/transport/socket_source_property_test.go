@@ -43,7 +43,6 @@ func receivedAddresses(ipv6 bool) hegel.Generator[netip.Addr] {
 // one whose sends fell back to the kernel's choice is the endpoint without its source, unless the pin fell back after EHOSTUNREACH, where it stays the pinned one until unroutedHold ends
 // a pair leaves from the pin as the shared socket's sends do, and leaves the source to the route where they carry none
 func TestDarwinRepliesNameTheAddressTheRequestReached(t *testing.T) {
-	bind := &darwinBind{}
 	pbt.Check(t, func(ht *hegel.T) {
 		ipv6 := hegel.Draw(ht, hegel.Booleans())
 		peer := netip.AddrPortFrom(hegel.Draw(ht, receivedAddresses(ipv6)), hegel.Draw(ht, hegel.Integers[uint16](1, math.MaxUint16)))
@@ -67,7 +66,7 @@ func TestDarwinRepliesNameTheAddressTheRequestReached(t *testing.T) {
 		}
 		ep, same, moved, elsewhere := arrived(reached, index), arrived(reached, index), arrived(other, index), arrived(reached, otherIndex)
 		linkLocal := ipv6 && reached.IsLinkLocalUnicast()
-		wantIndex, pairIndex, wantKey := 0, 0, unheldPin
+		wantIndex, pairIndex, wantKey := 0, holder, unheldPin
 		if linkLocal {
 			wantIndex, pairIndex = index, index
 		} else if ipv6 {
@@ -97,7 +96,7 @@ func TestDarwinRepliesNameTheAddressTheRequestReached(t *testing.T) {
 		if ep.sameDestination(elsewhere) == linkLocal || elsewhere.sameDestination(ep) == linkLocal {
 			ht.Fatalf("requests from %s that reached %s on interfaces %d and %d read as one destination %v, want %v", peer, reached, index, otherIndex, ep.sameDestination(elsewhere), !linkLocal)
 		}
-		if got := bind.pairOf(ep); got != (pairKey{local: reached, index: pairIndex, remote: peer}) {
+		if got := holding.pairOf(ep); got != (pairKey{local: reached, index: pairIndex, remote: peer}) {
 			ht.Fatalf("the pair of %s pinned to %s at interface %d is %+v", peer, reached, pairIndex, got)
 		}
 		bare := ep.withoutSource().(*darwinEndpoint)
@@ -132,7 +131,7 @@ func TestDarwinRepliesNameTheAddressTheRequestReached(t *testing.T) {
 			ht.Fatalf("%s fell back on %s with %s of the hold left and reads as the endpoint without its source %v and as the pinned one %v, want %v and %v",
 				ep, unix.ErrnoName(refused), left, ep.sameDestination(bare), ep.sameDestination(same), !unrouted, unrouted)
 		}
-		if got := bind.pairOf(ep); got != (pairKey{remote: peer}) {
+		if got := holding.pairOf(ep); got != (pairKey{remote: peer, index: 1}) {
 			ht.Fatalf("the pair of %s that fell back is %+v", peer, got)
 		}
 	})

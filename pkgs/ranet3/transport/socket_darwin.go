@@ -395,7 +395,7 @@ func (b *darwinBind) keyOf(ep *darwinEndpoint, kept bool) pairKey {
 	k := pairKey{remote: ep.addr}
 	switch {
 	case ep.pin() != nil:
-		k.local, k.index = ep.source, ep.index
+		k.local, k.index = ep.source, b.pinned(ep).index
 	case b.selection != nil && kept:
 		k.index = b.selectedFor(ep).index
 	case b.selection != nil:
@@ -409,7 +409,7 @@ func (b *darwinBind) keyOf(ep *darwinEndpoint, kept bool) pairKey {
 // XNU looks a datagram up by its exact 4-tuple before any wildcard socket
 // a pair the selection names no interface for opens nothing, as its shared socket sends nothing
 func (b *darwinBind) connectPair(k pairKey) (pairSocket, receiveFunc, error) {
-	if b.selection != nil && k.index == 0 && !k.local.IsValid() {
+	if b.selection != nil && k.index == 0 {
 		return nil, nil, unix.ENETUNREACH
 	}
 	b.connecting.Lock()
@@ -793,8 +793,22 @@ func (b *darwinBind) fragment(endpoint Endpoint, on bool) error {
 	if on {
 		count = was + 1
 	}
-	if (count > 0) != (was > 0) {
-		if err := b.setDontFragment(b.v4, count == 0); err != nil {
+	if was == 1 && count == 0 {
+		if owner, ok := fragmentOwners.Load(b); ok {
+			if err := owner.(*Hub).stopPairFragmenting(false, func() error {
+				if err := b.setDontFragment(b.v4, true); err != nil {
+					return err
+				}
+				b.v4.fragmenting.Store(0)
+				return nil
+			}); err != nil {
+				return err
+			}
+		} else if err := b.setDontFragment(b.v4, true); err != nil {
+			return err
+		}
+	} else if was == 0 && count == 1 {
+		if err := b.setDontFragment(b.v4, false); err != nil {
 			return err
 		}
 	}

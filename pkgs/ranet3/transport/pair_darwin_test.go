@@ -217,6 +217,49 @@ func TestPairToALinkLocalPeerConnects(t *testing.T) {
 	}
 }
 
+// a global pin's holder, not its arrival index (zero), scopes both the
+// shared send and the connected socket after promotion.
+func TestGlobalPinnedSourceScopesPromotedPairToItsHolder(t *testing.T) {
+	loopback, other := twoInterfaces(t)
+	hub, err := NewHub(0, Runtime{Prepare: testPrepare(), Selection: newTestSelection(other)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Close() })
+	bind := hub.bind.(*darwinBind)
+	peer := listenPeer(t, "udp4", "127.0.0.1")
+	remote := peer.LocalAddr().(*net.UDPAddr).AddrPort()
+	source := netip.MustParseAddr("127.0.0.1")
+	ep := pinnedEndpoint(remote, source, 0)
+	if got := bind.pinInterface(ep); got != loopback {
+		t.Fatalf("the shared send uses interface %d, want the pin's holder %d", got, loopback)
+	}
+	if err := bind.Send([][]byte{[]byte("shared")}, ep); err != nil {
+		t.Fatal(err)
+	}
+	if from := readFrom(t, peer, []byte("shared")); from.Addr() != source {
+		t.Fatalf("the shared send came from %s, want %s", from.Addr(), source)
+	}
+	key := bind.pairOf(ep)
+	if key.index != loopback {
+		t.Fatalf("the connected pair scopes interface %d, want the pin's holder %d", key.index, loopback)
+	}
+	socket, _, err := bind.connectPair(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = socket.Close() })
+	if got := boundInterface(t, socket.(*darwinPair).socket); got != loopback {
+		t.Fatalf("the promoted socket is scoped to %d, want %d", got, loopback)
+	}
+	if sent, kept, err := socket.transmit([][]byte{[]byte("promoted")}, ep); sent != 1 || !kept || err != nil {
+		t.Fatalf("promoted send: %d sent, kept %v: %v", sent, kept, err)
+	}
+	if from := readFrom(t, peer, []byte("promoted")); from.Addr() != source {
+		t.Fatalf("the promoted send came from %s, want %s", from.Addr(), source)
+	}
+}
+
 // a pair's IPv4 socket that cannot take its family's DF closes as one that failed does, for the refusal
 // and the pair's sends take the shared socket, which can
 func TestPairSocketThatCannotFollowItsFamilyCloses(t *testing.T) {
