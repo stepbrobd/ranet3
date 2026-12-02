@@ -44,6 +44,13 @@ func TestDaemonKeyedUpRefusalKeepsDownThroughRestart(t *testing.T) {
 		t.Fatalf("down answered %d %q", status, answer)
 	}
 	previous := f.dials.Load()
+	// Refuse a fresh flag write without preventing removal of the old flag.
+	// The old Up removed it before admission, then could not restore it after
+	// the keyed refusal. A retained flag survives this blocked staging path.
+	blockedFlagWrite := filepath.Join(f.opts.stateDir, "down.tmp")
+	if err := os.Mkdir(blockedFlagWrite, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	conn, err := netlink.Dial(unix.NETLINK_ROUTE, netlink.Options{Timeout: daemonPrompt})
 	if err != nil {
 		t.Fatal(err)
@@ -70,6 +77,9 @@ func TestDaemonKeyedUpRefusalKeepsDownThroughRestart(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.opts.stateDir, "down")); err != nil {
 		t.Fatalf("refused up left no durable flag: %v", err)
+	}
+	if err := os.Remove(blockedFlagWrite); err != nil {
+		t.Fatalf("remove the test's blocked flag staging path: %v", err)
 	}
 	if _, err := conn.Execute(unix.RTM_DELROUTE, unix.NLM_F_REQUEST|unix.NLM_F_ACK, foreign); err != nil {
 		t.Fatal(err)
