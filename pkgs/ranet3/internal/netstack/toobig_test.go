@@ -450,6 +450,16 @@ func TestTooBigAnswerCountsOnlyOnceQueued(t *testing.T) {
 			back.Close()
 			m.Routes.Set(netip.Prefix{}, netip.PrefixFrom(source, 128), back)
 		}},
+		{"a session back whose SA refused the sequence range", func(t *testing.T, m *Mesh) {
+			back := NewPeer("peer", func(int) (BatchSealer, error) {
+				return nil, fmt.Errorf("no outbound SA")
+			}, func([][]byte) error {
+				t.Error("the peer transmitted without an outbound SA")
+				return nil
+			}, nil)
+			t.Cleanup(back.Close)
+			m.Routes.Set(netip.Prefix{}, netip.PrefixFrom(source, 128), back)
+		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			session, _ := sessionOf(t, srv6.MinimumIPv6MTU+srv6.Overhead(2))

@@ -373,7 +373,9 @@ func TestDelayControlLeavesABatchThatSealedNothing(t *testing.T) {
 		// first in line once the delay has stood for an interval, where a batch with packets would lose its head
 		for _, err := range []error{refused, unsealed} {
 			failure = err
-			queue(t, aged(t, peer, time.Second, "lost", "lost"))
+			if got := aged(t, peer, time.Second, "lost", "lost").finish(); !errors.Is(got, err) {
+				t.Fatalf("the batch failed with %v, want %v", got, err)
+			}
 		}
 		failure = nil
 		queue(t, aged(t, peer, time.Second, "head", "tail"))

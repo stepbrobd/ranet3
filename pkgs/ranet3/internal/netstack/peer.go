@@ -418,11 +418,16 @@ func (b *peerBatch) encrypt() {
 }
 
 // finish seals the batch and hands it to the peer's ordered sender without
-// waiting, so a crypto worker never waits while an earlier batch is in
-// sendmmsg. A batch the stopped sender orphaned is given back here instead.
+// waiting, reporting a reservation or seal error to the caller. A batch the
+// stopped sender orphaned is given back here instead.
 func (b *peerBatch) finish() error {
 	p := b.peer
 	b.encrypt()
+	err := b.err
+	if err != nil && !b.counted {
+		p.dropped.Add(uint64(len(b.raw)))
+		b.counted = true
+	}
 	b.sealedAt = time.Since(b.peer.started)
 	if !b.state.CompareAndSwap(batchFilling, batchSealed) {
 		err := b.abandon()
@@ -437,7 +442,7 @@ func (b *peerBatch) finish() error {
 	case p.queued <- struct{}{}:
 	default:
 	}
-	return nil
+	return err
 }
 
 // sealedNow takes the batch's token if its filler has sealed it, without waiting
