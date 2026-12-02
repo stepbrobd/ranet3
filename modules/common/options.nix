@@ -87,7 +87,7 @@ in
     openFirewall = lib.mkOption {
       type = lib.types.bool;
       default = false;
-      description = "Whether to let the mesh's UDP port in: the firewall on NixOS, the application firewall on darwin.";
+      description = "Whether to let the mesh's UDP port in: the firewall on NixOS, the application firewall on darwin. Darwin activation removes only earlier registrations recorded as its own, never unrelated entries.";
     };
 
     group = lib.mkOption {
