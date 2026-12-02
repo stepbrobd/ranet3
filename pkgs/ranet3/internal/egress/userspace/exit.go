@@ -230,6 +230,8 @@ func newOn(clock tcpip.Clock, cfg egress.Egress, rt Runtime) (*Exit, error) {
 	started := time.Now()
 	x.reportClock = func() int64 { return int64(time.Since(started)) }
 	x.pump = &pump{link: x.link, unlaid: func() { x.counts.unlaid.Add(1) }}
+	x.timeWait = newTimeWait(rt.Limits.TimeWait)
+	x.link.timeWait = x.timeWait
 	x.flows = newFlows(cfg.SourceLimit(), rt.Limits.Flows)
 	holds, err := newHostHolds(rt.Platform.hostSockets, x.flows)
 	if err != nil {
@@ -245,7 +247,6 @@ func newOn(clock tcpip.Clock, cfg egress.Egress, rt Runtime) (*Exit, error) {
 	x.udp = newUDPRelay(x)
 	x.echo = newEchoRelay(x)
 	x.icmp = openICMP(x)
-	x.timeWait = newTimeWait(rt.Limits.TimeWait)
 	for range min(max(1, runtime.GOMAXPROCS(0)), maxWorkers) {
 		x.workers = append(x.workers, &worker{queue: make(chan *[]byte, workerQueuePackets)})
 	}
