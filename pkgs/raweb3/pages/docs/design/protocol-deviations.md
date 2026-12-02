@@ -3239,21 +3239,23 @@ session began for the leaf. A leaf's closed connection lingers in TIME_WAIT 60
 seconds under a cap past which the oldest is closed. RFC 5382 section 5 does not
 apply its transitory idle-timeout to TIME_WAIT. The linger and cap depart from
 RFC 9293 section 3.6.1 and RFC 1122 section 4.2.2.13, see their row. A leaf's
-bare SYN whose sequence number comes after the one past its FIN, as gVisor's own
-TIME_WAIT takes a SYN, closes the endpoint at once, so the leaf can open the
-four-tuple again: the stack hands a SYN in TIME_WAIT to no forwarder, and the
-conditions RFC 1122 section 4.2.2.13 puts on that reopening are not checked, see
-its row. A connection is freed at once after a reset, where RFC 7857 section 2.2
-asks 4 minutes. A leaf's opening connection is held while the exit's dial to the
-server runs, and answered once the host's TCP gives the dial up. A connection
-the host's TCP ends during the dial, as one whose server sends bytes, a FIN and
-a reset at once, is answered by where the end lands. An end before Go's connect
-has read the socket's errno and its peer fails that connect on Linux and macOS
-alike, with the end's errno, so the dial fails and the leaf is reset at its SYN
-with none of those bytes. On macOS any later end leaves the dial to succeed, and
-the connection is handed over to the relay: the leaf's handshake completes, the
-leaf is passed the bytes the relay reads before it meets the reset, and then the
-leaf is reset. On Linux, where the exit runs in tests alone, the dial closes its
+bare SYN whose sequence number is strictly less than half the sequence space
+ahead of the one past its acknowledged FIN closes the same endpoint at once, so
+the leaf can open the four-tuple again. An exact half-space difference is
+conservatively rejected, not a match for the stack's signed serial comparison.
+The stack hands a SYN in TIME_WAIT to no forwarder, and the conditions RFC 1122
+section 4.2.2.13 puts on reopening are not checked, see its row. A connection is
+freed at once after a reset, where RFC 7857 section 2.2 asks 4 minutes. A leaf's
+opening connection is held while the exit's dial to the server runs, and
+answered once the host's TCP gives the dial up. A connection the host's TCP ends
+during the dial, as one whose server sends bytes, a FIN and a reset at once, is
+answered by where the end lands. An end before Go's connect has read the
+socket's errno and its peer fails that connect on Linux and macOS alike, with
+the end's errno, so the dial fails and the leaf is reset at its SYN with none of
+those bytes. On macOS any later end leaves the dial to succeed, and the
+connection is handed over to the relay: the leaf's handshake completes, the leaf
+is passed the bytes the relay reads before it meets the reset, and then the leaf
+is reset. On Linux, where the exit runs in tests alone, the dial closes its
 error queue after the connect, and that close takes the socket's errno and, only
 where it took one, then reads the connection's state. An end before the last of
 those, the take where it found no errno, else the state's read, fails the dial
