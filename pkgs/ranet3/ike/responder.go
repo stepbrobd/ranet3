@@ -432,6 +432,9 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 
 	accepted, created, err := session.completeResponderAuth(ctx, r, datagram.Raw, response, ni, nr, stopCancel)
 	if err != nil {
+		if !created && errors.Is(err, transport.ErrClosed) && ctx.Err() != nil {
+			return nil, Accepted{}, ctx.Err()
+		}
 		if created {
 			// RFC 7296 section 1.2: "If creating the Child SA during the IKE_AUTH exchange fails for some reason, the IKE SA is still created as usual."
 			// an IKE SA carries nothing here without its Child SA, so the IKE SA goes with a Delete
@@ -932,6 +935,9 @@ var errCookieChallenge = errors.New("ike: cookie required")
 // noteHandshakeFailure reports a handshake that failed at warn, since it is the whole responder side of a peer that cannot connect, and rate limited, since anyone who can reach the port can drive it
 // an answer naming the group to use and a cookie challenge are steps of the negotiation, and a message of an IKE SA this node does not hold is no handshake, so none spends the source's report
 func (r *Responder) noteHandshakeFailure(endpoint transport.Endpoint, err error) {
+	if errors.Is(err, context.Canceled) {
+		return
+	}
 	if _, wrongGroup := errors.AsType[*invalidKEError](err); wrongGroup {
 		slog.Debug("ike responder asked an initiator for another group", "peer", endpoint, "err", err)
 		return

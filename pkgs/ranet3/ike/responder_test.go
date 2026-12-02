@@ -4078,6 +4078,37 @@ func TestCookieAnswersCountOnlySuccessfulWrites(t *testing.T) {
 	}
 }
 
+func TestResponderCancellationDoesNotReportRemoteHandshakeFailure(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		failures := &recorder{}
+		h := newResponderHarness(t, nil, failures.record)
+		r := h.responder
+		endpoint, peer := observedPeerFrom(t, r.cfg.Hub, 0x77a, net.IPv4(127, 0, 0, 1))
+		raw := encodeTestSAInit(t, 103, bytes.Repeat([]byte{7}, 32), ikeProposal(), nil)
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+		go func() {
+			_, _, err := r.handshake(ctx, transport.Unclaimed{Raw: raw, Endpoint: endpoint})
+			r.noteHandshakeFailure(endpoint, err)
+			done <- err
+		}()
+		defer cancel()
+		var buf [2048]byte
+		_ = peer.SetReadDeadline(time.Now().Add(answerBudget))
+		n, _, readErr := peer.ReadFromUDP(buf[:])
+		if readErr != nil || n <= 4 {
+			t.Fatalf("responder sent no INIT answer before cancellation: %d bytes, %v", n, readErr)
+		}
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Fatalf("handshake cancellation returned %v", err)
+		}
+		if got := recordedKind(failures, "ike.handshake.failed"); got != 0 {
+			t.Errorf("local cancellation recorded %d remote handshake failures", got)
+		}
+	})
+}
+
 func TestHandshakeReturnsExactlyItsOwnHalfOpenPlace(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		h := newResponderHarness(t, nil)
