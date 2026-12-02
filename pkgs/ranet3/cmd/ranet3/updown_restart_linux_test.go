@@ -75,6 +75,9 @@ func TestDaemonKeyedUpRefusalKeepsDownThroughRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	seeded = false
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
 	signalSelf(t, syscall.SIGTERM)
 	if got := exited(t, code); got != 0 {
 		t.Fatalf("first daemon exited %d", got)
