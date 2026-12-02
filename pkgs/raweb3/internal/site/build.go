@@ -72,10 +72,9 @@ func run(ctx context.Context, dir string, stdin io.Reader, bin string, args ...s
 	return out, nil
 }
 
-// Build writes the site from the sources under root,
-// to out, minified as it is served. out must not exist yet, so nothing of an
-// earlier build survives in it, and it is made only once every file is
-// ready, so a build that fails leaves none behind.
+// Build writes the site from the sources under root to out, minified as it
+// is served. out must not exist yet. All files are written in a private
+// sibling before an empty out is created and replaced with the complete site.
 func Build(ctx context.Context, root, out string, tools Tools) error {
 	s, err := Load(root)
 	if err != nil {
@@ -134,13 +133,21 @@ func Build(ctx context.Context, root, out string, tools Tools) error {
 			return err
 		}
 	}
+	tmp, err := os.MkdirTemp(filepath.Dir(out), "."+filepath.Base(out)+".tmp-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	for file, b := range files {
+		if err := write(filepath.Join(tmp, filepath.FromSlash(file)), b); err != nil {
+			return err
+		}
+	}
 	if err := os.Mkdir(out, dirMode); err != nil {
 		return err
 	}
-	for file, b := range files {
-		if err := write(filepath.Join(out, filepath.FromSlash(file)), b); err != nil {
-			return err
-		}
+	if err := os.Rename(tmp, out); err != nil {
+		return errors.Join(err, os.Remove(out))
 	}
 	return nil
 }
