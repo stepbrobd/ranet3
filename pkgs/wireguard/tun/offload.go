@@ -143,7 +143,13 @@ func GSOSplit(in []byte, options GSOOptions, slab []byte, packets []ReadPacket, 
 			// the checksum we compute. This is typically the pseudo-header sum.
 			initial := binary.BigEndian.Uint16(singleOut[cSumAt:])
 			singleOut[cSumAt], singleOut[cSumAt+1] = 0, 0
-			binary.BigEndian.PutUint16(singleOut[cSumAt:], ^Checksum(singleOut[options.CsumStart:], initial))
+			checksum := ^Checksum(singleOut[options.CsumStart:], initial)
+			// Offset 6 identifies UDP even when IPv6 extension headers precede CsumStart.
+			if checksum == 0 && (options.GSOType == GSOUDPL4 ||
+				options.GSOType == GSONone && options.CsumOffset == 6) {
+				checksum = 0xffff
+			}
+			binary.BigEndian.PutUint16(singleOut[cSumAt:], checksum)
 		}
 		return 1, nil
 	}
@@ -355,6 +361,9 @@ func GSOSplit(in []byte, options GSOOptions, slab []byte, packets []ReadPacket, 
 			out[options.CsumStart:packetSize],
 			transportCSum,
 		)
+		if protocol == ipProtoUDP && transportCSum == 0 {
+			transportCSum = 0xffff
+		}
 		binary.BigEndian.PutUint16(
 			out[options.CsumStart+options.CsumOffset:],
 			transportCSum,

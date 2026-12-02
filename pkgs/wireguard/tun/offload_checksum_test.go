@@ -22,6 +22,110 @@ type splitChecksumCase struct {
 	overlap                       bool
 	spacing                       int
 	seed                          uint64
+	tcpZero                       bool
+}
+
+func TestComputedZeroUDPChecksumIsEncodedAsAllOnes(t *testing.T) {
+	for _, version := range []int{4, 6} {
+		for _, split := range []bool{false, true} {
+			t.Run(fmt.Sprintf("ipv%d/split%t", version, split), func(t *testing.T) {
+				iphLen, srcOffset, addrLen := 20, 12, 4
+				if version == 6 {
+					iphLen, srcOffset, addrLen = 40, 8, 16
+				}
+				hdrLen := iphLen + 8
+				payloadLen := 2
+				options := GSOOptions{NeedsCsum: true, CsumStart: uint16(iphLen), CsumOffset: 6}
+				if split {
+					payloadLen = 4
+					options.GSOType = GSOUDPL4
+					options.GSOSize = 2
+					options.HdrLen = uint16(hdrLen)
+				}
+				in := make([]byte, hdrLen+payloadLen)
+				if version == 4 {
+					in[0], in[8], in[9] = 0x45, 64, ipProtoUDP
+					binary.BigEndian.PutUint16(in[2:], uint16(len(in)))
+				} else {
+					in[0], in[6], in[7] = 0x60, ipProtoUDP, 64
+					binary.BigEndian.PutUint16(in[4:], uint16(len(in)-40))
+				}
+				in[srcOffset], in[srcOffset+addrLen] = 1, 2
+				src := in[srcOffset : srcOffset+addrLen]
+				dst := in[srcOffset+addrLen : srcOffset+2*addrLen]
+				if version == 4 {
+					binary.BigEndian.PutUint16(in[10:], ^Checksum(in[:20], 0))
+				}
+				binary.BigEndian.PutUint16(in[iphLen+4:], 10)
+				// Choose the first payload word so its checksum including the
+				// per-segment pseudo-header sums to all ones.
+				pseudo := PseudoHeaderChecksum(ipProtoUDP, src, dst, 10)
+				word := ^Checksum(in[iphLen:hdrLen+2], pseudo)
+				binary.BigEndian.PutUint16(in[hdrLen:], word)
+				if split {
+					binary.BigEndian.PutUint16(in[iphLen+4:], 12)
+				} else {
+					binary.BigEndian.PutUint16(in[iphLen+6:], PseudoHeaderChecksum(ipProtoUDP, src, dst, 10))
+				}
+				slab := make([]byte, 256)
+				descriptors := make([]ReadPacket, 2)
+				n, err := GSOSplit(in, options, slab, descriptors, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := 1
+				if split {
+					want = 2
+				}
+				if n != want {
+					t.Fatalf("segments = %d, want %d", n, want)
+				}
+				first := slab[descriptors[0].Offset : descriptors[0].Offset+descriptors[0].Size]
+				if got := binary.BigEndian.Uint16(first[iphLen+6:]); got != 0xffff {
+					t.Fatalf("computed-zero UDP checksum = %#x, want 0xffff", got)
+				}
+				if got := gvisorChecksum.Checksum(first[iphLen:], header.PseudoHeaderChecksum(ipProtoUDP, tcpip.AddrFromSlice(src), tcpip.AddrFromSlice(dst), 10)); got != 0xffff {
+					t.Fatalf("first datagram checksum verifies as %#x", got)
+				}
+			})
+		}
+	}
+}
+
+func TestComputedZeroUDPChecksumAfterIPv6Extension(t *testing.T) {
+	const iphLen = 48
+	in := make([]byte, iphLen+8+2)
+	in[0], in[6], in[7] = 0x60, 0, 64
+	in[40], in[41] = ipProtoUDP, 0
+	in[8], in[24] = 1, 2
+	binary.BigEndian.PutUint16(in[4:], uint16(len(in)-40))
+	binary.BigEndian.PutUint16(in[iphLen+4:], 10)
+	src, dst := tcpip.AddrFromSlice(in[8:24]), tcpip.AddrFromSlice(in[24:40])
+	pseudo := header.PseudoHeaderChecksum(ipProtoUDP, src, dst, 10)
+	binary.BigEndian.PutUint16(in[iphLen+8:], ^gvisorChecksum.Checksum(in[iphLen:], pseudo))
+	binary.BigEndian.PutUint16(in[iphLen+6:], pseudo)
+	slab := make([]byte, 128)
+	descriptors := make([]ReadPacket, 1)
+	n, err := GSOSplit(in, GSOOptions{NeedsCsum: true, CsumStart: iphLen, CsumOffset: 6}, slab, descriptors, 0)
+	if err != nil || n != 1 {
+		t.Fatalf("complete UDP checksum: %d packets, %v", n, err)
+	}
+	udp := slab[descriptors[0].Offset+iphLen : descriptors[0].Offset+descriptors[0].Size]
+	if got := binary.BigEndian.Uint16(udp[6:]); got != 0xffff {
+		t.Errorf("computed-zero UDP checksum = %#x, want 0xffff", got)
+	}
+	if got := gvisorChecksum.Checksum(udp, pseudo); got != 0xffff {
+		t.Errorf("UDP checksum verifies as %#x", got)
+	}
+}
+
+func TestLegalTCPZeroChecksumSplit(t *testing.T) {
+	for _, version := range []int{4, 6} {
+		checkSplitChecksum(t, splitChecksumCase{
+			version: version, protocol: ipProtoTCP, size: 32, segments: 2,
+			spacing: ReadPacketSpacing, tcpZero: true,
+		})
+	}
 }
 
 func TestEverySplitSegmentCarriesAValidChecksum(t *testing.T) {
@@ -124,6 +228,14 @@ func checkSplitChecksum(t *testing.T, c splitChecksumCase) {
 	for i := hdrLen; i < len(packet); i++ {
 		packet[i] = byte(rng.Uint32())
 	}
+	if c.tcpZero {
+		first := append([]byte(nil), packet[iphLen:hdrLen+size]...)
+		first[tcpFlagsOffset] &^= tcpFlagFIN | tcpFlagPSH
+		first[offset], first[offset+1] = 0, 0
+		first[len(first)-2], first[len(first)-1] = 0, 0
+		pseudo := header.PseudoHeaderChecksum(ipProtoTCP, src, dst, uint16(len(first)))
+		binary.BigEndian.PutUint16(packet[hdrLen+size-2:], ^gvisorChecksum.Checksum(first, pseudo))
+	}
 	spacing := c.spacing
 	slab := make([]byte, (c.segments+1)*(hdrLen+size+spacing)+spacing)
 	input := packet
@@ -147,8 +259,11 @@ func checkSplitChecksum(t *testing.T, c splitChecksumCase) {
 	for i, descriptor := range packets[:n] {
 		segment := slab[descriptor.Offset : descriptor.Offset+descriptor.Size]
 		field := binary.BigEndian.Uint16(segment[iphLen+int(offset):])
-		if field == 0 {
-			t.Errorf("segment %d has a zero transport checksum", i)
+		if c.tcpZero && i == 0 && field != 0 {
+			t.Errorf("the legal TCP zero checksum became %#x", field)
+		}
+		if protocol == ipProtoUDP && field == 0 {
+			t.Errorf("segment %d has a zero UDP checksum", i)
 			continue
 		}
 		var src, dst tcpip.Address
