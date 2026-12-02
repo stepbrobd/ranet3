@@ -468,14 +468,10 @@ func startBorderFilter(cfg *egress.Border, rt egress.BorderRuntime, be borderBac
 }
 
 // Close ends a filter whose Run was never called and reports it not ready.
-// Where the first read found nothing the filter writes it withdraws what the
-// pass made, logging it withdrawn only where any was there to remove, and it
-// leaves the rest for the next start: what the first read found, adopted or
-// rewritten, and whatever is there where that read failed, which it names
-// nothing of. Either way the backend's close gives back what opening it took
-// beyond what it writes, where no earlier run left it so. The route source
-// holds back what the none sets it leaves may hold, as after a withdrawal
-// that fails.
+// Where the first read found nothing, it withdraws what the pass made.
+// A failed withdrawal keeps the backend in custody for the next start.
+// What the first read found, or could not read, is left in place.
+// The route source holds back what the none sets it leaves may hold.
 func (f *BorderFilter) Close() error {
 	if f.made {
 		return f.finish()
@@ -502,16 +498,14 @@ func newBorderFilter(cfg *egress.Border, rt egress.BorderRuntime, be borderBacke
 	f.finish = sync.OnceValue(func() error {
 		f.stopping()
 		removed, err := f.be.Withdraw()
-		switch {
-		case err != nil:
-			err = fmt.Errorf("withdraw %s: %w", f.Where(), err)
-		case removed:
+		if err != nil {
+			return errors.Join(fmt.Errorf("withdraw %s: %w", f.Where(), err), f.be.Leave())
+		}
+		if removed {
 			slog.Info("antispoof filter withdrawn", "where", f.Where())
 		}
-		if err == nil {
-			f.setNone(nil)
-		}
-		return errors.Join(err, f.be.Close())
+		f.setNone(nil)
+		return f.be.Close()
 	})
 	return f
 }

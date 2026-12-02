@@ -1262,6 +1262,62 @@ func TestPfBorderWithdrawsOnStop(t *testing.T) {
 	}
 }
 
+type failOnceFlushPF struct {
+	pfControl
+	failed bool
+}
+
+func (c *failOnceFlushPF) Withdraw(anchor string) error {
+	if !c.failed {
+		c.failed = true
+		return errors.New("injected pf flush failure")
+	}
+	return c.pfControl.Withdraw(anchor)
+}
+
+// a failed flush keeps the anchor and its recorded reference until a new
+// filter takes both over and withdraws them
+func TestPfBorderFailedFlushReclaimedOnRestart(t *testing.T) {
+	ctl := requirePF(t)
+	mesh := newPFUTUN(t)
+	mesh.owned(t)
+	dir := t.TempDir()
+	t.Cleanup(func() {
+		if _, err := pf.Clear(ctl, filepath.Join(dir, pfRecord), pfAnchor); err != nil {
+			t.Error(err)
+		}
+	})
+	rt := pfRuntime(mesh.name, dir, events.New())
+	cfg := overlay(t, "192.0.2.0/24", "3fff:10::/32")
+	first, err := NewBorderFilter(cfg, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	earlier := first.Stats().PF.Token
+	backend := first.be.(*borderPF)
+	backend.ctl = &failOnceFlushPF{pfControl: backend.ctl}
+	if err := first.finish(); err == nil || !strings.Contains(err.Error(), "injected pf flush failure") {
+		t.Fatalf("failed flush returned %v", err)
+	}
+	if !anchorHolds(t, ctl) || !listedUnder(t, ctl, earlier) || !slices.Equal(heldRecord(t, dir), []pf.Enabler{{Token: earlier, PID: os.Getpid()}}) {
+		t.Fatalf("failed flush lost its anchor or recorded reference %d", earlier)
+	}
+	second, err := NewBorderFilter(cfg, rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := second.Stats().PF.Token
+	if now == earlier || listedUnder(t, ctl, earlier) || !listedUnder(t, ctl, now) || !second.Stats().Ready {
+		t.Errorf("restart did not reclaim the earlier reference %d with %d", earlier, now)
+	}
+	if err := second.finish(); err != nil {
+		t.Fatal(err)
+	}
+	if read, err := ctl.Read(pfAnchor); err != nil || len(read.Rules) != 0 || len(read.Tables) != 0 || len(heldRecord(t, dir)) != 0 || listedUnder(t, ctl, now) {
+		t.Errorf("restart left %+v (%v), record %+v, reference %d listed %v", read, err, heldRecord(t, dir), now, listedUnder(t, ctl, now))
+	}
+}
+
 // Run ended by the mesh's failure leaves the anchor, the reference listed and
 // recorded, and pf running. A second filter over the record then takes the
 // anchor over, holds its own reference alone, listed and recorded, and once
