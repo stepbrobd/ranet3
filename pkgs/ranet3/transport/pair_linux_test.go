@@ -11,6 +11,7 @@ import (
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -391,6 +392,68 @@ func TestPairSocketFollowsItsFamilysPathMTUDiscovery(t *testing.T) {
 				t.Errorf("once the mux to %s stopped fragmenting, a socket of its family is in mode %d, want %d", fragmenting.loopback, got, fragmenting.do)
 			}
 		}
+	}
+}
+
+// a last release must restore connected sockets before the shared listener
+// switches to DO, so a connected probe never observes the old send mode.
+func TestLastFragmentReleaseRestoresPairBeforeListener(t *testing.T) {
+	hub, _, mux := pairHub(t, "udp4", "127.0.0.1")
+	bind := hub.bind.(*udpBind)
+	p := openNow(mux)
+	socket := p.socket.Load()
+	if socket == nil {
+		t.Fatal("the pair opened no socket")
+	}
+	if err := mux.Fragment(true); err != nil {
+		t.Fatal(err)
+	}
+	bind.discover = func(s *udpSocket, fragment bool) error {
+		if s == bind.v4 && !fragment && discoveryMode(t, (*socket).(*udpPair).socket) != unix.IP_PMTUDISC_DO {
+			t.Error("the listener switched to DO before the connected socket")
+		}
+		return setDiscovery(s, fragment)
+	}
+	if err := mux.Fragment(false); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// a failed last release keeps an owner alive until the listener and surviving
+// connected socket both return to DO, even though the last mux has closed.
+func TestClosedLastFragmentHolderRetriesRestoration(t *testing.T) {
+	hub, _, mux := pairHub(t, "udp4", "127.0.0.1")
+	bind := hub.bind.(*udpBind)
+	sibling, err := hub.NewMux(net.ParseIP("127.0.0.1"), 4501)
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket := openNow(sibling).socket.Load()
+	if socket == nil {
+		t.Fatal("the sibling pair opened no socket")
+	}
+	if err := mux.Fragment(true); err != nil {
+		t.Fatal(err)
+	}
+	var failed atomic.Bool
+	bind.discover = func(s *udpSocket, fragment bool) error {
+		if s == bind.v4 && !fragment && !failed.Swap(true) {
+			return unix.ENOPROTOOPT
+		}
+		return setDiscovery(s, fragment)
+	}
+	if err := mux.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !failed.Load() {
+		t.Fatal("the listener restoration did not fail")
+	}
+	deadline := time.Now().Add(time.Second)
+	for discoveryMode(t, bind.v4) != unix.IP_PMTUDISC_DO || discoveryMode(t, (*socket).(*udpPair).socket) != unix.IP_PMTUDISC_DO {
+		if time.Now().After(deadline) {
+			t.Fatal("the closed holder left the listener or sibling pair fragmenting")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
