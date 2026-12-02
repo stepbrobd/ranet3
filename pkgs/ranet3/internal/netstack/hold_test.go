@@ -340,6 +340,84 @@ func TestCloseWithFramesInALaneReleasesNoneTwice(t *testing.T) {
 	}
 }
 
+// gatedEnqueueHold pauses a submission after it takes the send-side lock but
+// before it offers its frames to the writer
+type gatedEnqueueHold struct {
+	*countedHold
+	entered, resume chan struct{}
+}
+
+func (h *gatedEnqueueHold) Retain() {
+	close(h.entered)
+	<-h.resume
+	h.countedHold.Retain()
+}
+
+type observedCloseDevice struct {
+	tun.Device
+	entered chan struct{}
+}
+
+func (d *observedCloseDevice) Close() error {
+	close(d.entered)
+	return d.Device.Close()
+}
+
+// Close cannot retire the device while a concurrent submission still owns
+// the decision whether to enqueue or reject its held storage
+func TestCloseWaitsForConcurrentInboundEnqueue(t *testing.T) {
+	m := ownEverything(&Mesh{closed: make(chan struct{})})
+	lanes := pausedLanes(t, m, 2)
+	deviceClosed := make(chan struct{})
+	m.dev = &observedCloseDevice{Device: m.dev, entered: deviceClosed}
+	hold := &gatedEnqueueHold{
+		countedHold: newCountedHold(),
+		entered:     make(chan struct{}),
+		resume:      make(chan struct{}),
+	}
+	release := sync.OnceFunc(func() { close(hold.resume) })
+	t.Cleanup(release)
+	sent := make(chan struct{})
+	go func() { m.WriteHost(framed(laneFlows(2)[0]), hold); close(sent) }()
+	select {
+	case <-hold.entered:
+	case <-time.After(deliveryTimeout):
+		t.Fatal("the submission did not reach its retain")
+	}
+	closed := make(chan struct{})
+	go func() { m.Close(); close(closed) }()
+	select {
+	case <-m.closed:
+	case <-time.After(deliveryTimeout):
+		t.Fatal("Close did not start")
+	}
+	early := false
+	select {
+	case <-deviceClosed:
+		early = true
+		t.Error("Close retired the device while an enqueue was still in progress")
+	case <-time.After(100 * time.Millisecond):
+	}
+	release()
+	for _, lane := range lanes {
+		lane.open()
+	}
+	select {
+	case <-sent:
+	case <-time.After(deliveryTimeout):
+		t.Fatal("the submission did not resolve after its hold resumed")
+	}
+	hold.Release()
+	select {
+	case <-closed:
+	case <-time.After(deliveryTimeout):
+		t.Fatal("Close did not finish after the submission resolved")
+	}
+	if !early {
+		hold.released(t, "the submitted frame")
+	}
+}
+
 // a tun of one queue writes inside the caller's call, so the caller's own reference covers the write and the mesh takes none
 func TestSingleQueueRetainsNothing(t *testing.T) {
 	dev := &recordingDevice{writes: make(chan recordedWrite, 4)}
