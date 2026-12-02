@@ -58,6 +58,16 @@ func (c *Client) Down(ctx context.Context) (result control.Result, err error) {
 	c.reloadMu.Lock()
 	defer c.reloadMu.Unlock()
 	if since := c.downSince.Load(); since != nil {
+		_, flagErr := os.Stat(filepath.Join(c.stateDir, downFlag))
+		switch {
+		case errors.Is(flagErr, fs.ErrNotExist):
+			if err := writeDownFlag(c.stateDir, *since); err != nil {
+				return control.Result{}, fmt.Errorf("control: the down flag could not be restored, so down intent may not survive a restart: %w", err)
+			}
+			c.syncStateDir()
+		case flagErr != nil:
+			return control.Result{}, fmt.Errorf("control: the down flag could not be checked: %w", flagErr)
+		}
 		return control.Result{Detail: "This node was already down, since " + stamp(*since)}, nil
 	}
 	since := time.Now().UTC()
