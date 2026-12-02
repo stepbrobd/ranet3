@@ -65,6 +65,16 @@ func steeredEntries(ht *hegel.T) []mirrorEntry {
 			entries = append(entries, sidEntry(ht, sid)...)
 		}
 	}
+	// Every example includes an explicit wildcard beside an unsourced entry,
+	// without replacing the SIDs whose reachability the path model exercises.
+	destination := netip.PrefixFrom(ownSID.Next(), 128)
+	for destination.Addr() == ownSID || slices.Contains(otherSIDs, destination.Addr()) {
+		destination = netip.PrefixFrom(destination.Addr().Next(), 128)
+	}
+	for _, source := range []netip.Prefix{{}, netip.PrefixFrom(netip.IPv6Unspecified(), 0)} {
+		entries = append(entries, mirrorEntry{source: source, destination: destination,
+			value: hegel.Draw(ht, hegel.SampledFrom([]*netstack.Peer{learned, netstack.Unreachable}))})
+	}
 	return entries
 }
 
@@ -211,4 +221,50 @@ func TestMirrorInModeThreeHoldsTheSteeredDefaultsAndNoRouteThatCounts(t *testing
 			ht.Fatalf("mode %s along %v: the mirror wants\n%v\nthe model has\n%v", mode, via, sortedRoutes(set), sortedRoutes(want))
 		}
 	})
+}
+
+func TestMirrorCoalescesDefaultSourceAndUnsourcedEntries(t *testing.T) {
+	destination := netip.PrefixFrom(ownSID.Next(), 128)
+	for destination.Addr() == ownSID || slices.Contains(otherSIDs, destination.Addr()) {
+		destination = netip.PrefixFrom(destination.Addr().Next(), 128)
+	}
+	for _, mode := range []string{"off", "2", "3"} {
+		for _, policy := range []bool{false, true} {
+			for _, reversed := range []bool{false, true} {
+				for _, c := range []struct {
+					name          string
+					plain, source *netstack.Peer
+					want          Route
+				}{
+					{"same peer", learned, learned, Route{Destination: destination, Metric: defaultIPv6Metric}},
+					{"wildcard hold", learned, netstack.Unreachable, Route{Destination: destination, Metric: holdMetric, Unreachable: true}},
+					{"wildcard peer", netstack.Unreachable, learned, Route{Destination: destination, Metric: defaultIPv6Metric}},
+				} {
+					t.Run(mode+"/"+c.name, func(t *testing.T) {
+						var table Table
+						if mode == "2" {
+							table = Table{}.WithMode(&ExitMode{})
+						} else if mode == "3" {
+							table = modeThree(exitSID)
+						}
+						var plat platform = newFakeKernel(t)
+						if !policy {
+							plat = routesOnly{inner: plat.(*fakeKernel)}
+						}
+						mesh := netstack.NewRouteTable()
+						mesh.Set(netip.Prefix{}, destination, c.plain)
+						mesh.Set(netip.PrefixFrom(netip.IPv6Unspecified(), 0), destination, c.source)
+						r := newReconciler(table.Normalized(), Runtime{Interface: "ranet0"}, nil, mesh, plat)
+						snapshot := mesh.Snapshot()
+						if reversed {
+							slices.Reverse(snapshot)
+						}
+						if got := r.desired(snapshot, r.readNetwork()); !slices.Equal(got, []Route{c.want}) {
+							t.Fatalf("policy %v, reversed %v: wildcard collision gave %v, want exactly %v", policy, reversed, got, c.want)
+						}
+					})
+				}
+			}
+		}
+	}
 }

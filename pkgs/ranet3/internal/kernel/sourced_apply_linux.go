@@ -47,6 +47,9 @@ func (v *sourcedRuleView) add(rule Rule) error {
 	if v.has(rule) {
 		return nil
 	}
+	if rule.Priority == prioritySourcedPeer {
+		v.p.rememberSourcedPeer(rule)
+	}
 	writeErr := v.p.AddRule(rule)
 	readErr := v.read()
 	if writeErr != nil {
@@ -122,70 +125,96 @@ func (p *netlinkPlatform) standSourced(r *Reconciler, network passNetwork) error
 	return nil
 }
 
-// mirrorSourced writes holds and throws before tun entries. Each phase reads
-// back the whole table, so no positive rule can be armed on an acknowledged
-// but absent route. Another protocol's entry refuses every mirror write.
-func (p *netlinkPlatform) mirrorSourced(r *Reconciler, desired []Route) error {
+// a whole anchor precedes every sourced deletion. It leaves only after all
+// source siblings leave, before their replacements can form a fresh subtree.
+func (p *netlinkPlatform) mirrorSourced(r *Reconciler, desired []Route) (err error) {
 	key := r.table.Sourced
 	if key == nil {
 		return nil
 	}
-	wanted := sourcedMirrors(key.To, desired)
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, p.disarmSourcedPeers(r))
+		}
+	}()
+	wanted := r.sourcedProjection(desired)
 	held, foreign, err := p.SourcedRoutes(key.ID)
 	if err != nil {
-		return fmt.Errorf("read sourced table %d: %w", key.ID, err)
+		return err
 	}
 	if foreign != 0 {
 		return fmt.Errorf("sourced table %d holds %d foreign routes", key.ID, foreign)
 	}
-	for _, old := range held {
-		if slices.Contains(wanted, old) {
-			continue
-		}
-		if err := p.DelSourcedRoute(key.ID, old); err != nil {
-			_, _, readErr := p.SourcedRoutes(key.ID)
-			return errors.Join(fmt.Errorf("delete stale sourced mirror %s: %w", old, err), readErr)
-		}
+	if p.sourcedVerified && sameSourcedMembers(held, wanted) {
+		return nil
 	}
-	held, foreign, err = p.SourcedRoutes(key.ID)
-	if err != nil {
-		return fmt.Errorf("read back sourced table %d after retiring stale entries: %w", key.ID, err)
+	if err := p.disarmSourcedPeers(r); err != nil {
+		return err
 	}
-	if foreign != 0 {
-		return fmt.Errorf("sourced table %d gained %d foreign routes", key.ID, foreign)
-	}
-	for _, old := range held {
-		if !slices.Contains(wanted, old) {
-			return fmt.Errorf("stale sourced mirror %s did not withdraw", old)
-		}
-	}
-	for _, refusal := range [...]bool{true, false} {
-		var added []Route
-		for _, route := range wanted {
-			if (route.Unreachable || route.Throw) != refusal || slices.Contains(held, route) {
-				continue
+	var anchors []Route
+	for _, route := range held {
+		if route.Source.IsValid() {
+			anchor := sourcedAnchor(route.Destination)
+			if !slices.Contains(held, anchor) && !slices.Contains(anchors, anchor) {
+				anchors = append(anchors, anchor)
 			}
-			if err := p.AddSourcedRoute(key.ID, route); err != nil {
-				// An acknowledgement can be lost after the object landed.
-				// A fresh dump records the debt. No positive rule is armed.
-				_, _, readErr := p.SourcedRoutes(key.ID)
-				return errors.Join(fmt.Errorf("add sourced mirror %s: %w", route, err), readErr)
-			}
-			added = append(added, route)
 		}
-		if len(added) == 0 {
-			continue
-		}
-		held, foreign, err = p.SourcedRoutes(key.ID)
-		if err != nil {
-			return fmt.Errorf("read back sourced table %d: %w", key.ID, err)
+	}
+	read := func() error {
+		var readErr error
+		held, foreign, readErr = p.SourcedRoutes(key.ID)
+		if readErr != nil {
+			return readErr
 		}
 		if foreign != 0 {
 			return fmt.Errorf("sourced table %d gained %d foreign routes", key.ID, foreign)
 		}
-		for _, route := range added {
+		return nil
+	}
+	for _, anchor := range anchors {
+		writeErr := p.AddSourcedRoute(key.ID, anchor)
+		if err := errors.Join(writeErr, read()); err != nil {
+			return err
+		}
+		if !slices.Contains(held, anchor) {
+			return fmt.Errorf("sourced refusal anchor did not read back")
+		}
+	}
+	for _, route := range slices.Clone(held) {
+		if !route.Source.IsValid() {
+			continue
+		}
+		writeErr := p.DelSourcedRoute(key.ID, route)
+		if err := errors.Join(writeErr, read()); err != nil {
+			return err
+		}
+		if slices.Contains(held, route) {
+			return fmt.Errorf("sourced sibling did not withdraw")
+		}
+	}
+	for _, route := range slices.Clone(held) {
+		if route.Source.IsValid() {
+			return fmt.Errorf("sourced sibling remains before removing its anchor")
+		}
+		writeErr := p.DelSourcedRoute(key.ID, route)
+		if err := errors.Join(writeErr, read()); err != nil {
+			return err
+		}
+		if slices.Contains(held, route) {
+			return fmt.Errorf("sourced whole route did not withdraw")
+		}
+	}
+	for _, refusal := range [...]bool{true, false} {
+		for _, route := range wanted {
+			if (route.Unreachable || route.Throw) != refusal {
+				continue
+			}
+			writeErr := p.AddSourcedRoute(key.ID, route)
+			if err := errors.Join(writeErr, read()); err != nil {
+				return err
+			}
 			if !slices.Contains(held, route) {
-				return fmt.Errorf("sourced mirror %s did not read back", route)
+				return fmt.Errorf("sourced mirror did not read back")
 			}
 		}
 	}
@@ -196,17 +225,22 @@ func (p *netlinkPlatform) mirrorSourced(r *Reconciler, desired []Route) error {
 // zero-mark ingress skip and every wanted mirror entry are read back. A down
 // set keeps ingress and pair admission absent while the standing refusal
 // remains, including on a staged start.
-func (p *netlinkPlatform) armSourced(r *Reconciler, desired []Route) error {
+func (p *netlinkPlatform) armSourced(r *Reconciler, desired []Route) (err error) {
 	key := r.table.Sourced
 	if key == nil {
 		return nil
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, p.disarmSourcedPeers(r))
+		}
+	}()
 	ordinary, err := p.Rules()
 	if err != nil {
 		return fmt.Errorf("read 5410 before sourced ingress: %w", err)
 	}
 	if slices.ContainsFunc(ordinary, isDownRule) {
-		return nil
+		return p.disarmSourcedPeers(r)
 	}
 	main := Rule{Family: FamilyIPv6, Priority: priorityMain, Table: schema.TableMain, suppress: SuppressUpTo(0)}
 	if !slices.Contains(ordinary, main) {
@@ -217,7 +251,10 @@ func (p *netlinkPlatform) armSourced(r *Reconciler, desired []Route) error {
 		return fmt.Errorf("read tun before sourced ingress: %w", err)
 	}
 	if link.flags&unix.IFF_UP == 0 {
-		return nil
+		return p.disarmSourcedPeers(r)
+	}
+	if err := p.preflightSourcedOccupancy(r.table, r.rt.Interface); err != nil {
+		return err
 	}
 	v := sourcedRuleView{p: p}
 	if err := v.read(); err != nil {
@@ -233,10 +270,9 @@ func (p *netlinkPlatform) armSourced(r *Reconciler, desired []Route) error {
 	if foreign != 0 {
 		return fmt.Errorf("sourced mirror gained %d foreign routes before pair admission", foreign)
 	}
-	for _, route := range sourcedMirrors(key.To, desired) {
-		if !slices.Contains(mirrored, route) {
-			return fmt.Errorf("sourced mirror %s disappeared before pair admission", route)
-		}
+	wanted := r.sourcedProjection(desired)
+	if !sameSourcedMembers(mirrored, wanted) {
+		return fmt.Errorf("sourced mirror changed before pair admission")
 	}
 	for _, peer := range sourcedPeerRules(key.To, r.sourcedSources, desired, key.ID) {
 		if r.sourcedLimited && !v.has(peer) {
@@ -246,17 +282,23 @@ func (p *netlinkPlatform) armSourced(r *Reconciler, desired []Route) error {
 			return err
 		}
 	}
-	return nil
+	_, err = p.sourcedObserved(r, desired)
+	return err
 }
 
 // retireSourced takes positive admission down before an ordinary route or a
 // 201 mirror changes. Existing unrelated pairs remain armed when the complete
 // mirror is unchanged. A replacement disarms every pair before old entries go.
-func (p *netlinkPlatform) retireSourced(r *Reconciler, desired []Route, staged bool) error {
+func (p *netlinkPlatform) retireSourced(r *Reconciler, desired []Route, staged bool) (err error) {
 	key := r.table.Sourced
 	if key == nil {
 		return nil
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, p.disarmSourcedPeers(r))
+		}
+	}()
 	held, foreign, err := p.SourcedRoutes(key.ID)
 	if err != nil {
 		return err
@@ -264,16 +306,8 @@ func (p *netlinkPlatform) retireSourced(r *Reconciler, desired []Route, staged b
 	if foreign != 0 {
 		return fmt.Errorf("sourced table %d holds %d foreign routes", key.ID, foreign)
 	}
-	wanted := sourcedMirrors(key.To, desired)
-	different := len(held) != len(wanted)
-	if !different {
-		for _, route := range wanted {
-			if !slices.Contains(held, route) {
-				different = true
-				break
-			}
-		}
-	}
+	wanted := r.sourcedProjection(desired)
+	different := !p.sourcedVerified || !sameSourcedMembers(held, wanted)
 	link, err := p.conn.link(p.index, "")
 	if err != nil {
 		return fmt.Errorf("read sourced tun before retiring admission: %w", err)
@@ -358,6 +392,12 @@ func (p *netlinkPlatform) withdrawSourcedAdmission(r *Reconciler) (safe bool, er
 	if key == nil {
 		return true, nil
 	}
+	defer func() {
+		if err != nil {
+			p.sourcedVerified = false
+			err = errors.Join(err, p.guardSourcedPeers())
+		}
+	}()
 	v := sourcedRuleView{p: p}
 	if err := v.read(); err != nil {
 		return false, err
@@ -365,9 +405,6 @@ func (p *netlinkPlatform) withdrawSourcedAdmission(r *Reconciler) (safe bool, er
 	ingress := sourcedIngressRule(r.rt.Interface)
 	if sourcedAmbiguous(v.rules, ingress, p.table.Proto) {
 		return false, fmt.Errorf("sourced tun ingress has an ambiguous foreign lookalike")
-	}
-	if err := v.remove(ingress); err != nil {
-		return false, err
 	}
 	var debts []error
 	var processed []Rule
@@ -425,6 +462,9 @@ func (p *netlinkPlatform) withdrawSourcedAdmission(r *Reconciler) (safe bool, er
 			return false, errors.Join(errors.Join(debts...), err)
 		}
 	}
+	if err := v.remove(ingress); err != nil {
+		return false, err
+	}
 	routes, _, err := p.SourcedRoutes(key.ID)
 	if err != nil {
 		return false, errors.Join(errors.Join(debts...), fmt.Errorf("read sourced mirror for withdrawal: %w", err))
@@ -472,6 +512,10 @@ func (p *netlinkPlatform) releaseSourcedGuards(r *Reconciler) error {
 		}
 		if sourcedAmbiguous(v.rules, peer, p.table.Proto) {
 			continue
+		}
+		// Releasing refusal is admission, even when the peer already stood.
+		if v.has(peer) {
+			p.rememberSourcedPeer(peer)
 		}
 		if err := v.remove(guard); err != nil {
 			return err

@@ -159,6 +159,21 @@ func sectionOneThree(entries []mirrorEntry, overlay []schema.Prefix, carved []ne
 		}
 		out[route] = true
 	}
+	// Resolve wildcard aliases after selecting eligible entries, independently
+	// of their input order, before the synthetic overlay holds join the table.
+	for route := range out {
+		if route.Source.Bits() != 0 {
+			continue
+		}
+		delete(out, route)
+		for plain := range out {
+			if plain.Destination == route.Destination && !plain.Source.IsValid() {
+				delete(out, plain)
+			}
+		}
+		route.Source = netip.Prefix{}
+		out[route] = true
+	}
 	for _, prefix := range overlay {
 		if policy && !slices.Contains(carved, prefix.Masked()) {
 			out[Route{Destination: prefix.Masked(), Metric: holdMetric, Unreachable: true}] = true

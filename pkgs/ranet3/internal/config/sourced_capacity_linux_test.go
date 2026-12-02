@@ -28,16 +28,18 @@ func TestSourcedCapacityFromAcceptedAnnouncements(t *testing.T) {
 		cfg, err := loadTOML(t, nodeTOML+
 			"[cap.table]\nsourced = { to = [\"2001:db8:fff0::/48\", \"2001:db8:fff1::/48\"] }\n"+
 			"[cap.route]\nannounce = ["+strings.Join(announcements, ", ")+"]\n")
+		if !sourcedNinth {
+			if err == nil || !strings.Contains(err.Error(), "sourced mirror expansion") {
+				t.Fatalf("loaded nine unsourced announcements for two destinations: %v", err)
+			}
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		_, err = kernel.New(*cfg.ReconcilerTable(), kernel.Runtime{Interface: "interface-name-too-long"}, netstack.NewRouteTable())
-		if sourcedNinth {
-			if err == nil || strings.Contains(err.Error(), "destination-source pairs") {
-				t.Fatalf("a source-specific ninth announcement consumed a sourced pair: %v", err)
-			}
-		} else if err == nil || !strings.Contains(err.Error(), "needs 2 destinations and 18 destination-source pairs, up to 77 IPv6 rules") {
-			t.Fatalf("accepted configuration with nine unsourced announcements: %v", err)
+		if err == nil || strings.Contains(err.Error(), "destination-source pairs") {
+			t.Fatalf("a source-specific ninth announcement consumed a sourced pair: %v", err)
 		}
 	}
 }

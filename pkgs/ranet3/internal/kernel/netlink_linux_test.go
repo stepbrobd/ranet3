@@ -729,7 +729,7 @@ func awaitInterruptedDump(t *testing.T, conn *nlConn, kind uint16, body []byte) 
 	t.Fatalf("the churn interrupted every ask of none of %d dumps, so it proved nothing", churnBiteDumps)
 }
 
-func createTUN(t *testing.T, name string) {
+func createTUN(t *testing.T, name string) int {
 	t.Helper()
 	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -746,6 +746,7 @@ func createTUN(t *testing.T, name string) {
 	if err := unix.IoctlIfreq(fd, unix.TUNSETIFF, ifr); err != nil {
 		t.Fatalf("create tun %s: %v", name, err)
 	}
+	return fd
 }
 
 func setLinkFlags(t testing.TB, conn *nlConn, index uint32, flags uint32) {
