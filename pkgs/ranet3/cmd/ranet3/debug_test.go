@@ -85,6 +85,48 @@ func TestDebugSocketPrintsTheDaemonsBytes(t *testing.T) {
 	}
 }
 
+// a finite answer cut short by the deadline must not read as a successful response
+func TestDebugSocketRefusesTruncatedFiniteAnswer(t *testing.T) {
+	for _, test := range []struct {
+		name, path string
+		fixed      bool
+		stream     bool
+	}{
+		{"fixed-length finite", control.PathStatus, true, false},
+		{"chunked finite", control.PathStatus, false, false},
+		{"chunked events read", control.PathDebugEvents, false, false},
+		{"chunked unknown path", control.PathDebug + "future", false, false},
+		{"followed events", control.PathDebugEvents + "?follow=true", false, true},
+		{"trace", control.PathDebugTrace, false, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			socket := socketPath(t)
+			listener, err := net.Listen("unix", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if test.fixed {
+					w.Header().Set("Content-Length", strconv.Itoa(len("partial answer")))
+				}
+				io.WriteString(w, "partial")
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			})}
+			go server.Serve(listener)
+			t.Cleanup(func() { server.Close() })
+
+			stdout, stderr, err := executeApart(t, nil, "debug", "socket", test.path, "--control", socket, "--timeout", "300ms")
+			if stdout != "partial" || !strings.Contains(stderr, "200 OK") {
+				t.Fatalf("the partial answer printed %q and %q", stdout, stderr)
+			}
+			if (err == nil) != test.stream {
+				t.Errorf("stream %v at %s: partial answer ended with %v", test.stream, test.path, err)
+			}
+		})
+	}
+}
+
 // a path the daemon does not serve exits 1, with its sentence on stdout
 func TestDebugSocketExitsOneOnARefusal(t *testing.T) {
 	socket := serveStub(t)

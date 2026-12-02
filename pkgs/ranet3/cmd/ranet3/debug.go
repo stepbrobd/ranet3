@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -56,8 +57,9 @@ func (r *reader) socketCommand() *cobra.Command {
 		Long: `The method is GET, or POST when a body follows the path, and a body of -
 is read from standard input to its end before the request is sent. The
 timeout bounds the exchange with the daemon and not that read. The answer
-prints as it arrives and its status line goes to standard error. The
-command exits 1 when the status is not 2xx.`,
+prints as it arrives and its status line goes to standard error. A finite
+answer cut short by the timeout fails. The command exits 1 when the status
+is not 2xx.`,
 		Args:              cobra.RangeArgs(1, 3),
 		ValidArgsFunction: completeRaw,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -73,8 +75,13 @@ command exits 1 when the status is not 2xx.`,
 			}
 			defer response.Body.Close()
 			fmt.Fprintln(cmd.ErrOrStderr(), response.Proto, response.Status)
-			// a timed out stream counts as an answer once its status has arrived
-			if _, err := io.Copy(cmd.OutOrStdout(), response.Body); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+			// only trace and followed events are known to keep a successful answer open
+			stream := method == http.MethodGet && response.Request.URL.Path == control.PathDebugTrace
+			if method == http.MethodGet && response.Request.URL.Path == control.PathDebugEvents {
+				stream, _ = strconv.ParseBool(response.Request.URL.Query().Get("follow"))
+			}
+			if _, err := io.Copy(cmd.OutOrStdout(), response.Body); err != nil &&
+				(response.ContentLength >= 0 || !stream || !errors.Is(err, context.DeadlineExceeded)) {
 				return err
 			}
 			if response.StatusCode/100 != 2 {
