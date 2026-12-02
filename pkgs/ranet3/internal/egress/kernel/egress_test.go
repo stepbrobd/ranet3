@@ -2399,6 +2399,16 @@ func TestConflictsAreReportedOnceAcrossAFailedListing(t *testing.T) {
 	}
 }
 
+// A limit's old comment on a line moved into the translation chain cannot
+// turn that line's packet counter into refusals after repair fails.
+func TestCountsDoNotAttributeAMisplacedLineToItsComment(t *testing.T) {
+	limit := Rule{Family: egress.FamilyIPv4, Direction: Out, Interface: "ranet0", Limit: 1}
+	held := []Installed{{Spec: limit.String(), Family: egress.FamilyIPv4, Chain: ChainName, Counted: true, Packets: 7}}
+	if got := counts([]Rule{limit}, held).Refused4; got != 0 {
+		t.Errorf("a limit line in the translation chain counted %d refusals, want none", got)
+	}
+}
+
 // Status is the last pass beside the capability's translation and the limit on
 // each source's flows, with the packets the limit refused and those dropped
 // with no tracked flow in each family, and

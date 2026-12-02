@@ -245,7 +245,10 @@ func (n *natTables) read(conn *nftables.Conn, desired []Rule, lines bool) (map[u
 	if past < 0 {
 		past = len(shared.Rules)
 	}
-	placed := placeRules(slices.Concat(shared.Rules[:past], own.Rules, shared.Rules[past:]), desired, n.families)
+	placed, err := placeRules(slices.Concat(shared.Rules[:past], own.Rules, shared.Rules[past:]), desired, n.families, label, lines && (linesFault != "" || ownFault != ""))
+	if err != nil {
+		return nil, err
+	}
 	families := []uint8{egress.FamilyIPv4, egress.FamilyIPv6}
 	out := make(map[uint8]chainReadback, len(families))
 	for _, family := range families {
@@ -322,22 +325,21 @@ func (r Rule) uses() []string {
 	return out
 }
 
-// placeRules is each rule of held in the family of the rule of desired written
-// under its comment, or else in IPv6's where it was read from IPv6's chain, and
-// a rule another writer put in a chain every family shares in the first of
-// families. The forward hook's first line, which every family meets, is no
-// rule of desired's and is left out.
-func placeRules(held []nftables.Installed, desired []Rule, families []uint8) map[uint8][]Installed {
-	bySpec := make(map[string]uint8, len(desired))
+// placeRules assigns held lines by their desired comment, or by chain for
+// foreign lines. Where a chain differs from desired, each line's expressions
+// are checked before its counter can be attributed to that comment.
+func placeRules(held []nftables.Installed, desired []Rule, families []uint8, label uint32, verify bool) (map[uint8][]Installed, error) {
+	bySpec := make(map[string]Rule, len(desired))
 	for _, rule := range desired {
-		bySpec[rule.String()] = rule.Family
+		bySpec[rule.String()] = rule
 	}
 	out := make(map[uint8][]Installed, len(families))
 	for _, rule := range held {
 		if rule.Chain == LimitChain && rule.Spec == dispatchSpec {
 			continue
 		}
-		family, ok := bySpec[rule.Spec]
+		want, ok := bySpec[rule.Spec]
+		family := want.Family
 		switch {
 		case ok:
 		case rule.Chain == forward6.Name:
@@ -345,9 +347,24 @@ func placeRules(held []nftables.Installed, desired []Rule, families []uint8) map
 		case len(families) > 0:
 			family = families[0]
 		}
-		out[family] = append(out[family], Installed{Spec: rule.Spec, Family: family, Chain: rule.Chain, Counted: rule.Counted, Packets: rule.Packets, Bytes: rule.Bytes})
+		faulted := false
+		if ok && verify && rule.Chain == want.chain() {
+			line, err := translatorLine(want, label)
+			if err != nil {
+				return nil, err
+			}
+			faulted = nftables.ExpressionFault(line.Expressions, rule.Expressions) != ""
+			if !faulted && line.Then != nil {
+				fault, err := line.Then(rule)
+				if err != nil {
+					return nil, err
+				}
+				faulted = fault != ""
+			}
+		}
+		out[family] = append(out[family], Installed{Spec: rule.Spec, Family: family, Chain: rule.Chain, Counted: rule.Counted, Packets: rule.Packets, Bytes: rule.Bytes, Faulted: faulted})
 	}
-	return out
+	return out, nil
 }
 
 // noneChainsRead is noneChainsFault of the table, whose chains are held,

@@ -530,7 +530,10 @@ func TestReadbackPlacesAnotherWritersRuleByItsChain(t *testing.T) {
 		{Chain: LimitChain, Spec: "another's in forward"},
 		{Chain: LimitChain, Spec: ours},
 	}
-	placed := placeRules(held, desired, []uint8{egress.FamilyIPv4, egress.FamilyIPv6})
+	placed, err := placeRules(held, desired, []uint8{egress.FamilyIPv4, egress.FamilyIPv6}, unix.NFT_CT_LABELS, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for family, want := range map[uint8][]string{
 		egress.FamilyIPv4: {"another's in forward"},
 		egress.FamilyIPv6: {"another's in ipv6's chain", ours},
@@ -542,6 +545,40 @@ func TestReadbackPlacesAnotherWritersRuleByItsChain(t *testing.T) {
 		if !slices.Equal(got, want) {
 			t.Errorf("the readback places %q in %s, want %q", got, egress.FamilyName(family), want)
 		}
+	}
+}
+
+// A line replaced under its old comment cannot add its counter to the
+// translator's refused total when the repair transaction fails. Other intact
+// lines still contribute their own counts.
+func TestFaultedLimitLineDoesNotCountAsRefusal(t *testing.T) {
+	limit := Rule{Family: egress.FamilyIPv4, Direction: Out, Interface: "ranet0", Limit: 1}
+	translation := Rule{Family: egress.FamilyIPv4, Direction: Out, Interface: "ranet0"}
+	desired := []Rule{limit, translation}
+	request, err := newRule(translation, unix.NFT_CT_LABELS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var expressions []byte
+	for kind, value := range (netlink.Message{Data: request.Body}).Attributes(nftables.SizeofNfgenmsg) {
+		if kind == unix.NFTA_RULE_EXPRESSIONS {
+			expressions = value
+		}
+	}
+	if expressions == nil {
+		t.Fatal("translation has no expressions")
+	}
+	held := []nftables.Installed{
+		{Chain: limit.chain(), Spec: limit.String(), Counted: true, Packets: 7, Expressions: nftables.Expression("counter", nil)},
+		{Chain: translation.chain(), Spec: translation.String(), Counted: true, Packets: 3, Expressions: expressions},
+	}
+	placed, err := placeRules(held, desired, []uint8{egress.FamilyIPv4}, unix.NFT_CT_LABELS, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stats := counts(desired, placed[egress.FamilyIPv4])
+	if stats.Refused4 != 0 || stats.Flows != 3 {
+		t.Errorf("a faulted limit and intact translation counted %d refusals and %d flows, want 0 and 3", stats.Refused4, stats.Flows)
 	}
 }
 
