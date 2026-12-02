@@ -111,6 +111,51 @@ func TestListsResolveToOffersInTheirOrder(t *testing.T) {
 	}
 }
 
+// every loadable opening offer, including its cookie and largest retry KE, fits the minimum IPv6 path MTU without IKE fragmentation
+func TestLoadableInitOffersFitUnfragmentedMessageLimit(t *testing.T) {
+	const maxIKEMessage = 1280 - 40 - 8 - 4 // IPv6, UDP, and the NAT-T non-ESP marker
+	var all Crypto
+	for _, cipher := range cipherNames {
+		all.IKE.Cipher = append(all.IKE.Cipher, cipher.name)
+	}
+	for _, prf := range prfNames {
+		all.IKE.PRF = append(all.IKE.PRF, prf.name)
+	}
+	for _, group := range kexNames {
+		all.IKE.Kex = append(all.IKE.Kex, group.name)
+		for _, addition := range postQuantumNames {
+			all.IKE.Kex = append(all.IKE.Kex, group.name+"+"+addition.name)
+		}
+	}
+	suites := suitesOf(t, all)
+	for _, group := range kexNames {
+		dh, err := GenerateDH(group.transform.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, cookie := range []bool{false, true} {
+			payloads := []RawPayload{
+				{Type: PayloadSA, Body: EncodeSA(suites.ikeProposals(group.transform.ID))},
+				{Type: PayloadKE, Body: EncodeKE(group.transform.ID, dh.PublicBytes())},
+				{Type: PayloadNonce, Body: EncodeNonce(make([]byte, nonceLen))},
+				{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_SIGNATURE_HASH_ALGORITHMS, Data: make([]byte, 2)})},
+				{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_INTERMEDIATE_EXCHANGE_SUPPORTED})},
+				{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_NAT_DETECTION_SOURCE_IP, Data: make([]byte, 20)})},
+				{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_NAT_DETECTION_DESTINATION_IP, Data: make([]byte, 20)})},
+				{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_IKEV2_FRAGMENTATION_SUPPORTED})},
+			}
+			if cookie {
+				payloads = append([]RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_COOKIE, Data: make([]byte, maxCookieLength)})}}, payloads...)
+			}
+			raw := (&Message{Header: Header{SPIInitiator: 1, ExchangeType: IKE_SA_INIT, Flags: FlagInitiator}, Payloads: payloads}).Encode()
+			t.Logf("%s cookie=%v: %d bytes", group.name, cookie, len(raw))
+			if len(raw) > maxIKEMessage {
+				t.Errorf("a loadable INIT request needs %d bytes, beyond the %d-byte unfragmented path limit", len(raw), maxIKEMessage)
+			}
+		}
+	}
+}
+
 // Validate refuses a list no session negotiates from, naming the field and what is wrong with it
 // an entry joins with + one ML-KEM method after a classical key exchange
 // and an ML-KEM name runs only after a classical exchange
