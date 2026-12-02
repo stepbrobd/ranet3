@@ -20,8 +20,8 @@ import (
 
 // This file is down and up, the verbs that take the node off the mesh and put it back.
 // down is the one verb whose state outlives the process, as a flag in the state directory holding when the node went down
-// down writes the flag before it acts and up removes it before it acts
-// a crash between the two halves leaves the flag saying what was last asked, and the next start acts on that
+// down writes the flag before it acts and up retains it until sourced admission succeeds
+// a crash during admission restarts down, rather than treating a refused up as durable
 // the sweep is the shutdown's own leave, so taking a node down and stopping it cannot tear it down two ways
 
 var errNoStateDir = errors.New("control: this daemon keeps no state directory, so a down could not outlive it")
@@ -89,8 +89,8 @@ func (c *Client) Down(ctx context.Context) (result control.Result, err error) {
 		Detail: fmt.Sprintf("This node is off the mesh with %d session(s) closed, and it stays off through a restart until ranet3 up", len(closed))}, nil
 }
 
-// Up removes the flag and puts the node back on the mesh, a subsystem somebody disabled staying disabled.
-// A sourced reconciler completes admission before the node starts dialing.
+// Up removes the flag after sourced admission and puts the node back on the mesh, a subsystem somebody disabled staying disabled.
+// The node starts dialing only after that admission succeeds and the flag is gone.
 func (c *Client) Up(ctx context.Context) (result control.Result, err error) {
 	defer func() { c.noteVerb(ctx, "up", "", control.Result{}, err) }()
 	if c.stateDir == "" {
@@ -105,25 +105,35 @@ func (c *Client) Up(ctx context.Context) (result control.Result, err error) {
 	if since == nil {
 		return control.Result{Detail: "This node was already up"}, nil
 	}
-	if err := os.Remove(filepath.Join(c.stateDir, downFlag)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return control.Result{}, fmt.Errorf("control: the down flag could not be removed, so this node stays down: %w", err)
+	flag := filepath.Join(c.stateDir, downFlag)
+	if _, statErr := os.Stat(flag); errors.Is(statErr, fs.ErrNotExist) {
+		if err := writeDownFlag(c.stateDir, *since); err != nil {
+			return control.Result{}, fmt.Errorf("control: the down flag could not be restored before going up: %w", err)
+		}
+		c.syncStateDir()
+	} else if statErr != nil {
+		return control.Result{}, fmt.Errorf("control: the down flag could not be checked before going up: %w", statErr)
 	}
-	c.syncStateDir()
 	// nothing runs to adopt a session until the loops below start
 	c.sessions.open()
 	c.downSince.Store(nil)
 	c.runningMu.Lock()
 	applyErr := c.applyInstalledLocked()
 	c.runningMu.Unlock()
+	if applyErr == nil {
+		if err := os.Remove(flag); err != nil {
+			applyErr = fmt.Errorf("control: the down flag could not be removed, so this node stays down: %w", err)
+		} else {
+			c.syncStateDir()
+		}
+	}
 	if applyErr != nil {
 		c.downSince.Store(since)
 		c.runningMu.Lock()
 		stopErr := c.applyInstalledLocked()
 		c.runningMu.Unlock()
 		c.leave()
-		flagErr := writeDownFlag(c.stateDir, *since)
-		c.syncStateDir()
-		return control.Result{}, errors.Join(fmt.Errorf("control: sourced protection failed while going up: %w", applyErr), stopErr, flagErr)
+		return control.Result{}, errors.Join(fmt.Errorf("control: could not go up: %w", applyErr), stopErr)
 	}
 	c.syncMesh()
 	c.noteMove(false, control.CauseRequest, time.Time{}, 0)
