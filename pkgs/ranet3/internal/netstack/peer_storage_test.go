@@ -276,7 +276,7 @@ func TestReservationPastTheStopCheckIsRefusedAtTheQueue(t *testing.T) {
 	if !peer.dataBudget.take(size) {
 		t.Fatal("an empty budget refused one packet")
 	}
-	if b := peer.reservePlace(1, size, false); b != nil {
+	if b := peer.reservePlace(1, size, 1, false); b != nil {
 		b.append([]byte{1}, 0)
 		_ = b.finish()
 		t.Fatal("the queue of a stopped sender took a batch")

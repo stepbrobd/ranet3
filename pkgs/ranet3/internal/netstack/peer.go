@@ -67,7 +67,10 @@ type Peer struct {
 	// through encryption, the wait behind an earlier batch and the transport
 	// syscall. controlBudget is the same bound for babel, kept separate so a
 	// bulk transfer cannot starve control traffic.
-	dataBudget    peerBudget
+	dataBudget peerBudget
+	// queuedBytes counts actual data packet bytes in reserved batches until their sender releases them
+	// unlike dataBudget it does not include the minimum admission charge for a short packet
+	queuedBytes   atomic.Int64
 	controlBudget peerBudget
 	stop          chan struct{}
 	senderDone    chan struct{}
@@ -247,6 +250,8 @@ type peerBatch struct {
 	// size picks the batch's sealed storage, a data batch's charge or a control place's packet length
 	// keyed by the control budget's one packet, every babel place would take storage a path MTU probe grew
 	size int
+	// bytes is the data packet bytes in this batch, independent of its budget charge
+	bytes int
 	// held is the part of its peer's budget this batch holds, bytes of the data budget or packets of the control one
 	// zero once it is given back
 	held int
@@ -299,15 +304,15 @@ func dataCharge(count, bytes int) int { return min(max(bytes, count*leastPacketB
 // a TUN reader holds the places it has reserved for the rest of its read until
 // it submits them. ReserveRawOrDrop says the same of its own callers.
 func (p *Peer) reserveBatchNow(count, bytes int) *peerBatch {
-	return p.reserveNow(count, dataCharge(count, bytes), false)
+	return p.reserveNow(count, bytes, false)
 }
 
-// reserveNow takes a batch of count packets and size if it fits, and otherwise reports the packets dropped
-// a data batch holds its size of the data budget and a control place its packets of the control one
-func (p *Peer) reserveNow(count, size int, control bool) *peerBatch {
-	budget, n := &p.dataBudget, size
-	if control {
-		budget, n = &p.controlBudget, count
+// reserveNow takes a batch of count packets and bytes if its budget fits, and otherwise reports the packets dropped
+// a data batch holds its charge of the data budget and a control place its packets of the control one
+func (p *Peer) reserveNow(count, bytes int, control bool) *peerBatch {
+	budget, n := &p.controlBudget, count
+	if !control {
+		budget, n = &p.dataBudget, dataCharge(count, bytes)
 	}
 	// a closed peer refuses and counts everything it is offered
 	select {
@@ -320,7 +325,11 @@ func (p *Peer) reserveNow(count, size int, control bool) *peerBatch {
 		p.dropped.Add(uint64(count))
 		return nil
 	}
-	return p.reservePlace(count, size, control)
+	size := bytes
+	if !control {
+		size = n
+	}
+	return p.reservePlace(count, size, bytes, control)
 }
 
 // Dropped counts the packets this peer did not transmit on purpose: its
@@ -361,9 +370,9 @@ func (p *Peer) SendStats() SendStats {
 }
 
 // reservePlace takes the peer's next place in its queue and its sequence range for count packets
-// for a batch of size, which holds size of the data budget or count places of the control one, taken by the caller
-// a closed peer gives that back and counts the packets dropped
-func (p *Peer) reservePlace(count, size int, control bool) *peerBatch {
+// for a batch of bytes, whose size is its data budget charge or the control packet length
+// a closed peer gives its budget back and counts the packets dropped
+func (p *Peer) reservePlace(count, size, bytes int, control bool) *peerBatch {
 	b := batchPool(count).Get().(*peerBatch)
 	b.peer, b.size, b.held, b.control = p, size, size, control
 	if control {
@@ -379,6 +388,10 @@ func (p *Peer) reservePlace(count, size int, control bool) *peerBatch {
 		return nil
 	}
 	b.sealer, b.err = p.reserveFn(count)
+	if !control && b.err == nil {
+		b.bytes = bytes
+		p.queuedBytes.Add(int64(bytes))
+	}
 	if p.tail == nil {
 		p.head = b
 	} else {
@@ -542,6 +555,10 @@ func (p *Peer) stopSending(held *peerBatch) {
 
 // releaseBudget gives back what the batch holds of its peer's budget
 func (b *peerBatch) releaseBudget() {
+	if b.bytes != 0 {
+		b.peer.queuedBytes.Add(-int64(b.bytes))
+		b.bytes = 0
+	}
 	budget := &b.peer.dataBudget
 	if b.control {
 		budget = &b.peer.controlBudget
@@ -630,7 +647,7 @@ func (p *Peer) senderLoop() {
 		// small packets such as TCP ACKs arrive one TUN read each, so the sender takes every batch already sealed behind the head before it transmits
 		now := time.Since(p.started)
 		data := false
-		// taken counts the data budget the batches taken since the last transmit hold
+		// taken counts the packet bytes in the batches taken since the last transmit
 		taken := 0
 		for b := head; b != nil; {
 			head = b.next
@@ -642,9 +659,9 @@ func (p *Peer) senderLoop() {
 			ready = append(ready, b)
 			if !b.control {
 				p.seals.observeWait(b.sealedAt - b.admitted)
-				taken += b.held
+				taken += b.bytes
 			}
-			p.shedHead(b, now, int(p.dataBudget.used.Load())-taken)
+			p.shedHead(b, now, int(p.queuedBytes.Load())-taken)
 			packets = append(packets, b.sealed[b.shed:]...)
 			data = data || (!b.control && len(b.sealed) > b.shed)
 			b = nil
@@ -722,7 +739,7 @@ func (b *peerBatch) past(largest int) int {
 
 // shedHead runs the delay control on a batch the sender has just taken in reservation order
 // and drops the batch's head packet when the control calls for a drop
-// with at least the peer's MTU of the data budget left held behind the batch
+// with at least the peer's MTU of data packet bytes left held behind the batch
 // a control batch carries babel and the completion its caller waits for
 // so it neither feeds the control nor loses a packet to it
 // a batch whose reservation or seal failed sealed nothing and has no packet to lose

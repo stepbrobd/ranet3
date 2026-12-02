@@ -27,7 +27,7 @@ func (p *Peer) reserveBatch(count, bytes int) *peerBatch {
 			runtime.Gosched()
 		}
 	}
-	if b := p.reservePlace(count, charge, false); b != nil {
+	if b := p.reservePlace(count, charge, bytes, false); b != nil {
 		return b
 	}
 	return orphanedBatch(p, true)
