@@ -137,6 +137,9 @@ func sectionOneThree(entries []mirrorEntry, overlay []schema.Prefix, carved []ne
 		if entry.value == netstack.Assigned || classWhole(d) || entry.source.IsValid() && d.Addr().Is4() {
 			continue
 		}
+		if policy && entry.source.Bits() > 0 && !counts(d) {
+			continue
+		}
 		route := Route{Destination: d, Source: entry.source}
 		if entry.source.Bits() == 0 {
 			route.Source = netip.Prefix{}

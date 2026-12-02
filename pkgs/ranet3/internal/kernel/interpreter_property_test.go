@@ -273,10 +273,10 @@ func overlays() hegel.Generator[[]schema.Prefix] {
 // capture decision, the host's other tables and rules, and the model holding them with
 // ranet3's derived rules and mirror
 type interpreted struct {
-	routes  *netstack.RouteTable
-	rt      Runtime
-	capture bool
-	exit    bool
+	routes, ordinary *netstack.RouteTable
+	rt               Runtime
+	capture          bool
+	exit             bool
 	// own is this node's own prefixes as routing.md's policy rules name them,
 	// sources every prefix of a Local or an Assigned entry, and assigned the
 	// addresses cap.table assigns
@@ -514,6 +514,14 @@ func interpret(t *testing.T, overlay []schema.Prefix, entries []mirrorEntry, adv
 	reconciler := newReconciler(table, rt, nil, routes, newFakeKernel(t))
 	reconciler.capture = capture
 	snapshot := routes.Snapshot()
+	ordinary := netstack.NewRouteTable()
+	ordinary.SetOverlay(overlay)
+	for _, entry := range snapshot {
+		if entry.Source.Bits() > 0 && !counts(entry.Destination) {
+			continue
+		}
+		ordinary.Set(entry.Source, entry.Destination, entry.Value)
+	}
 	desired := reconciler.desired(snapshot, reconciler.readNetwork())
 	if mode.fallback {
 		mode.own = thrown(desired)
@@ -541,7 +549,7 @@ func interpret(t *testing.T, overlay []schema.Prefix, entries []mirrorEntry, adv
 	host.tables = tables
 	kernel := fib{rules: slices.Concat(host.rules, derivedRules(DefaultTable, overlay, reconciler.ownPrefixes(snapshot), mode)), tables: tables}
 	slices.SortStableFunc(kernel.rules, func(a, b Rule) int { return cmp.Compare(a.Priority, b.Priority) })
-	return interpreted{routes: routes, rt: rt, capture: capture, exit: exit, own: own, sources: sources, assigned: assigned, host: host, kernel: kernel, desired: desired, mode: mode,
+	return interpreted{routes: routes, ordinary: ordinary, rt: rt, capture: capture, exit: exit, own: own, sources: sources, assigned: assigned, host: host, kernel: kernel, desired: desired, mode: mode,
 		via: len(via) > 0, pathUp: pathUp}
 }
 
@@ -832,7 +840,7 @@ func (h interpreted) expected(p fibPacket) string {
 	landing := h.landing(p)
 	reaches := func(priority uint32) bool { return priority >= landing }
 	marked := p.mark == schema.UnderlayMark
-	_, verdict, match := h.routes.Resolve(p.source, p.destination)
+	_, verdict, match := h.ordinary.Resolve(p.source, p.destination)
 	held := h.overlayOf(p.destination)
 	inside := held >= 0
 	mirror := h.kernel.tables[DefaultTable]
@@ -894,7 +902,7 @@ func (h interpreted) expected(p fibPacket) string {
 func (h interpreted) withoutCountedHolds() *netstack.RouteTable {
 	out := netstack.NewRouteTable()
 	out.SetOverlay(h.rt.Overlay)
-	for _, entry := range h.routes.Snapshot() {
+	for _, entry := range h.ordinary.Snapshot() {
 		if entry.Value == netstack.Unreachable && schema.CapturesTheMachine(entry.Destination, h.rt.Overlay) {
 			continue
 		}
