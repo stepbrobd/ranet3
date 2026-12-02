@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -79,6 +80,7 @@ func (b *Bus) Emit(kind, peer string, attrs ...slog.Attr) {
 	b.mu.Lock()
 	b.seq++
 	rec.seq = b.seq
+	r.emitted++
 	var event control.Event
 	rendered := false
 	for sub := range b.subs {
@@ -130,7 +132,7 @@ func (b *Bus) Recorded(match Match, window time.Duration) []control.Event {
 }
 
 // Subscribe is Recorded and a subscription to every later event match takes
-// the two meet without a gap and without an event twice
+// a ring that wraps before its copy is read marks the lost backlog before any event is returned
 func (b *Bus) Subscribe(match Match, window time.Duration) ([]control.Event, *Subscription) {
 	sub := &Subscription{bus: b, match: match, queue: make(chan control.Delivery, queueSize)}
 	b.mu.Lock()
@@ -140,11 +142,49 @@ func (b *Bus) Subscribe(match Match, window time.Duration) ([]control.Event, *Su
 	} else {
 		b.subs[sub] = struct{}{}
 	}
-	// every event numbered up to last was offered to the queues before sub joined them and every later one is offered to sub
-	// each was in its ring before the ring lock that numbered it was let go, so the copy below finds it
 	last := b.seq
+	rings := *b.rings.Load()
+	cuts := make([]ringCut, 0, len(rings))
+	for _, r := range rings {
+		cuts = append(cuts, ringCut{r, r.emitted})
+	}
 	b.mu.Unlock()
-	return b.selected(b.copied(), match, window, last), sub
+	records, lost := b.copiedAt(cuts, last)
+	backlog := b.selected(records, match, window, last)
+	if lost > 0 {
+		backlog = slices.Insert(backlog, 0, control.Event{
+			At: b.now(), Kind: "stream.dropped", Attrs: map[string]string{"count": strconv.FormatUint(lost, 10)},
+		})
+	}
+	return backlog, sub
+}
+
+// ringCut holds the number of events a ring had emitted when a subscription joined
+type ringCut struct {
+	r       *ring
+	emitted uint64
+}
+
+// copiedAt counts pre-subscription events overwritten while each ring was copied
+func (b *Bus) copiedAt(cuts []ringCut, last uint64) ([]record, uint64) {
+	size := 0
+	for _, cut := range cuts {
+		size += int(cut.r.held.Load())
+	}
+	out := make([]record, 0, size)
+	var lost uint64
+	for _, cut := range cuts {
+		start := len(out)
+		out = copyRing(out, cut.r)
+		present := uint64(0)
+		for _, rec := range out[start:] {
+			if rec.seq <= last {
+				present++
+			}
+		}
+		lost += min(cut.emitted, ringSize) - present
+	}
+	return out, lost
 }
 
 // copied is everything the rings hold, each ring copied under its own lock alone, in no order
@@ -157,13 +197,18 @@ func (b *Bus) copied() []record {
 	}
 	out := make([]record, 0, size)
 	for _, r := range rings {
-		var fits bool
-		if out, fits = r.copyTo(out); !fits {
-			// a ring holds ringSize at most, so the second copy fits
-			out, _ = r.copyTo(slices.Grow(out, ringSize))
-		}
+		out = copyRing(out, r)
 	}
 	return out
+}
+
+func copyRing(out []record, r *ring) []record {
+	if copied, fits := r.copyTo(out); fits {
+		return copied
+	}
+	// a ring holds ringSize at most, so the second copy fits
+	copied, _ := r.copyTo(slices.Grow(out, ringSize))
+	return copied
 }
 
 // selected is the records numbered up to last that match takes from the window, rendered in order
@@ -224,6 +269,8 @@ type ring struct {
 	mu     sync.Mutex
 	events []record
 	next   int
+	// emitted is updated with seq under bus.mu, before a subscriber takes its cut
+	emitted uint64
 	// held is len(events), which a reader sizes its copy by before it takes mu
 	held atomic.Int64
 }
