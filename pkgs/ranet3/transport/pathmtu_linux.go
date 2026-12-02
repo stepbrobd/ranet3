@@ -72,8 +72,24 @@ func (b *udpBind) fragment(ep Endpoint, on bool) error {
 	if on {
 		count = was + 1
 	}
-	if (count > 0) != (was > 0) {
-		if err := b.discover(socket, count > 0); err != nil {
+	if was == 1 && count == 0 {
+		// hold opens out until the listener takes DO, so a refusal restores the
+		// surviving pairs' fragmenting mode
+		if owner, ok := fragmentOwners.Load(b); ok {
+			if err := owner.(*Hub).stopPairFragmenting(socket.ipv6, func() error {
+				if err := b.discover(socket, false); err != nil {
+					return err
+				}
+				socket.fragmenting.Store(0)
+				return nil
+			}); err != nil {
+				return err
+			}
+		} else if err := b.discover(socket, false); err != nil {
+			return err
+		}
+	} else if was == 0 && count == 1 {
+		if err := b.discover(socket, true); err != nil {
 			return err
 		}
 	}

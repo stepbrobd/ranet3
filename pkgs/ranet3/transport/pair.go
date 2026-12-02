@@ -54,6 +54,40 @@ const (
 	pairHubClose      = "closed"
 )
 
+// fragmentOwners lets a bind's last release restore the connected sockets
+// before changing the listener's mode. Entries live only while the hub does.
+var fragmentOwners sync.Map
+
+// stopPairFragmenting restores connected sockets before the listener, with
+// opens held out until the listener's mode changes. A refusal drops a pair
+// onto the shared socket. A failed listener write restores surviving pairs.
+func (h *Hub) stopPairFragmenting(ipv6 bool, stop func() error) error {
+	t := h.pairs
+	if t == nil {
+		return stop()
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	set := func(on bool) {
+		for _, p := range t.pairs {
+			if p.key.remote.Addr().Is6() != ipv6 {
+				continue
+			}
+			if socket := p.socket.Load(); socket != nil {
+				if err := (*socket).setFragmenting(on); err != nil {
+					t.fail(p, socket, err)
+				}
+			}
+		}
+	}
+	set(false)
+	if err := stop(); err != nil {
+		set(true)
+		return err
+	}
+	return nil
+}
+
 // pairTable holds the pairs the muxes of one hub send on, and the sockets of the busy ones
 type pairTable struct {
 	connector pairConnector

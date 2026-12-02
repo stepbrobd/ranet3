@@ -6,6 +6,7 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"ranet3.com/pkgs/ranet3/esp"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/transport"
 )
 
 const (
@@ -324,6 +326,16 @@ func TestSessionMovedUnderTheFloorHandsItsFragmentingOver(t *testing.T) {
 	if neighbor.DontFragment() {
 		t.Fatal("another IPv4 mux sends with DF while a session of the family stands under the floor")
 	}
+	// promote the sibling while this family fragments, then observe its
+	// connected send after the last holder moves to the other family
+	beforePairs := hub.PairSockets()
+	probe := make([]byte, handoverMTU-40)
+	for range (1<<20)/len(probe) + 1 {
+		if err := neighbor.SendESPBatch([][]byte{probe}); err != nil {
+			t.Fatalf("prime the sibling pair: %v", err)
+		}
+	}
+	waitFor(t, pathWait, "the sibling to hold a connected socket", func() bool { return hub.PairSockets() > beforePairs })
 	other, err := hub.NewMux(net.ParseIP("2001:db8::9"), 4500)
 	if err != nil {
 		t.Fatal(err)
@@ -337,6 +349,10 @@ func TestSessionMovedUnderTheFloorHandsItsFragmentingOver(t *testing.T) {
 	r.driver.move()
 	waitFor(t, pathWait, "the session's new IPv6 path to fragment", func() bool { return !r.mux.DontFragment() })
 	waitFor(t, pathWait, "the IPv4 family to send with DF again", neighbor.DontFragment)
+	var refused *transport.PathMTUError
+	if err := neighbor.SendESPBatch([][]byte{make([]byte, handoverMTU)}); !errors.As(err, &refused) || refused.MTU != handoverMTU {
+		t.Errorf("the sibling's connected probe after last release answered %v, want the path MTU %d", err, handoverMTU)
+	}
 	if got := r.driver.peer.MTU(); got != floor {
 		t.Errorf("the session moved under the floor carries %d, want the floor", got)
 	}

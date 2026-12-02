@@ -348,6 +348,7 @@ func startHub(bind packetBind, fns []receiveFunc, port uint16, rt Runtime) *Hub 
 	}
 	if connector, ok := bind.(pairConnector); ok {
 		h.pairs = &pairTable{connector: connector, events: rt.Events, pairs: make(map[pairKey]*pair)}
+		fragmentOwners.Store(bind, h)
 		go h.sweepPairsEvery()
 	}
 	return h
@@ -445,6 +446,7 @@ func (h *Hub) fail(cause error) (bindErr error) {
 	h.closeOnce.Do(func() {
 		h.closed.Store(true)
 		bindErr = h.bind.Close()
+		fragmentOwners.Delete(h.bind)
 		h.dropPairs(pairHubClose)
 		close(h.done)
 		h.mu.Lock()
@@ -1090,12 +1092,29 @@ func (m *Mux) Close() error {
 	m.hub.mu.Unlock()
 	m.leavePair()
 	m.closeDone(ErrClosed)
-	// a family fragmenting for this mux alone sends with DF again
+	// a refused last release must retain a retry owner even after this mux
+	// is gone, until the hub's close ends the retry
 	if err := m.Fragment(false); err != nil {
 		slog.Warn("transport could not stop fragmenting sends for a closed mux", "endpoint", m.Endpoint().String(), "err", err)
+		go m.retryFragment()
 	}
 	if m.ownHub {
 		return m.hub.Close()
 	}
 	return nil
+}
+
+func (m *Mux) retryFragment() {
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.hub.done:
+			return
+		case <-ticker.C:
+			if err := m.Fragment(false); err == nil {
+				return
+			}
+		}
+	}
 }
