@@ -5,7 +5,7 @@
 title: "What it deliberately doesn't do"
 description: "What RANet3 deliberately does not do, and why."
 created: 2026-08-17
-updated: 2026-11-30
+updated: 2026-12-02
 order: 10
 ---
 
@@ -426,11 +426,11 @@ which it refuses, as
 [the kill switch on macOS](../routing.md#the-kill-switch-on-macos) gives with
 where such a send goes. Linux's hold refuses it where that route is shorter than
 the overlay prefix, as row L4 of
-[where a lookup ends](../routing.md#where-a-lookup-ends-on-linux) gives, and a
-source-specific route inside the prefix takes only a send from its own source
-into the tun, as row L3 gives. Where such a send reaches an exit through a route
-that counts as a default, it leaves by that exit's uplink unless the exit's own
-`overlay` holds the address, as
+[where a lookup ends](../routing.md#where-a-lookup-ends-on-linux) gives. A
+nondefault source-specific IPv6 route is absent from Linux's ordinary table and
+does not displace its overlay hold. Where such a send reaches an exit through a
+route that counts as a default, it leaves by that exit's uplink unless the
+exit's own `overlay` holds the address, as
 [what an exit carries out](../exit-nodes.md#what-an-exit-carries-out) gives.
 
 Wherever the mesh's table holds no default, traffic toward a default under
@@ -1542,6 +1542,7 @@ TIME_WAIT close.
 | Route                                                                                                                                 | What the reconciler does                                                                                                                                                                                |
 | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | An IPv4 source-specific route                                                                                                         | Never installs it, and warns once. The mesh's own table still applies it                                                                                                                                |
+| On Linux, a nondefault source-specific IPv6 route                                                                                     | Installs it only in an explicitly configured sourced table, never in the ordinary table                                                                                                                 |
 | A prefix lying wholly in a range `overlay` refuses, such as a multicast, link-local or loopback prefix                                | Never installs it, and warns once. Each names a link, a group, the host or no host rather than a destination                                                                                            |
 | On macOS, a route of a family the utun holds no address of                                                                            | Installs none out of the utun, as [the host's own traffic](#routes-that-carry-the-hosts-own-traffic) gives                                                                                              |
 | On macOS, a hold around live routes of the mesh, as [holds around live routes](../routing.md#holds-around-live-routes-on-macos) gives | Cuts it into its pieces around them, up to 4,096 pieces in place of the holds a pass cuts, both families together, and `status --long` or JSON `kernel.holds_whole` counts those left whole in that run |
@@ -1550,6 +1551,33 @@ TIME_WAIT close.
 The kernel's IPv4 table has no source-specific lookup. Installing such a route
 as an ordinary one would take traffic from every other source. The mesh's own
 table applies it to packets the kernel sends into the tun.
+
+The [sourced mirror](../routing.md#sourced-routing-on-linux) reserves
+`16,384 * (max(2, N * max(1, C)) + 1)` route slots from configuration only,
+where N is the number of named destinations and C is the number of configured
+supported source prefixes. These are unsourced own announcements and assigned
+unicast IPv6 addresses. Nested prefixes count separately for policy rules. The
+per-table reservation bound is 278,528 slots, derived from the mesh's 16,384-key
+limit and the 16-pair admission bound. The fixed two-root representation
+actually needs at most 32,768 mirror rows and 16,384 temporary anchors, 49,152
+rows together. No runtime size refusal is needed. Kernel probes stream in
+batches of 16, not a Cartesian array.
+
+An oversized reservation fails load and reload with the named error
+`cap.table.sourced mirror expansion`. A refused reload keeps the running
+configuration and installed state. No partial expansion is published. Link or
+foreign FIB contents never enlarge the representation. Kernel-dependent
+ownership or lookup failures withdraw or guard complete pairs, and publish an
+unknown failing status rather than claiming restored delivery.
+
+A failed rule dump never authorizes first-match deletion, which could remove a
+foreign selector lookalike. Instead the daemon adds an exact 5402 refusal for
+each recorded owned admission, including a peer write awaiting readback.
+Acknowledged guards block those pairs without broadening the refusal to
+unsupported sources or deleting foreign rules. Repeated read failures reuse that
+protection. Cleanup and positive readmission require successful rule and kernel
+lookup verification. A failed guard write is reported and retried, never treated
+as proof of refusal.
 
 The budget of pieces is a quarter of the mesh's table at its limit, so a full
 table's kernel routes grow by a quarter at most. Without it, a peer's
