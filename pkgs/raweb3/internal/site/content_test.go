@@ -6,6 +6,7 @@ package site
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -392,5 +393,53 @@ func TestRenderRefusesLinksThatLeadNowhere(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), `"`+ok+`"`) {
 			t.Errorf("Render refuses %s, which the site serves or which leaves it: %v", ok, err)
 		}
+	}
+}
+
+func TestBuildNeverPublishesPartialSite(t *testing.T) {
+	root := writePages(t, map[string]string{
+		"site.yaml":                   "title: Test\nurl: https://example.invalid\nmetas:\n  go-import: example.invalid git https://example.invalid/repo\n  go-source: a b c d\nanalytics:\n  src: https://example.invalid/stats\n  domain: example.invalid\ncta:\n  title: Contact\n  href: /\nfooter:\n  title: Test\n",
+		"pages/index.md":              landing,
+		"pages/docs/index.md":         front + "## Local\n",
+		"static/favicon.svg":          "<svg/>",
+		"static/index.html/child.txt": "conflicts with the rendered index.html",
+	})
+	out := filepath.Join(t.TempDir(), "published")
+	tool, err := exec.LookPath("echo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = Build(context.Background(), root, out, Tools{Tailwind: tool, Resvg: tool, Font: "test-font"})
+	if err == nil {
+		t.Fatal("Build succeeded with a file below index.html")
+	}
+	if _, err := os.Stat(out); !os.IsNotExist(err) {
+		t.Errorf("failed build published %s: %v", out, err)
+	}
+}
+
+func TestRenderRefusesAlternateHTMLLinkAttributes(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		html string
+		link string
+	}{
+		{"uppercase and single quoted", "<A HREF = '/missing-upper/'>x</A>\n", "/missing-upper/"},
+		{"unquoted and mixed case", "<img Src=/missing-image.png>\n", "/missing-image.png"},
+		{"whitespace before value", "<a\nhref= '/missing-space/'>x</a>\n", "/missing-space/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ps, err := loadPages(os.DirFS(writePages(t, map[string]string{
+				"index.md": landing + tc.html,
+			})))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &Site{pages: ps, static: fstest.MapFS{}, files: fstest.MapFS{}}
+			_, err = s.Render(context.Background())
+			if err == nil || !strings.Contains(err.Error(), `link "`+tc.link+`" leads to nothing`) {
+				t.Errorf("Render error %v, want invalid link %q", err, tc.link)
+			}
+		})
 	}
 }

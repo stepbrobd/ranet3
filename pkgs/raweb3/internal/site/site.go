@@ -243,8 +243,9 @@ func (s *Site) Images() map[string]templ.Component {
 	return out
 }
 
-// attrLink is the value of an href or src attribute.
-var attrLink = regexp.MustCompile(`\s(?:href|src)="([^"]*)"`)
+// attrLink finds href and src attributes in rendered HTML, including
+// single quoted, unquoted and differently cased spellings.
+var attrLink = regexp.MustCompile("(?i)\\s(?:href|src)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))")
 
 // Render renders every page of the site, the Markdown file of every docs page,
 // their list and their search index, the sitemap, robots.txt and the news feed
@@ -294,8 +295,15 @@ func (s *Site) Render(ctx context.Context) (map[string][]byte, error) {
 			continue
 		}
 		for _, m := range attrLink.FindAllSubmatch(out[file], -1) {
-			if err := s.check(out, images, file, html.UnescapeString(string(m[1]))); err != nil {
-				errs = append(errs, fmt.Errorf("%s: link %q %w", file, m[1], err))
+			value := m[1]
+			if value == nil {
+				value = m[2]
+			}
+			if value == nil {
+				value = m[3]
+			}
+			if err := s.check(out, images, file, html.UnescapeString(string(value))); err != nil {
+				errs = append(errs, fmt.Errorf("%s: link %q %w", file, value, err))
 			}
 		}
 	}

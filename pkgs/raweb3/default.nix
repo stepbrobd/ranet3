@@ -94,5 +94,6 @@ runCommand "ranet3.com"
     ];
   }
   ''
-    raweb3 build --root "$src" --out "$out" --font ${font}
+    raweb3 build --root "$src" --out "$PWD/site" --font ${font}
+    mv "$PWD/site" "$out"
   ''
