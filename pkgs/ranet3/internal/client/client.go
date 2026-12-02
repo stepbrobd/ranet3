@@ -13,6 +13,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -296,11 +297,6 @@ func New(cfg *config.Config, dir string, bus *events.Bus) (_ *Client, err error)
 	}
 	mesh.SetSegments(segments)
 	mesh.SetSteering(steering)
-	defer func() {
-		if err != nil {
-			mesh.Close()
-		}
-	}()
 	c, err := newClient(cfg, privateKey, result.Index, mesh, nil, bus)
 	if err != nil {
 		return nil, err
@@ -349,13 +345,22 @@ func steeredMTU(largest int, steering *srv6.SteerTable) (int, error) {
 // around a mesh it built itself rather than a privileged TUN. host is the
 // machine the underlay reads and writes, nil for the one this process is
 // running on, as New passes and as a deployment gets.
-func newClient(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus) (_ *Client, err error) {
+func newClient(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus) (*Client, error) {
+	return newClientWith(cfg, privateKey, x, mesh, host, bus, underlayRuntime, openNetwork, refuseForwardedHere, (*transport.Hub).Close)
+}
+
+func newClientWith(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus, openUnderlay func(string, kernel.Host) (transport.Runtime, kernel.Watcher, func(), error), watch func(kernel.Host, string, kernel.Watcher) (networkSource, error), refuse func(*config.Config, string, networkSource) error, closeHub func(*transport.Hub) error) (_ *Client, err error) {
+	defer func() {
+		if err != nil {
+			mesh.Close()
+		}
+	}()
 	ttl, err := defaultTTL()
 	if err != nil {
 		return nil, err
 	}
 	mesh.SetAnswerTTL(ttl)
-	hubRuntime, watcher, closeUnderlay, err := underlayRuntime(mesh.Name, host)
+	hubRuntime, watcher, closeUnderlay, err := openUnderlay(mesh.Name, host)
 	if err != nil {
 		return nil, err
 	}
@@ -371,7 +376,9 @@ func newClient(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.In
 	}
 	defer func() {
 		if err != nil {
-			_ = hub.Close()
+			if closeErr := closeHub(hub); closeErr != nil {
+				err = errors.Join(err, fmt.Errorf("transport: close hub: %w", closeErr))
+			}
 		}
 	}()
 	sessions := newSessionSet()
@@ -383,12 +390,14 @@ func newClient(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.In
 	assigned := assignedAddresses(cfg)
 	speaker.SetAssigned(assigned)
 	mesh.SetTunAddresses(assigned)
-	network, err := openNetwork(host, mesh.Name, watcher)
+	network, err := watch(host, mesh.Name, watcher)
 	if err != nil {
 		return nil, err
 	}
-	if err := refuseForwardedHere(cfg, mesh.Name, network); err != nil {
-		_ = network.Close()
+	if err := refuse(cfg, mesh.Name, network); err != nil {
+		if closeErr := network.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("network: close watch: %w", closeErr))
+		}
 		return nil, err
 	}
 	routes, _ := hubRuntime.Selection.(underlayRoutes)
