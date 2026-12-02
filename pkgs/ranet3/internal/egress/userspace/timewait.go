@@ -15,23 +15,26 @@ import (
 )
 
 // timeWait frees a leaf-side endpoint in TIME_WAIT for a new connection on
-// its four-tuple, which the stack reflects to no forwarder. A lane records
-// each leaf flow's FIN as it passes, and on a bare SYN aborts the endpoint
-// where it waits in TIME_WAIT and the SYN's sequence number comes after the
-// FIN's plus one, as reuses judges it, before the SYN is delivered. Every
-// packet of one four-tuple passes one lane, so the FIN is recorded before the
-// SYN that reuses its ports is judged.
+// its four-tuple, which the stack reflects to no forwarder. A lane retains a
+// FIN only when the stack acknowledges it, and only for the endpoint that
+// consumed it. A bare SYN can then retire that endpoint before delivery.
 type timeWait struct {
 	mu sync.Mutex
-	// fins holds each flow's FIN sequence number, the oldest dropped past
-	// limit, in the order order keeps
-	fins  map[stack.TransportEndpointID]uint32
+	// fins holds the most recent FIN seen for each tuple, confirmed by the
+	// stack's ACK only when it consumed that FIN
+	fins  map[stack.TransportEndpointID]finRecord
 	order []stack.TransportEndpointID
 	limit int
 }
 
+type finRecord struct {
+	fin       uint32
+	endpoint  *tcp.Endpoint
+	confirmed bool
+}
+
 func newTimeWait(limit int) *timeWait {
-	return &timeWait{fins: map[stack.TransportEndpointID]uint32{}, limit: limit}
+	return &timeWait{fins: map[stack.TransportEndpointID]finRecord{}, limit: limit}
 }
 
 // segment is the four-tuple, flags and sequence numbers of raw, a TCP
@@ -65,42 +68,77 @@ func segment(raw []byte) (id stack.TransportEndpointID, network tcpip.NetworkPro
 	return id, network, tcp.Flags(), seq, seq + uint32(len(body)-int(tcp.DataOffset())), true
 }
 
-// see runs on the lane goroutine before raw reaches the stack: it records a
-// leaf's FIN, and for a bare SYN aborts the endpoint its four-tuple waits in
-// TIME_WAIT on where the SYN opens a new incarnation, reporting whether it did
+// see runs on the lane before raw reaches the stack. A FIN becomes eligible
+// only after the stack sends its ACK, and a SYN may retire only that endpoint.
 func (w *timeWait) see(s *stack.Stack, raw []byte) bool {
 	id, network, flags, seq, fin, ok := segment(raw)
-	switch {
-	case !ok:
+	if !ok {
 		return false
-	case flags&header.TCPFlagFin != 0:
-		w.record(id, fin)
+	}
+	if flags&header.TCPFlagFin != 0 {
+		ep, isTCP := s.FindTransportEndpoint(network, tcp.ProtocolNumber, id, nicID).(*tcp.Endpoint)
+		if isTCP {
+			w.record(id, fin, ep)
+		}
 		return false
-	case flags&(header.TCPFlagSyn|header.TCPFlagAck|header.TCPFlagRst) != header.TCPFlagSyn:
+	}
+	if flags&(header.TCPFlagSyn|header.TCPFlagAck|header.TCPFlagRst) != header.TCPFlagSyn {
 		return false
 	}
 	w.mu.Lock()
 	last, recorded := w.fins[id]
 	w.mu.Unlock()
-	if !recorded || !reuses(last, seq) {
+	if !recorded || !last.confirmed || !reuses(last.fin, seq) {
 		return false
 	}
 	ep, isTCP := s.FindTransportEndpoint(network, tcp.ProtocolNumber, id, nicID).(*tcp.Endpoint)
-	if !isTCP || ep.EndpointState() != tcp.StateTimeWait {
+	if !isTCP || ep != last.endpoint || ep.EndpointState() != tcp.StateTimeWait {
 		return false
 	}
 	ep.Abort()
 	return true
 }
 
-// record keeps fin as id's FIN, the oldest record dropped past the limit
-func (w *timeWait) record(id stack.TransportEndpointID, fin uint32) {
+// acknowledge observes the ACK the stack generates after it processes an
+// incoming segment. An ACK to an out-of-window FIN names RCV.NXT instead of
+// that FIN plus one, and cannot confirm the recorded FIN.
+func (w *timeWait) acknowledge(pkt *stack.PacketBuffer) {
+	network, body := pkt.NetworkHeader().Slice(), pkt.TransportHeader().Slice()
+	if len(body) < header.TCPMinimumSize {
+		return
+	}
+	tcpHeader := header.TCP(body)
+	if tcpHeader.Flags()&header.TCPFlagAck == 0 {
+		return
+	}
+	var id stack.TransportEndpointID
+	switch {
+	case len(network) >= header.IPv4MinimumSize && network[0]>>4 == 4:
+		id.LocalAddress = tcpip.AddrFrom4([4]byte(network[12:16]))
+		id.RemoteAddress = tcpip.AddrFrom4([4]byte(network[16:20]))
+	case len(network) >= header.IPv6MinimumSize && network[0]>>4 == 6:
+		id.LocalAddress = tcpip.AddrFrom16([16]byte(network[8:24]))
+		id.RemoteAddress = tcpip.AddrFrom16([16]byte(network[24:40]))
+	default:
+		return
+	}
+	id.LocalPort, id.RemotePort = tcpHeader.SourcePort(), tcpHeader.DestinationPort()
+	w.mu.Lock()
+	if record, ok := w.fins[id]; ok && tcpHeader.AckNumber() == record.fin+1 {
+		record.confirmed = true
+		w.fins[id] = record
+	}
+	w.mu.Unlock()
+}
+
+// record keeps fin as id's pending FIN, the oldest record dropped past the limit
+func (w *timeWait) record(id stack.TransportEndpointID, fin uint32, ep *tcp.Endpoint) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if _, ok := w.fins[id]; !ok {
 		w.order = append(w.order, id)
 	}
-	w.fins[id] = fin
+	w.fins[id] = finRecord{fin: fin, endpoint: ep}
 	for len(w.order) > w.limit {
 		delete(w.fins, w.order[0])
 		w.order = w.order[1:]
