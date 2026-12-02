@@ -144,6 +144,16 @@ const exitCaps = `
 // caps, and the flags that name them, pprof and metrics on the loopback and the control socket in the directory
 func writeDaemon(t *testing.T, caps string) *daemonFiles {
 	t.Helper()
+	f := writeDaemonFiles(t, caps)
+	if _, err := config.Load(f.opts.configPath); err != nil {
+		t.Fatalf("the test's node file is refused: %v", err)
+	}
+	return f
+}
+
+// writeDaemonFiles leaves parsing to the caller, including malformed-input tests.
+func writeDaemonFiles(t *testing.T, caps string) *daemonFiles {
+	t.Helper()
 	public, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -221,9 +231,6 @@ cap:
 	netnstest.OutsideAutomaticRange(t, daemonPort, pprofAddr.Port(), metricsAddr.Port())
 	if err := os.WriteFile(f.opts.configPath, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
-	}
-	if _, err := config.Load(f.opts.configPath); err != nil {
-		t.Fatalf("the test's node file is refused: %v", err)
 	}
 	return f
 }
@@ -1339,15 +1346,15 @@ cap:
 	}
 }
 
-// Capacity from the accepted file must refuse a first start before client.New
-// can create a tun, not merely before kernel.New can write its first rule.
+// An over-budget file must reach daemon startup, whose refusal precedes
+// client.New and every tun or policy write.
 func TestDaemonSourcedOversizeRefusesBeforeConstructingTheTun(t *testing.T) {
 	claimNamespace(t)
 	many := make([]string, 17)
 	for i := range many {
 		many[i] = fmt.Sprintf("fd5e:db8:%x::/64", 0x100+i)
 	}
-	f := writeDaemon(t, "    sourced:\n      to: ["+strings.Join(many, ", ")+"]\n"+leafCaps)
+	f := writeDaemonFiles(t, "    sourced:\n      to: ["+strings.Join(many, ", ")+"]\n"+leafCaps)
 	was := before(t)
 	prior, err := kernel.DumpRules()
 	if err != nil {
