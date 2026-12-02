@@ -179,6 +179,39 @@ func TestValidUDPGROCoalescesIntoOneTUNPacket(t *testing.T) {
 	}
 }
 
+func TestBadIPv4HeaderInGROBatchNeverReachesLocalSocket(t *testing.T) {
+	m := checksumMesh(t, 4)
+	sock := checksumUDPListener(t, 4)
+	checksumUDPGROWitness(t, m, sock, 4)
+
+	expectNoDatagram := func(label string) {
+		t.Helper()
+		if err := sock.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
+			t.Fatal(err)
+		}
+		var buf [8]byte
+		if n, _, err := sock.ReadFromUDP(buf[:]); err == nil {
+			t.Fatalf("%s: malformed IPv4 packet reached the socket with %d bytes: %x", label, n, buf[:n])
+		} else {
+			var networkError net.Error
+			if !errors.As(err, &networkError) || !networkError.Timeout() {
+				t.Fatalf("%s: socket read: %v", label, err)
+			}
+		}
+	}
+
+	single := checksumUDP(4, 83)
+	single[10] ^= 1
+	checksumDelivery(t, m, 4, single)
+	expectNoDatagram("unmerged control")
+
+	first, second := checksumUDP(4, 84), checksumUDP(4, 85)
+	first[10] ^= 1
+	second[10] ^= 1
+	checksumDelivery(t, m, 4, first, second)
+	expectNoDatagram("GRO batch")
+}
+
 func TestBadInnerChecksumNeverReachesASocket(t *testing.T) {
 	for _, version := range []int{4, 6} {
 		for _, protocol := range []string{"Tcp", "Udp"} {

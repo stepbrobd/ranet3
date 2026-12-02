@@ -148,6 +148,8 @@ var sessionCases = func() []explainCase {
 	badChecksum[10] ^= 0xff
 	badEgressHeader := withOptions(udpPacket(transitSender[4], transitNowhere[4], 100, false), []byte{7, 7, 4, 0, 0, 0, 0, 0})
 	badEgressHeader[10] ^= 0xff
+	badOwnChecksum := udpPacket(transitSender[4], transitOwn[4], 100, false)
+	badOwnChecksum[10] ^= 0xff
 	return []explainCase{
 		{"not one IP packet", explainNode, udpPacket(transitSender[4], transitFar[4], 100, false)[:60], explainedDrop("invalid", Match{})},
 		{"an IPv6 group", explainNode, udpPacket(transitSender[6], segAddr("ff02::fb"), 100, false), explainedDrop("session_multicast", Match{})},
@@ -160,6 +162,7 @@ var sessionCases = func() []explainCase {
 		{"an IPv4 link-local source", explainNode, udpPacket(segAddr("169.254.0.9"), transitFar[4], 100, false), explainedDrop("martian", Match{})},
 		{"an IPv6 link-local source", explainNode, udpPacket(segAddr("fe80::9"), transitFar[6], 100, false), explainedAnswer("martian", "beyond_scope", Match{})},
 		{"an IPv4 header failing its checksum", explainNode, badChecksum, explainedDrop("invalid", far)},
+		{"this node's own with a bad IPv4 checksum", explainNode, badOwnChecksum, explainedDrop("invalid", own)},
 		{"this node's own", explainNode, udpPacket(transitSender[4], transitOwn[4], 100, false), Explanation{Decision: TraceDeliver, Match: own}},
 		{"an egress", explainNode, udpPacket(transitSender[4], transitNowhere[4], 100, false), Explanation{Decision: TraceEgress, Match: exit}},
 		{"an egress with a source route", explainNode, withOptions(udpPacket(transitSender[4], transitNowhere[4], 100, false), looseRoute), explainedDrop("source_route", exit)},

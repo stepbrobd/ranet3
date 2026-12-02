@@ -80,7 +80,7 @@ func (m *Mesh) Explain(raw []byte) Explanation {
 		verdict = RouteNone
 	}
 	e.Match = match
-	if version == 4 && (verdict != RouteLocal || match.Counted && match.Egress && hasOptions(raw)) && !packet.HeaderValid(raw) {
+	if version == 4 && !packet.HeaderValid(raw) {
 		return e.decided(sessionSite(nil, TraceDrop, transitInvalid))
 	}
 	if verdict == RoutePeer && m.ownOverlaySource(src, dst) {

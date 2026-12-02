@@ -793,7 +793,7 @@ func TestAnswerNoWayBackCarriesIsNeverBuilt(t *testing.T) {
 	}
 }
 
-// an IPv4 header failing RFC 1812 section 5.2.2's checks is dropped and counted invalid before forwarding or answering, while the host's kernel checks locally delivered packets
+// an IPv4 header failing RFC 1812 section 5.2.2's checks is dropped and counted invalid for every verdict, before TUN GRO can replace its bad checksum
 // a packet past the next session among them is neither answered nor cut
 func TestDecisionChecksTheIPv4HeaderBeforeAnyAnswer(t *testing.T) {
 	for _, c := range []struct {
@@ -801,21 +801,20 @@ func TestDecisionChecksTheIPv4HeaderBeforeAnyAnswer(t *testing.T) {
 		to    netip.Addr
 		size  int
 		df    bool
-		tun   bool
 		count TransitCounters
 	}{
-		{"forwarded", transitFar[4], 200, true, false, TransitCounters{Invalid: 1}},
-		{"too big with DF", transitFar[4], 1400, true, false, TransitCounters{Invalid: 1}},
-		{"too big without DF", transitFar[4], 1400, false, false, TransitCounters{Invalid: 1}},
-		{"no route", transitUnrouted[4], 200, true, false, TransitCounters{Invalid: 1}},
-		{"this node's own", transitOwn[4], 200, true, true, TransitCounters{Delivered: 1}},
+		{"forwarded", transitFar[4], 200, true, TransitCounters{Invalid: 1}},
+		{"too big with DF", transitFar[4], 1400, true, TransitCounters{Invalid: 1}},
+		{"too big without DF", transitFar[4], 1400, false, TransitCounters{Invalid: 1}},
+		{"no route", transitUnrouted[4], 200, true, TransitCounters{Invalid: 1}},
+		{"this node's own", transitOwn[4], 200, true, TransitCounters{Invalid: 1}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			n := newTransitNode(t, 1300)
 			raw := udpPacket(transitSender[4], c.to, c.size, c.df)
 			raw[10] ^= 0xff
 			tun, out, back := n.deliver(t, raw)
-			if c.tun != (len(tun) == 1) || len(out)+len(back) != 0 {
+			if len(tun) != 0 || len(out)+len(back) != 0 {
 				t.Errorf("a header with a bad checksum reached the tun %x, the next hop %x and the sender %x", tun, out, back)
 			}
 			if got := n.m.TransitCounters(); got != c.count {

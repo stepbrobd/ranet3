@@ -420,8 +420,8 @@ func (m *Mesh) decide(frames [][]byte, granted []bool, from *Peer, hold Hold) []
 		if verdict == RouteLocal && match.Counted && m.inOverlay(dst) {
 			verdict = RouteNone
 		}
-		// RFC 1812 section 5.2.2 before any processing, and the host's kernel checks what this node delivers to it
-		if version == 4 && (verdict != RouteLocal || match.Counted && match.Egress && hasOptions(raw)) && !packet.HeaderValid(raw) {
+		// a local header must pass before TUN GRO can replace its bad checksum
+		if version == 4 && !packet.HeaderValid(raw) {
 			m.dropTransit(&tally, transitInvalid, src, dst)
 			if trace != nil {
 				trace.session(from, TraceDrop, transitInvalid, raw)
