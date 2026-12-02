@@ -232,6 +232,35 @@ func TestSubscribeMeetsItsBacklog(t *testing.T) {
 
 // a ring that rotates after the subscription joins but before its copy reports the lost backlog
 func TestSubscribeMarksGapWhenRingWrapsDuringCopy(t *testing.T) {
+	backlog := subscribeAcrossRingWrap(t, everything)
+	if len(backlog) != ringSize-4+1 {
+		t.Fatalf("a rotated ring returned %d events, want %d including a gap note", len(backlog), ringSize-4+1)
+	}
+	if backlog[0].Kind != "stream.dropped" || backlog[0].Attrs["count"] != "4" ||
+		backlog[1].Seq != 5 || backlog[len(backlog)-1].Seq != ringSize {
+		t.Errorf("the copied ring did not mark its four missing oldest events: first %+v, next %+v, last %+v",
+			backlog[0], backlog[1], backlog[len(backlog)-1])
+	}
+}
+
+// a filtered subscription reports a ring-level gap even when none of the lost events matched
+func TestSubscribeReportsRingLossDespiteFilter(t *testing.T) {
+	onlyIKE := func(kind, _ string, _ []slog.Attr) bool { return kind == "ike.session.established" }
+	bus := New()
+	bus.Emit("dial.attempt", "")
+	plain, sub := bus.Subscribe(onlyIKE, 0)
+	sub.Close()
+	if len(plain) != 0 {
+		t.Fatalf("a filtered subscription with no ring loss returned %+v", plain)
+	}
+	backlog := subscribeAcrossRingWrap(t, onlyIKE)
+	if len(backlog) != 1 || backlog[0].Kind != "stream.dropped" || backlog[0].Attrs["count"] != "4" {
+		t.Errorf("four lost dial events with an IKE-only filter returned %+v, want one ring-level drop note", backlog)
+	}
+}
+
+func subscribeAcrossRingWrap(t *testing.T, match Match) []control.Event {
+	t.Helper()
 	bus := New()
 	for range ringSize {
 		bus.Emit("dial.attempt", "")
@@ -244,7 +273,7 @@ func TestSubscribeMarksGapWhenRingWrapsDuringCopy(t *testing.T) {
 	}
 	done := make(chan answer, 1)
 	go func() {
-		backlog, sub := bus.Subscribe(everything, 0)
+		backlog, sub := bus.Subscribe(match, 0)
 		done <- answer{backlog, sub}
 	}()
 	for deadline := time.Now().Add(testWait); ; {
@@ -271,18 +300,12 @@ func TestSubscribeMarksGapWhenRingWrapsDuringCopy(t *testing.T) {
 	r.mu.Unlock()
 	select {
 	case got := <-done:
-		defer got.sub.Close()
-		if len(got.backlog) != ringSize-4+1 {
-			t.Fatalf("a rotated ring returned %d events, want %d including a gap note", len(got.backlog), ringSize-4+1)
-		}
-		if got.backlog[0].Kind != "stream.dropped" || got.backlog[0].Attrs["count"] != "4" ||
-			got.backlog[1].Seq != 5 || got.backlog[len(got.backlog)-1].Seq != ringSize {
-			t.Errorf("the copied ring did not mark its four missing oldest events: first %+v, next %+v, last %+v",
-				got.backlog[0], got.backlog[1], got.backlog[len(got.backlog)-1])
-		}
+		got.sub.Close()
+		return got.backlog
 	case <-time.After(testWait):
 		t.Fatal("the subscription never copied the ring")
 	}
+	return nil
 }
 
 // a reader slow to select from the recorder holds up no emitter, since it selects outside every lock

@@ -32,7 +32,11 @@ func (r *reader) eventsCommand() *cobra.Command {
 prints the recorded events and exits. With --follow it goes on printing
 new events until --for has passed. A kind also selects the events under
 it, so babel selects every Babel event, and --kind may be repeated. A
-peer is named by its path, by org/name:serial, by org/name or by name.`,
+peer is named by its path, by org/name:serial, by org/name or by name.
+With --follow, a stream.dropped note before stream.live counts records
+lost from whole rings while the backlog was copied. The count may include
+records excluded by --kind, --peer or --since. Later notes count events
+the subscription could not queue.`,
 		Args:              noArguments,
 		ValidArgsFunction: cobra.NoFileCompletions,
 		RunE: func(cmd *cobra.Command, _ []string) error {
