@@ -5,6 +5,7 @@ package client
 
 import (
 	"crypto/ed25519"
+	"errors"
 	"maps"
 	"slices"
 	"testing"
@@ -24,12 +25,12 @@ func (s *sessionSet) adoptPreferred(tb testing.TB, path string, sess *ike.Sessio
 		s.trust = adoptedTrust{s.trust}
 	}
 	s.mu.Unlock()
-	return s.adoptFor(path, sess, preferred, false, time.Time{}, identity.Identity{}, adoptedPeer, adoptedKey, testDriver(tb, path), attach)
+	return s.adoptFor(path, sess, preferred, false, time.Time{}, identity.Identity{}, adoptedPeer, adoptedKey, testDriver(tb, path), nil, attach)
 }
 
 // adoptAt is adopt of sess at path with a testDriver at the same path and nothing to attach
 func (s *sessionSet) adoptAt(tb testing.TB, path string, sess *ike.Session, local, remote identity.Identity, key ed25519.PublicKey, dialed bool) (func(), bool) {
-	return s.adopt(path, sess, local, remote, key, dialed, testDriver(tb, path), nil)
+	return s.adopt(path, sess, local, remote, key, dialed, testDriver(tb, path), nil, nil)
 }
 
 // testDriver supplies a sink peer at path through a driver that is never opened or served
@@ -93,5 +94,47 @@ func TestSessionNamingNoPeerIsRefusedUnderATrustAdmittingEveryNode(t *testing.T)
 		if got[i].Peer != want.path || !maps.Equal(got[i].Attrs, attrs) {
 			t.Errorf("the set recorded %v at %s, want %v at %s", got[i].Attrs, got[i].Peer, attrs, want.path)
 		}
+	}
+}
+
+// A reload reply cannot race the last delivery of an ESP batch from a revoked
+// session, even after its mux has closed.
+func TestReloadRevocationWaitsForReceiveCompletion(t *testing.T) {
+	set, _ := revokingSet()
+	set.trust = trustFunc(func(identity.Identity) (ed25519.PublicKey, error) {
+		return nil, errors.New("revoked")
+	})
+	receiveDone := make(chan struct{})
+	defer func() {
+		select {
+		case <-receiveDone:
+		default:
+			close(receiveDone)
+		}
+	}()
+	sess := &ike.Session{}
+	set.live["revoked"] = &liveSession{session: sess, peer: adoptedPeer, key: adoptedKey, receiveDone: receiveDone}
+	closed := make(chan struct{})
+	set.close = func(*ike.Session) { close(closed) }
+	answered := make(chan struct{})
+	go func() {
+		set.publishAndRevoke(nil)
+		close(answered)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("revocation never closed the session")
+	}
+	select {
+	case <-answered:
+		t.Fatal("revocation answered before the receive completed")
+	case <-time.After(20 * time.Millisecond):
+	}
+	close(receiveDone)
+	select {
+	case <-answered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("revocation did not answer after the receive completed")
 	}
 }

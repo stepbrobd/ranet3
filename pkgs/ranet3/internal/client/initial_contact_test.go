@@ -65,7 +65,7 @@ func (c *contactSet) end(sess *ike.Session) {
 // take adopts sess at peer's path with the rule already applied, contact as adopt passes it
 func (c *contactSet) take(peer identity.Identity, sess *ike.Session, preferred bool, contact time.Time) (func(), bool) {
 	path := identity.Path(peer, contactLocal)
-	return c.adoptFor(path, sess, preferred, false, contact, contactLocal, peer, seeded(1), testDriver(c.tb, path), nil)
+	return c.adoptFor(path, sess, preferred, false, contact, contactLocal, peer, seeded(1), testDriver(c.tb, path), nil, nil)
 }
 
 // after a restart a peer dialed on 2 paths at once gets the notice on the first IKE_AUTH alone, request or response
