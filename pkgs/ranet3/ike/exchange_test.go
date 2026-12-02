@@ -19,6 +19,18 @@ import (
 	"ranet3.com/pkgs/ranet3/transport"
 )
 
+func TestInitialResponseRequiresResponderSPIOnlyForSuccess(t *testing.T) {
+	request := &Header{SPIInitiator: 17, SPIResponder: 0, MajorVersion: 2, ExchangeType: IKE_SA_INIT, Flags: FlagInitiator}
+	response := &Header{SPIInitiator: 17, MajorVersion: 2, ExchangeType: IKE_SA_INIT, Flags: FlagResponse, Length: HeaderLen}
+	if !validResponseHeader(request, response, HeaderLen) {
+		t.Fatal("a stateless INIT retry was refused for its zero responder SPI")
+	}
+	response.SPIResponder = 23
+	if !validResponseHeader(request, response, HeaderLen) {
+		t.Fatal("a successful INIT reply was refused for its nonzero responder SPI")
+	}
+}
+
 func TestInitiateCancellationLeavesSharedHubOpen(t *testing.T) {
 	bubble.Run(testInitiateCancellationLeavesSharedHubOpen)(t)
 }
