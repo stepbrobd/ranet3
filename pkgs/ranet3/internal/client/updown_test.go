@@ -110,6 +110,40 @@ func TestUpRestoresDownFlagWhenSourcedEnableFails(t *testing.T) {
 	}
 }
 
+func TestDownRepairsFlagAfterRefusedUpCouldNotRestoreIt(t *testing.T) {
+	dir := t.TempDir()
+	c, _, _ := downable(t, dir)
+	if _, err := c.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	since := c.Status().Down.Since
+	failure := errors.New("sourced admission refused")
+	c.SetReconciler(Reconciler{Enable: func(on bool) error {
+		if on {
+			c.stateDir = filepath.Join(dir, "missing", "state")
+			return failure
+		}
+		return nil
+	}})
+	if _, err := c.Up(context.Background()); !errors.Is(err, failure) {
+		t.Fatalf("refused up: %v", err)
+	}
+	c.stateDir = dir
+	if _, err := os.Stat(flagOf(c)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("failed restoration left flag status %v, want absent", err)
+	}
+	if _, err := c.Down(context.Background()); err != nil {
+		t.Fatalf("down did not repair durable intent: %v", err)
+	}
+	restarted := writable(t)
+	if err := restarted.SetStateDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if status := restarted.Status().Down; status == nil || !status.Since.Equal(since) {
+		t.Errorf("restart after down reports %+v, want down since %s", status, since)
+	}
+}
+
 // heldSessions stands in for the sessions a node holds, each with its Babel neighbor
 // closing one counts it and unwinds it as serveSession would, its neighbor going with it
 type heldSessions struct {
