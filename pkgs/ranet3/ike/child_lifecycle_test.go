@@ -476,6 +476,30 @@ func testFailedChildRetireExchangeStillClearsReplacedSA(t *testing.T) {
 	}
 }
 
+func TestFailedOldChildKeyRemovalEndsSession(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		old := ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, LocalSPI: 0x11223344, RemoteSPI: 0x55667788}
+		s := newRekeyableSession(t, old)
+		s.childFailed = make(chan error, 1)
+		failed := errors.New("old inbound keys could not be removed")
+		s.SetChildRetireHandler(func(uint32) error { return failed })
+		err := driveChildRekey(t, s, old, func(remove *localRequest) {
+			remove.result <- requestResult{}
+		})
+		if !errors.Is(err, failed) || s.retiringChild().LocalSPI != old.LocalSPI {
+			t.Fatalf("retirement returned %v with retiring SA %+v", err, s.retiringChild())
+		}
+		select {
+		case reason := <-s.childFailed:
+			if !errors.Is(reason, failed) {
+				t.Fatalf("session failure reason = %v, want the old key removal error", reason)
+			}
+		default:
+			t.Fatal("the session stayed active with an occupied retirement slot")
+		}
+	})
+}
+
 // A peer chooses when to rekey. Each accepted one retains the SA it replaces
 // for the retirement delay, and installing a replacement copies the retained
 // set, so an unbounded rate drives that set to the rate times the delay and
