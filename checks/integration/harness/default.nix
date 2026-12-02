@@ -2126,7 +2126,7 @@ testers.runNixOSTest {
                 # IKE and ESP share UDP 13000, and the four zero octets after the UDP header, the non-ESP marker, pick out the IKE, so ESP passes
                 # the drop outlasts a rekey's first send, so a rekey starting in it lives on its resends, and only the margin decides whether the SA lives that long
                 lost = journal_after(client, "ranet3.service")
-                client.succeed("systemd-run --unit=iperf-under-ike-loss iperf3 --client ${gatewayTunnel} --parallel 8 --time 10 --json --logfile /tmp/iperf-under-ike-loss.json")
+                client.succeed("systemd-run --unit=iperf-under-ike-loss iperf3 --client ${gatewayTunnel} --parallel 8 --time 20 --json --logfile /tmp/iperf-under-ike-loss.json")
                 client.succeed(
                     "nft add table inet ike_sent",
                     "nft add chain inet ike_sent output '{ type filter hook output priority 0; }'",
@@ -2151,15 +2151,22 @@ testers.runNixOSTest {
                 # the client's sends are counted from the drop in place, each of them meeting it
                 before = counted()[0]
                 gateway.succeed("sleep 5")
+                client.succeed("systemctl is-active --quiet iperf-under-ike-loss.service")
                 sent, took = counted()
                 print(f"the client sent {sent - before} IKE datagrams in the drop's 5 s, and the drop took {took}")
                 # while an exchange has sent at most twice, its next send falls within the 5 s
                 # a drop that took none then met a client silent on IKE, which fails, or sends lost before the gateway, and holds until it takes one
                 if not took:
                     assert sent > before, "the client sent no IKE in the drop's 5 s, a client silent on IKE mid-rekey"
-                    gateway.wait_until_succeeds("nft list table inet ike_loss | grep -F 'counter packets' | grep -vF 'counter packets 0 '", timeout=ike_loss_hold)
-                    sent, took = counted()
+                    deadline = time.monotonic() + ike_loss_hold.total_seconds()
+                    while not took and time.monotonic() < deadline:
+                        client.succeed("systemctl is-active --quiet iperf-under-ike-loss.service")
+                        sent, took = counted()
+                        if not took:
+                            time.sleep(0.1)
                     print(f"after the hold, the client sent {sent - before} IKE datagrams and the drop took {took}")
+                client.succeed("systemctl is-active --quiet iperf-under-ike-loss.service")
+                assert took, "the gateway dropped no IKE while the transfer was running"
                 client.succeed("nft delete table inet ike_sent")
                 gateway.succeed("nft delete table inet ike_loss")
                 client.wait_until_fails("systemctl is-active iperf-under-ike-loss.service", timeout=iperf_timeout)
