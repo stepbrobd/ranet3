@@ -244,10 +244,10 @@ func (m *Mesh) actOnSegments(frames [][]byte, mtu int, hold Hold, records *segme
 	var forward []forwardedSegment
 	var check egressCheck
 	for i, frame := range frames {
-		packet := frame[TUNHeadroom:]
-		result := act(packet)
+		outer := frame[TUNHeadroom:]
+		result := act(outer)
 		if result.Unused {
-			m.noteECNUnused(packet, result.Inner)
+			m.noteECNUnused(outer, result.Inner)
 		}
 		switch result.Action {
 		case srv6.ActionPass:
@@ -268,12 +268,21 @@ func (m *Mesh) actOnSegments(frames [][]byte, mtu int, hold Hold, records *segme
 				version = 4
 			}
 			source, destination := addressesOf(result.Inner, version)
+			if version == 4 && !packet.HeaderValid(result.Inner) {
+				m.segmentsDropped.Add(1)
+				m.transitCounts[transitInvalid].Add(1)
+				m.reportTransitDrop(transitInvalid, source, destination)
+				if records != nil {
+					records.acted(TraceDrop, transitInvalid, outer, result.Inner)
+				}
+				continue
+			}
 			if mappedAddress(source) {
 				m.segmentsDropped.Add(1)
 				m.transitCounts[transitMartian].Add(1)
 				m.reportTransitDrop(transitMartian, source, destination)
 				if records != nil {
-					records.acted(TraceDrop, transitMartian, packet, result.Inner)
+					records.acted(TraceDrop, transitMartian, outer, result.Inner)
 				}
 				continue
 			}
@@ -283,7 +292,7 @@ func (m *Mesh) actOnSegments(frames [][]byte, mtu int, hold Hold, records *segme
 				m.transitCounts[transitSessionMulticast].Add(1)
 				m.reportTransitDrop(transitSessionMulticast, source, destination)
 				if records != nil {
-					records.acted(TraceDrop, transitSessionMulticast, packet, result.Inner)
+					records.acted(TraceDrop, transitSessionMulticast, outer, result.Inner)
 				}
 				continue
 			}
@@ -293,7 +302,7 @@ func (m *Mesh) actOnSegments(frames [][]byte, mtu int, hold Hold, records *segme
 					slog.Warn("an egress segment refused an inner packet no router forwards", "interface", m.Name, "source", source, "destination", destination)
 				}
 				if records != nil {
-					records.acted(TraceDrop, transitRefused, packet, result.Inner)
+					records.acted(TraceDrop, transitRefused, outer, result.Inner)
 				}
 				continue
 			}
@@ -303,7 +312,7 @@ func (m *Mesh) actOnSegments(frames [][]byte, mtu int, hold Hold, records *segme
 					slog.Warn("an egress segment refused an inner source the mesh routes no reply to", "interface", m.Name, "source", source)
 				}
 				if records != nil {
-					records.acted(TraceDrop, transitRefused, packet, result.Inner)
+					records.acted(TraceDrop, transitRefused, outer, result.Inner)
 				}
 				continue
 			}
@@ -316,7 +325,7 @@ func (m *Mesh) actOnSegments(frames [][]byte, mtu int, hold Hold, records *segme
 					slog.Warn("an egress segment refused an inner destination the mesh routes or its overlay holds", "interface", m.Name, "destination", destination)
 				}
 				if records != nil {
-					records.acted(TraceDrop, transitRefused, packet, result.Inner)
+					records.acted(TraceDrop, transitRefused, outer, result.Inner)
 				}
 				continue
 			}
@@ -325,14 +334,14 @@ func (m *Mesh) actOnSegments(frames [][]byte, mtu int, hold Hold, records *segme
 			if !m.readyFor(&check, result.Family, false) {
 				m.segmentsNotReady.Add(1)
 				if records != nil {
-					records.answered(m, transitNotReady, answerNoRoute, packet, result.Inner, version)
+					records.answered(m, transitNotReady, answerNoRoute, outer, result.Inner, version)
 				} else {
 					m.answer(result.Inner, version, answerNoRoute, 0)
 				}
 				continue
 			}
 			if records != nil {
-				records.acted(TraceEgress, transitDelivered, packet, result.Inner)
+				records.acted(TraceEgress, transitDelivered, outer, result.Inner)
 			}
 			m.ClampMSS(result.Inner, mtu)
 			if egress == nil {
@@ -341,7 +350,7 @@ func (m *Mesh) actOnSegments(frames [][]byte, mtu int, hold Hold, records *segme
 			egress = append(egress, frame[len(frame)-TUNHeadroom-len(result.Inner):])
 		case srv6.ActionForward:
 			take(i)
-			forward = append(forward, forwardedSegment{raw: packet, next: result.Next, sid: result.SID, srh: result.SRH})
+			forward = append(forward, forwardedSegment{raw: outer, next: result.Next, sid: result.SID, srh: result.SRH})
 			if records != nil {
 				records.forwarded(len(forward)-1, len(frames))
 			}
@@ -349,16 +358,16 @@ func (m *Mesh) actOnSegments(frames [][]byte, mtu int, hold Hold, records *segme
 			take(i)
 			m.noteSegmentDrop(result.Err)
 			if records != nil && records.arrived != nil {
-				records.refusal(m, packet, result.Err)
+				records.refusal(m, outer, result.Err)
 			} else {
-				m.answerRefused(packet, result.Err, (*Mesh).takeICMPToken)
+				m.answerRefused(outer, result.Err, (*Mesh).takeICMPToken)
 			}
 		default:
 			take(i)
 			m.segmentsDropped.Add(1)
 			m.reportSegmentDrop("a segment's result names an action this node does not act on", "action", result.Action)
 			if records != nil {
-				records.acted(TraceDrop, transitInvalid, packet, records.arrived)
+				records.acted(TraceDrop, transitInvalid, outer, records.arrived)
 			}
 		}
 	}

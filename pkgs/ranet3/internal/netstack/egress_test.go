@@ -488,6 +488,34 @@ func TestEgressResultsReachTheTunInOneWrite(t *testing.T) {
 	}
 }
 
+func TestEgressSegmentDropsInvalidInnerIPv4BeforeTheExit(t *testing.T) {
+	m, meshTUN := egressMesh(t)
+	valid := udpPacket(tooBigSource[4], tooBigDestination[4], 64, false)
+	checksum := slices.Clone(valid)
+	checksum[10] ^= 1
+	length := slices.Clone(valid)
+	binary.BigEndian.PutUint16(length[2:], uint16(len(length)+1))
+	header := slices.Clone(valid)
+	header[0] = 0x44
+
+	m.DeliverInboundBatch(framed(
+		steered(t, checksum, headend, egressExit),
+		steered(t, valid, headend, egressExit),
+		steered(t, length, headend, egressExit),
+		steered(t, header, headend, egressExit),
+	), DefaultMTU, nil, nil)
+
+	if writes := tunWrites(meshTUN); len(writes) != 1 || !slices.EqualFunc(writes[0], [][]byte{valid}, bytes.Equal) {
+		t.Errorf("the tun took %q, want only the valid inner packet", writes)
+	}
+	if counters := m.SegmentCounters(); counters.Dropped != 3 || counters.Egressed != 1 || counters.Refused != 0 || counters.Answered != 0 {
+		t.Errorf("the egress segment counted %+v, want three drops and one egress", counters)
+	}
+	if counters := m.TransitCounters(); counters != (TransitCounters{Invalid: 3}) {
+		t.Errorf("the transit counters counted %+v, want three invalid packets", counters)
+	}
+}
+
 const allocTries = 5
 
 func leastAllocs(f func()) float64 {
