@@ -402,6 +402,9 @@ func ipHeadersCanCoalesce(pktA, pktB []byte) bool {
 // udpPacketsCanCoalesce evaluates if pkt can be coalesced with the packet
 // described by item. iphLen and gsoSize describe pkt.
 func udpPacketsCanCoalesce(pkt []byte, gsoSize uint16, item udpGROItem, wi *groToWrite) canCoalesce {
+	if item.gsoSize == 0 {
+		return coalesceUnavailable
+	}
 	if len(wi.iovs[item.outputIdx]) >= maxScatterGatherFragments {
 		return coalesceUnavailable
 	}
@@ -870,15 +873,18 @@ func udpGRO(pkt []byte, table *udpGROTable, wi *groToWrite, isV6 bool) groResult
 		}
 	}
 	gsoSize := uint16(len(pkt) - udphLen - iphLen)
-	// not a candidate if payload len is 0
-	if gsoSize < 1 {
-		return groResultNoop
-	}
+	// An empty datagram is a same-flow barrier, not a candidate for GSO.
+	// Keep it in the flow's last-item list so later packets cannot join
+	// an earlier datagram across it.
 	srcAddrOffset := ipv4SrcAddrOffset
 	addrLen := 4
 	if isV6 {
 		srcAddrOffset = ipv6SrcAddrOffset
 		addrLen = 16
+	}
+	if gsoSize == 0 {
+		table.insert(pkt, srcAddrOffset, srcAddrOffset+addrLen, iphLen, wi, false)
+		return groResultTableInsert
 	}
 	items, existing := table.lookupOrInsert(pkt, srcAddrOffset, srcAddrOffset+addrLen, iphLen, wi)
 	if !existing {

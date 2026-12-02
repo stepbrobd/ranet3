@@ -648,6 +648,34 @@ func Test_handleGRO(t *testing.T) {
 	}
 }
 
+func TestEmptyUDPDatagramSeparatesSameFlowGRO(t *testing.T) {
+	for _, makePacket := range []func(int) []byte{
+		func(size int) []byte { return udp4Packet(ip4PortA, ip4PortB, size) },
+		func(size int) []byte { return udp6Packet(ip6PortA, ip6PortB, size) },
+	} {
+		first, empty, last := makePacket(4), makePacket(0), makePacket(4)
+		pair := newGROToWrite()
+		if err := handleGRO([][]byte{makePacket(4), makePacket(4)}, offset, newTCPGROTable(), newUDPGROTable(), 0, &pair); err != nil {
+			t.Fatal(err)
+		}
+		if len(pair.iovs) != 1 || len(pair.iovs[0]) != 3 {
+			t.Fatalf("same-flow nonempty packets did not coalesce: %d iovs", len(pair.iovs))
+		}
+		wi := newGROToWrite()
+		if err := handleGRO([][]byte{first, empty, last}, offset, newTCPGROTable(), newUDPGROTable(), 0, &wi); err != nil {
+			t.Fatal(err)
+		}
+		if len(wi.iovs) != 3 {
+			t.Fatalf("empty datagram was overtaken: %d iovs, want 3", len(wi.iovs))
+		}
+		for i, packet := range [][]byte{first, empty, last} {
+			if &wi.iovs[i][iovHeadPacketIdx][0] != &packet[offset] {
+				t.Fatalf("write %d is not datagram %d", i, i)
+			}
+		}
+	}
+}
+
 func Test_packetIsGROCandidate(t *testing.T) {
 	tcp4 := tcp4Packet(ip4PortA, ip4PortB, header.TCPFlagAck, 100, 1)[virtioNetHdrLen:]
 	tcp4TooShort := tcp4[:39]
