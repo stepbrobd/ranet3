@@ -194,6 +194,10 @@ peer_pprof, peer_metrics = "10.201.0.2:6061", "10.201.0.2:9670"
 instances = [("client", client_pprof, client_metrics)]
 if ranet_peer:
     instances.append(("peer", peer_pprof, peer_metrics))
+states = {name: args.output / (name + "-state") for name, _, _ in instances}
+for directory in states.values():
+    directory.mkdir(mode=0o700)
+
 
 
 def run(command, gateway=False, check=True, **kwargs):
@@ -659,6 +663,10 @@ protocol babel {
             "daemon",
             "--config",
             peer_conf,
+            "--state-dir",
+            states["peer"],
+            "--control",
+            args.output / "peer-control.sock",
             "--pprof",
             peer_pprof,
             "--metrics",
@@ -719,6 +727,10 @@ protocol babel {
         "daemon",
         "--config",
         client_conf,
+        "--state-dir",
+        states["client"],
+        "--control",
+        args.output / "client-control.sock",
         "--pprof",
         client_pprof,
     ]
@@ -768,6 +780,20 @@ protocol babel {
         "ESP/Babel did not converge",
         timeout=30,
     )
+    saved = {}
+    for name in states:
+        path = states[name] / "babel.json"
+        wait_for(path.is_file, f"{name} did not save its Babel state")
+        saved[name] = json.loads(path.read_text())
+        assert saved[name]["node"] == {
+            "org": "testorg",
+            "name": "client" if name == "client" else "server",
+        }, f"{name} saved another node's state: {saved[name]}"
+    if ranet_peer:
+        assert saved["client"]["router_id"] != saved["peer"]["router_id"], (
+            "the two roles share a Babel router id"
+        )
+
     # The baselines the end-of-run checks subtract from. Taken for both arms,
     # since the client exports metrics either way. The gateway's counters are
     # cumulative since boot, so comparing the final read against zero would
