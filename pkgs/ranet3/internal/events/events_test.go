@@ -230,6 +230,61 @@ func TestSubscribeMeetsItsBacklog(t *testing.T) {
 	t.Logf("%d of %d subscriptions met an emitter still writing", raced, subscribeRounds)
 }
 
+// a ring that rotates after the subscription joins but before its copy reports the lost backlog
+func TestSubscribeMarksGapWhenRingWrapsDuringCopy(t *testing.T) {
+	bus := New()
+	for range ringSize {
+		bus.Emit("dial.attempt", "")
+	}
+	r := (*bus.rings.Load())["dial"]
+	r.mu.Lock()
+	type answer struct {
+		backlog []control.Event
+		sub     *Subscription
+	}
+	done := make(chan answer, 1)
+	go func() {
+		backlog, sub := bus.Subscribe(everything, 0)
+		done <- answer{backlog, sub}
+	}()
+	for deadline := time.Now().Add(testWait); ; {
+		bus.mu.Lock()
+		joined := len(bus.subs) == 1
+		bus.mu.Unlock()
+		if joined {
+			break
+		}
+		if time.Now().After(deadline) {
+			r.mu.Unlock()
+			t.Fatal("the subscription did not join")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// rotate under the held ring lock so the subscriber cannot copy until the old events are gone
+	for range 4 {
+		bus.mu.Lock()
+		bus.seq++
+		seq := bus.seq
+		bus.mu.Unlock()
+		r.add(record{seq: seq, kind: "dial.attempt"})
+	}
+	r.mu.Unlock()
+	select {
+	case got := <-done:
+		defer got.sub.Close()
+		if len(got.backlog) != ringSize-4+1 {
+			t.Fatalf("a rotated ring returned %d events, want %d including a gap note", len(got.backlog), ringSize-4+1)
+		}
+		if got.backlog[0].Kind != "stream.dropped" || got.backlog[0].Attrs["count"] != "4" ||
+			got.backlog[1].Seq != 5 || got.backlog[len(got.backlog)-1].Seq != ringSize {
+			t.Errorf("the copied ring did not mark its four missing oldest events: first %+v, next %+v, last %+v",
+				got.backlog[0], got.backlog[1], got.backlog[len(got.backlog)-1])
+		}
+	case <-time.After(testWait):
+		t.Fatal("the subscription never copied the ring")
+	}
+}
+
 // a reader slow to select from the recorder holds up no emitter, since it selects outside every lock
 func TestSlowReaderHoldsUpNoEmitter(t *testing.T) {
 	for name, read := range map[string]func(*Bus, Match){
