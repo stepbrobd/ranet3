@@ -502,14 +502,14 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 		}
 	}()
 	end := func(schedule *rekeySchedule, reason string, err error, noDelete bool) {
-		ending = err
-		s.keepReason(err)
-		s.startClosing()
 		// as in tellClosed, a reason found once the mux has closed did not end the session, which ended for the reason that
 		// closed it, so it records nothing and deletes nothing
 		if s.mux.IsClosed() {
 			return
 		}
+		ending = err
+		s.keepReason(err)
+		s.startClosing()
 		message := "ike deleting the IKE SA"
 		if noDelete {
 			message = "ike closing the IKE SA without a Delete"

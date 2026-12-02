@@ -1210,6 +1210,28 @@ func TestLifetimeEndingWhileAPassRunsIsWaitedFor(t *testing.T) {
 	}))
 }
 
+func TestExternalClosePrecedesLifetimeExpiry(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		mux, _ := lifecycleMuxes(t)
+		events := &recorder{}
+		s := seamed(&Session{mux: mux, current: chainContext(t, classicalSuite), requests: make(chan *localRequest),
+			child: ChildSA{LocalSPI: 1}, childEstablished: time.Now().Add(-2 * time.Hour),
+			timing: RekeyTiming{ChildRekeyInterval: time.Hour}, dpdEvery: noDPD, events: events.record})
+		if err := mux.Close(); err != nil {
+			t.Fatal(err)
+		}
+		err := s.Run(t.Context())
+		if !errors.Is(err, mux.Err()) {
+			t.Errorf("Run returned %v, want the external close %v", err, mux.Err())
+		}
+		for _, line := range events.recorded() {
+			if strings.HasPrefix(line, "ike.sa.closed ") {
+				t.Errorf("an external close was reported as a new SA close: %q", line)
+			}
+		}
+	})
+}
+
 // a replaced Child SA whose Delete arrives past its lifetime, before the session has withdrawn it, has nothing left to drain, so its keys leave with the Delete
 func TestReplacedChildSADeletedPastItsLifetimeIsNotDrained(t *testing.T) {
 	bubble.Run(testReplacedChildSADeletedPastItsLifetimeIsNotDrained)(t)
