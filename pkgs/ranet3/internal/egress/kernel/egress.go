@@ -528,6 +528,9 @@ type Installed struct {
 	// counter, which say what a rule another writer put there counts
 	Chain   string
 	Counted bool
+	// Faulted marks a line whose expressions no longer implement its comment.
+	// Its counter cannot be attributed to the action that comment names.
+	Faulted bool
 	Packets uint64
 	Bytes   uint64
 }
@@ -1031,7 +1034,7 @@ func counts(rules []Rule, held []Installed) passStats {
 	refused, dropped := map[uint8]uint64{}, map[uint8]uint64{}
 	for _, rule := range held {
 		want, ok := kinds[rule.Spec]
-		if !ok {
+		if !ok || rule.Faulted || rule.Chain != "" && rule.Chain != want.chain() {
 			continue
 		}
 		switch want.kind() {
