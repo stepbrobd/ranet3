@@ -147,6 +147,68 @@ func TestSenderKeepsALoneBatchPastTheTarget(t *testing.T) {
 	}
 }
 
+// a budget charge for a short packet does not make it an MTU of queued bytes
+func TestSenderKeepsHeadWithOnlyAShortPacketQueuedBehind(t *testing.T) {
+	firstEntered, firstRelease := make(chan struct{}), make(chan struct{})
+	secondEntered, secondRelease := make(chan struct{}), make(chan struct{})
+	var sent [][]byte
+	calls := 0
+	peer := NewPeer("peer", func(int) (BatchSealer, error) { return passThrough, nil }, func(packets [][]byte) error {
+		calls++
+		switch calls {
+		case 1:
+			close(firstEntered)
+			<-firstRelease
+		case 2:
+			close(secondEntered)
+			<-secondRelease
+		}
+		for _, packet := range packets {
+			sent = append(sent, bytes.Clone(packet))
+		}
+		return nil
+	}, nil)
+	defer func() {
+		select {
+		case <-firstRelease:
+		default:
+			close(firstRelease)
+		}
+		select {
+		case <-secondRelease:
+		default:
+			close(secondRelease)
+		}
+		peer.Close()
+	}()
+
+	queue(t, aged(t, peer, time.Second, "first"))
+	select {
+	case <-firstEntered:
+	case <-time.After(deliveryTimeout):
+		t.Fatal("the first packet did not reach the transport")
+	}
+	queue(t, aged(t, peer, time.Second, "standing"))
+	head := aged(t, peer, time.Second, strings.Repeat("x", DefaultMTU))
+	close(firstRelease)
+	select {
+	case <-secondEntered:
+	case <-time.After(deliveryTimeout):
+		t.Fatal("the standing packet did not reach the transport")
+	}
+	time.Sleep(codelInterval)
+	queue(t, head)
+	queue(t, aged(t, peer, time.Second, "a"))
+	close(secondRelease)
+	waitForBudget(t, peer)
+
+	want := [][]byte{[]byte("first"), []byte("standing"), []byte(strings.Repeat("x", DefaultMTU)), []byte("a")}
+	if !slices.EqualFunc(sent, want, bytes.Equal) || peer.DelayDropped() != 0 {
+		t.Errorf("the transport took %d of %d packets and the delay dropped %d, want all and no drop",
+			len(sent), len(want), peer.DelayDropped())
+	}
+}
+
 // once the delay through a peer's queue has stood above the target for an interval
 // the sender drops the first packet of the batch whose turn it is and sends the rest
 // counts the drop among the packets the peer did not send on purpose and under the delay's own reason
