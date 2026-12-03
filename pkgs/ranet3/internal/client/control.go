@@ -456,9 +456,16 @@ func (c *Client) Peers() []control.Peer {
 	return out
 }
 
-// connected matches the authenticated node and the local endpoint rather than the path, since a dial.all peer pins no serial while its session is named after the endpoint that answered
+// connected matches an unpinned dial by node because its session names the endpoint that answered
 func connected(live []liveSessionView, d dial) bool {
+	node := d.peer.Node()
 	return slices.ContainsFunc(live, func(session liveSessionView) bool {
-		return session.peer.Node() == d.peer.Node() && session.local == d.localID
+		if session.local != d.localID {
+			return false
+		}
+		if d.peer != node {
+			return session.peer == d.peer
+		}
+		return session.peer.Node() == node
 	})
 }
