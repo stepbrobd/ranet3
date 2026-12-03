@@ -8,7 +8,9 @@ package kernel
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"net/netip"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -177,5 +179,49 @@ func TestNativeLinkMaskChangeWakesModeOffCarve(t *testing.T) {
 	case <-r.network:
 	default:
 		t.Fatal("mode-off mask change left the native route pass asleep")
+	}
+}
+
+func TestNativeEarlySourcedFailureDoesNotRepeatRouteWrites(t *testing.T) {
+	r, p := nativePolicy(t, true)
+	key := r.table.Sourced
+	r.table.Sourced = nil
+	r.rt.Overlay = append(r.rt.Overlay, key.To[0])
+	if err := r.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	r.table.Sourced = key
+	p.retable(r.table)
+	before := r.Stats()
+	if before.Added == 0 {
+		t.Fatal("first native pass installed no route")
+	}
+	r.use(&nativeSourcedFault{netlinkPlatform: p, failStanding: true})
+	if err := r.reconcile(); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("early sourced refusal returned %v", err)
+	}
+	if got := r.Stats(); got.Added != 0 || got.Removed != 0 || got.At.Equal(before.At) || got.Err == "" {
+		t.Fatalf("early failure counted prior route writes: before %+v, after %+v", before, got)
+	}
+}
+
+func TestNativeOutstandingRuleWriteSurvivesEarlySourcedFailure(t *testing.T) {
+	r, p := nativePolicy(t, true)
+	r.rt.Overlay = append(r.rt.Overlay, r.table.Sourced.To[0])
+	fault := &nativeSourcedFault{netlinkPlatform: p, failOrdinary: true}
+	r.use(fault)
+	if err := r.reconcile(); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("ordinary rule failure did not create an outstanding write: %v", err)
+	}
+	owed := slices.Clone(r.Stats().Owed)
+	if len(owed) == 0 {
+		t.Fatal("failed native ordinary rule wrote no pending obligation")
+	}
+	fault.failOrdinary, fault.failStanding = false, true
+	if err := r.reconcile(); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("sourced early failure was not reported: %v", err)
+	}
+	if got := r.Stats().Owed; !slices.Equal(got, owed) {
+		t.Fatalf("early sourced failure lost the outstanding rule write: before %v, after %v", owed, got)
 	}
 }
