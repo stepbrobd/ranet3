@@ -106,6 +106,12 @@ func TestSourceLimitIgnoresDelayedCopyFromPreviousFlow(t *testing.T) {
 	if _, err := sender.Write(first); err != nil {
 		t.Fatal(err)
 	}
+	if _, read := readOnce(server, first, 100*time.Millisecond); !read {
+		t.Fatal("the server missed the first flow")
+	}
+	if _, err := sender.Write(first); err != nil {
+		t.Fatal(err)
+	}
 	if _, read := readOnce(server, next, 100*time.Millisecond); read {
 		t.Fatal("the server took a late copy of the previous flow for the next flow")
 	}
