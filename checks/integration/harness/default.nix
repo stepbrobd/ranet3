@@ -162,6 +162,14 @@ let
         os.write(fd, bytes(10) + header + udp)
     os.close(fd)
   '';
+  loadedTransfer = pkgs.writeShellScriptBin "loaded-transfer" ''
+    set -e
+    stop=0
+    trap 'stop=1' USR1
+    while [ "$stop" -eq 0 ]; do
+      ${lib.getExe pkgs.iperf3} --client ${gatewayTunnel} --parallel 8 --time 3 --json-stream --forceflush >> /tmp/iperf-under-ike-loss.jsonl
+    done
+  '';
   # Inside the /64 BIRD already announces, so the segment is reachable over
   # the mesh without a second announcement to keep in step with this one.
   gatewaySID = "fd00:99::6:1";
@@ -2126,7 +2134,7 @@ testers.runNixOSTest {
                 # IKE and ESP share UDP 13000, and the four zero octets after the UDP header, the non-ESP marker, pick out the IKE, so ESP passes
                 # the drop outlasts a rekey's first send, so a rekey starting in it lives on its resends, and only the margin decides whether the SA lives that long
                 lost = journal_after(client, "ranet3.service")
-                client.succeed("systemd-run --unit=iperf-under-ike-loss iperf3 --client ${gatewayTunnel} --parallel 8 --time 20 --json --logfile /tmp/iperf-under-ike-loss.json")
+                client.succeed("systemd-run --unit=iperf-under-ike-loss ${loadedTransfer}/bin/loaded-transfer")
                 client.succeed(
                     "nft add table inet ike_sent",
                     "nft add chain inet ike_sent output '{ type filter hook output priority 0; }'",
@@ -2143,6 +2151,17 @@ testers.runNixOSTest {
                     timeout=timeout,
                 )
                 client.succeed("systemctl is-active --quiet iperf-under-ike-loss.service")
+
+                def transfer_bytes():
+                    # ignore an unfinished interval line while iperf appends
+                    lines = client.succeed("cat /tmp/iperf-under-ike-loss.jsonl").split("\n")[:-1]
+                    return sum(
+                        event["data"]["sum"]["bytes"]
+                        for line in lines
+                        if (event := json.loads(line))["event"] == "interval"
+                    )
+
+                before_bytes = transfer_bytes()
 
                 def counted():
                     """the client's IKE sends, and the drop's takes of them"""
@@ -2167,12 +2186,32 @@ testers.runNixOSTest {
                     print(f"after the hold, the client sent {sent - before} IKE datagrams and the drop took {took}")
                 client.succeed("systemctl is-active --quiet iperf-under-ike-loss.service")
                 assert took, "the gateway dropped no IKE while the transfer was running"
+                at_loss = transfer_bytes()
+                assert at_loss > before_bytes, "the transfer sent no bytes during the IKE drop"
+                deadline = time.monotonic() + 4
+                after_hold = at_loss
+                while after_hold <= at_loss and time.monotonic() < deadline:
+                    client.succeed("systemctl is-active --quiet iperf-under-ike-loss.service")
+                    time.sleep(0.1)
+                    after_hold = transfer_bytes()
+                client.succeed("systemctl is-active --quiet iperf-under-ike-loss.service")
+                assert after_hold > at_loss, "the transfer stopped sending bytes while IKE was dropped"
+                client.succeed("systemctl kill --signal=USR1 --kill-whom=main iperf-under-ike-loss.service")
                 client.succeed("nft delete table inet ike_sent")
                 gateway.succeed("nft delete table inet ike_loss")
                 client.wait_until_fails("systemctl is-active iperf-under-ike-loss.service", timeout=iperf_timeout)
                 assert client.succeed("systemctl show -p Result --value iperf-under-ike-loss.service").strip() == "success"
                 assert client.succeed("systemctl show -p ExecMainStatus --value iperf-under-ike-loss.service").strip() == "0"
-                transfer = json.loads(client.succeed("cat /tmp/iperf-under-ike-loss.json"))
+                events = [json.loads(line) for line in client.succeed("cat /tmp/iperf-under-ike-loss.jsonl").splitlines()]
+                transfer = {
+                    "error": [event["data"] for event in events if event["event"] == "error"],
+                    "end": {
+                        key: {
+                            "bytes": sum(event["data"][key]["bytes"] for event in events if event["event"] == "end")
+                        }
+                        for key in ["sum_sent", "sum_received"]
+                    },
+                }
                 assert not transfer.get("error"), transfer
                 assert transfer["end"]["sum_sent"]["bytes"] > 0, transfer
                 assert transfer["end"]["sum_received"]["bytes"] > 0, transfer
