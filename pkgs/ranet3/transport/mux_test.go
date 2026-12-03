@@ -1086,6 +1086,28 @@ func (closedBind) readPathMTU(Endpoint) (int, error)      { return 0, errors.New
 func (closedBind) fragment(Endpoint, bool) error          { return nil }
 func (closedBind) dontFragment(Endpoint) bool             { return true }
 
+type failingCloseBind struct {
+	closedBind
+	err error
+}
+
+func (b failingCloseBind) Close() error { return b.err }
+
+func TestFailedBindOpenPreservesBothCloseErrors(t *testing.T) {
+	socket, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := socket.Close(); err != nil {
+		t.Fatal(err)
+	}
+	openErr, bindErr := errors.New("open refused"), errors.New("bind close failed")
+	err = closeFailedBind(failingCloseBind{err: bindErr}, socket, openErr)
+	if !errors.Is(err, openErr) || !errors.Is(err, bindErr) || !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("opening and closing failed with %v, want all three causes", err)
+	}
+}
+
 // fixedEndpoint is one peer address and nothing else, for a bind that sends nowhere
 type fixedEndpoint struct{ addr netip.AddrPort }
 
