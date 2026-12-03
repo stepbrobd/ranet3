@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -250,6 +251,10 @@ func (l *ownedListener) Close() error {
 // a stream under PathDebug is the exception, written batch by batch as its subscription delivers
 // the subscription's queue holds no lock of the node, so a slow reader still holds none open
 func Handler(src Source) http.Handler {
+	return handler(src, writeTimeout)
+}
+
+func handler(src Source, timeout time.Duration) http.Handler {
 	mux := http.NewServeMux()
 	answer(mux, PathStatus, func() any { return src.Status() })
 	answer(mux, PathNeighbors, func() any { return src.Neighbors() })
@@ -258,17 +263,21 @@ func Handler(src Source) http.Handler {
 	answer(mux, PathPeers, func() any { return src.Peers() })
 	scrape(mux, PathMetrics, src)
 	sink, _ := src.(Sink)
-	act(mux, PathDisable, sink, func(ctx context.Context, s Sink, r Request) (Result, error) {
+	verbs := make(chan struct{}, maxConnections)
+	act := func(path string, run func(context.Context, Sink, Request) (Result, error)) {
+		registerVerb(mux, path, sink, timeout, verbs, run)
+	}
+	act(PathDisable, func(ctx context.Context, s Sink, r Request) (Result, error) {
 		return s.SetSubsystem(ctx, r.Subsystem, false)
 	})
-	act(mux, PathEnable, sink, func(ctx context.Context, s Sink, r Request) (Result, error) {
+	act(PathEnable, func(ctx context.Context, s Sink, r Request) (Result, error) {
 		return s.SetSubsystem(ctx, r.Subsystem, true)
 	})
-	act(mux, PathRedial, sink, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Redial(ctx, r.Peer, r.All) })
-	act(mux, PathRekey, sink, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Rekey(ctx, r.Peer, r.All) })
-	act(mux, PathReload, sink, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Reload(ctx) })
-	act(mux, PathDown, sink, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Down(ctx) })
-	act(mux, PathUp, sink, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Up(ctx) })
+	act(PathRedial, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Redial(ctx, r.Peer, r.All) })
+	act(PathRekey, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Rekey(ctx, r.Peer, r.All) })
+	act(PathReload, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Reload(ctx) })
+	act(PathDown, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Down(ctx) })
+	act(PathUp, func(ctx context.Context, s Sink, r Request) (Result, error) { return s.Up(ctx) })
 	mux.Handle(PathDebug, newDebugServer(src))
 	return mux
 }
@@ -330,7 +339,7 @@ func scrape(mux *http.ServeMux, path string, src Source) {
 // anything but GET and HEAD. POST rather than PUT because none of the verbs is
 // idempotent, a second rekey being a second exchange rather than the same one
 // restated.
-func act(mux *http.ServeMux, path string, sink Sink, run func(context.Context, Sink, Request) (Result, error)) {
+func registerVerb(mux *http.ServeMux, path string, sink Sink, timeout time.Duration, verbs chan struct{}, run func(context.Context, Sink, Request) (Result, error)) {
 	mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 		journal(r, "control verb")
 		if !writing(w, r) {
@@ -340,9 +349,31 @@ func act(mux *http.ServeMux, path string, sink Sink, run func(context.Context, S
 			http.Error(w, "this node serves the reads only, so there is nothing here to ask", http.StatusNotImplemented)
 			return
 		}
-		if request, ok := readRequest(w, r); ok {
-			result, err := run(r.Context(), sink, request)
-			answerResult(w, result, err)
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		if request, ok := readRequest(w, r.WithContext(ctx)); ok {
+			select {
+			case verbs <- struct{}{}:
+			default:
+				http.Error(w, "too many verbs are still running", http.StatusServiceUnavailable)
+				return
+			}
+			type answer struct {
+				result Result
+				err    error
+			}
+			done := make(chan answer, 1)
+			go func() {
+				defer func() { <-verbs }()
+				result, err := run(ctx, sink, request)
+				done <- answer{result, err}
+			}()
+			select {
+			case reply := <-done:
+				answerResult(w, reply.result, reply.err)
+			case <-ctx.Done():
+				w.Header().Set("Connection", "close")
+			}
 		}
 	})
 }

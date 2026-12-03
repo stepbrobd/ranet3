@@ -4,7 +4,7 @@
 title: "Control socket"
 description: "Asking a running node questions, and the verbs that act on one."
 created: 2026-09-21
-updated: 2026-12-03
+updated: 2026-12-04
 order: 80
 ---
 
@@ -75,6 +75,12 @@ daemon makes the directory again.
 [Running it as a service](service.md#nix-darwin) gives the commands for the
 nix-darwin job. Under the NixOS module, systemd makes `/run/ranet3` in the
 unit's group and removes it when the unit stops.
+
+A custom `--control` path refuses startup when its directory or an ancestor is
+a symlink, or its directory belongs to another user or is writable by one.
+Root-owned sticky ancestors such as a temporary directory may contain a
+private directory owned by the daemon. The default runtime path keeps its
+service-managed directory behavior.
 
 ## Who owns the path
 
@@ -350,7 +356,7 @@ count, not verified current rules.
 | 405  | The method does not fit the path. `Allow` names the one that does.                                                                                                                                                                                                                  |
 | 500  | The daemon could not encode its answer. The body says why.                                                                                                                                                                                                                          |
 | 501  | The program serving the socket does not implement that verb or debug view. The daemon implements them all.                                                                                                                                                                          |
-| 503  | A 5th stream, of events or a trace, asked for while 4 are open, a trace asked for while the daemon stops, or any request but `reload` while the start waits for the key or the trust document, as [restarts and the network](service.md#restarts-and-the-network) describes.        |
+| 503  | A 5th stream, of events or a trace, asked for while 4 are open, a trace asked for while the daemon stops, a verb asked for while 32 prior verbs are still running, or any request but `reload` while the start waits for the key or the trust document, as [restarts and the network](service.md#restarts-and-the-network) describes. |
 
 ### Limits
 
@@ -372,6 +378,11 @@ count, not verified current rules.
 | Wait of `rekey` for the rekeys it asked for                                                                                             | 5 seconds                                                                                 |
 | Answer `ranet3` reads                                                                                                                   | 64 MiB                                                                                    |
 | 1 stream line `ranet3` reads                                                                                                            | 1 MiB                                                                                     |
+
+A verb that outlives this deadline closes its connection, freeing a connection
+place for reads such as `status`. A verb already running may finish after its
+caller has gone. At most 32 verb runs can remain active, so new verbs receive
+503 until one finishes.
 
 While the start waits for the key or the trust document, as
 [restarts and the network](service.md#restarts-and-the-network) describes, the

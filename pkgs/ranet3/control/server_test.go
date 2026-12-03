@@ -5,6 +5,7 @@ package control
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -749,6 +750,80 @@ func TestConnectionsPastTheBoundAreRefusedRatherThanQueued(t *testing.T) {
 		}
 	case <-time.After(testWait):
 		t.Error("Serve did not return while the bound was full")
+	}
+}
+
+type blockedReload struct {
+	*writingSource
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (s *blockedReload) Reload(context.Context) (Result, error) {
+	s.entered <- struct{}{}
+	<-s.release
+	return Result{}, nil
+}
+
+func TestExpiredVerbsReleaseConnectionSlots(t *testing.T) {
+	path := socketPath(t)
+	listener, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := &blockedReload{
+		writingSource: &writingSource{},
+		entered:       make(chan struct{}, maxConnections),
+		release:       make(chan struct{}),
+	}
+	server := newServer(src)
+	server.WriteTimeout = shortBound
+	server.Handler = handler(src, shortBound)
+	go server.Serve(Bound(listener))
+	var held []net.Conn
+	t.Cleanup(func() {
+		close(src.release)
+		for _, conn := range held {
+			conn.Close()
+		}
+		server.Close()
+		listener.Close()
+	})
+	for range maxConnections {
+		conn, err := net.Dial("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		held = append(held, conn)
+		if _, err := io.WriteString(conn, "POST "+PathReload+" HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-src.entered:
+		case <-time.After(testWait):
+			t.Fatal("a reload did not reach the sink")
+		}
+	}
+	time.Sleep(3 * shortBound)
+	if _, err := Dial(path).Status(); err != nil {
+		t.Fatalf("status was unavailable after blocked verbs passed their deadline: %v", err)
+	}
+	over, err := net.Dial("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer over.Close()
+	if _, err := io.WriteString(over, "POST "+PathReload+" HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	over.SetReadDeadline(time.Now().Add(testWait))
+	response, err := http.ReadResponse(bufio.NewReader(over), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusServiceUnavailable {
+		t.Errorf("a new reload with every old one blocked answered %s, want 503", response.Status)
 	}
 }
 
