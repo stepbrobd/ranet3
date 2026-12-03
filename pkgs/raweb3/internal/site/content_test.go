@@ -391,6 +391,7 @@ func TestRenderRefusesAlternateHTMLLinkAttributes(t *testing.T) {
 		{"uppercase and single quoted", "<A HREF = '/missing-upper/'>x</A>\n", "/missing-upper/"},
 		{"unquoted and mixed case", "<img Src=/missing-image.png>\n", "/missing-image.png"},
 		{"whitespace before value", "<a\nhref= '/missing-space/'>x</a>\n", "/missing-space/"},
+		{"embedded svg", "<svg><a href='/missing-svg/'><text>x</text></a></svg>\n", "/missing-svg/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ps, err := loadPages(writePages(t, map[string]string{
