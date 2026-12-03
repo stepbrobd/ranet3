@@ -130,7 +130,7 @@ func sourcedStatus(observed kernel.SourcedStatus) *control.KernelSourced {
 		if answer.From.IsValid() {
 			item.From = answer.From.String()
 		}
-		if answer.Kind == "main" && answer.MainPrefix.IsValid() {
+		if (answer.Kind == "main" || answer.Kind == "refused") && answer.MainPrefix.IsValid() {
 			item.MainPrefix = answer.MainPrefix.String()
 			protocol := answer.MainProtocol
 			item.MainProtocol = &protocol

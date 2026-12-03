@@ -23,6 +23,10 @@ type sourcedMainRoute struct {
 	protocol uint8
 	metric   uint32
 	kind     uint8
+	// gatewayed is a route through a router, by a gateway, several next hops or
+	// a next hop object, whose next hop the check never finds to be a packet's
+	// own destination
+	gatewayed bool
 }
 
 // sourcedMain reads main once per sourced pass. The kernel filters the table
@@ -59,6 +63,8 @@ func (p *netlinkPlatform) sourcedMain(destinations []schema.Prefix) ([]sourcedMa
 				to, _ = addressFromBytes(value)
 			case unix.RTA_SRC:
 				from, _ = addressFromBytes(value)
+			case unix.RTA_GATEWAY, unix.RTA_MULTIPATH, rtaNHID:
+				route.gatewayed = true
 			case unix.RTA_PRIORITY:
 				if len(value) != 4 {
 					return nil, fmt.Errorf("kernel: invalid IPv6 main route metric")

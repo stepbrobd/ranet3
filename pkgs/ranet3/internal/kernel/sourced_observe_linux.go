@@ -114,6 +114,10 @@ func sourcedAnswerAt(r *Reconciler, destination schema.Prefix, source, target ne
 			case unix.RTN_UNICAST, unix.RTN_LOCAL:
 				answer.MainPrefix, answer.MainProtocol = winner.to, winner.protocol
 				answer.Kind = "main"
+				// the check drops a packet a router takes on, forwarded and the host's own alike
+				if winner.gatewayed {
+					answer.Kind = "refused"
+				}
 				return answer
 			case unix.RTN_THROW:
 				// A throw continues at the next rule, not at main's route.

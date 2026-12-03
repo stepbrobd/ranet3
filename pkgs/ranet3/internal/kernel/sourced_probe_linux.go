@@ -8,6 +8,7 @@ package kernel
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"syscall"
 )
 
@@ -50,13 +51,17 @@ func (p *netlinkPlatform) verifySourcedProbes(r *Reconciler, reads []RouteRead, 
 				good = good && hop.Device == r.rt.Interface && !hop.Dead && !hop.LinkDown
 			}
 		case "main":
-			good = answer.Err == nil && answer.Route.Table == 254 && answer.Route.Prefix == expected[i].MainPrefix
+			good = answer.Err == nil && answer.Route.Table == 254 && answer.Route.Prefix == expected[i].MainPrefix &&
+				!slices.ContainsFunc(answer.Route.NextHops, func(hop NextHop) bool { return hop.Gateway.IsValid() })
 		case "refused":
 			good = errors.Is(answer.Err, syscall.ENETUNREACH) || errors.Is(answer.Err, syscall.EHOSTUNREACH) ||
 				errors.Is(answer.Err, syscall.EACCES) || errors.Is(answer.Err, syscall.EINVAL)
 			if answer.Err == nil {
 				good = answer.Route.Type == "unreachable" || answer.Route.Type == "prohibit" || answer.Route.Type == "blackhole"
 			}
+			// main's route through a router, which the check refuses
+			good = good || answer.Err == nil && answer.Route.Table == 254 && answer.Route.Prefix == expected[i].MainPrefix &&
+				len(answer.Route.NextHops) != 0 && !slices.ContainsFunc(answer.Route.NextHops, func(hop NextHop) bool { return !hop.Gateway.IsValid() })
 		}
 		if !good {
 			return fmt.Errorf("sourced admission kernel probe %d disagrees with destination-first selection", i)
