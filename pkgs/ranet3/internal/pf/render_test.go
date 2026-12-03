@@ -296,8 +296,8 @@ func TestPfctlsCallsAndReferencesParse(t *testing.T) {
 	// a name a set skip names with no unit number among them, which
 	// TestPfBorderStartRefusesASkippedLink reads from pfctl
 	interfaces := "lo0 (skip)\nen0\nutun7 (skip)\nutun70\nen (skip)\nen1 (skip)\nen2\n"
-	if got, want := ParseSkipped(interfaces), []string{"lo0", "utun7", "en1"}; !slices.Equal(got, want) {
-		t.Errorf("%q reads skipped %q, want %q", interfaces, got, want)
+	if got, err := ParseSkipped(interfaces); err != nil || !slices.Equal(got, []string{"lo0", "utun7", "en1"}) {
+		t.Errorf("%q reads skipped %q (%v)", interfaces, got, err)
 	}
 	enablers, err := ParseReferences(golden(t, "references.txt"))
 	want := []Enabler{
