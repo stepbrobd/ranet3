@@ -213,10 +213,10 @@ func (lab sourcedPMTULab) cacheDefaultPMTU(t *testing.T, target, from netip.Addr
 	}
 }
 
-func (lab sourcedPMTULab) protect(t *testing.T, protected schema.Prefix, source netip.Prefix) {
+func (lab sourcedPMTULab) protect(t *testing.T, protected schema.Prefix, sources ...netip.Prefix) {
 	t.Helper()
 	r := &Reconciler{table: Table{Proto: 99, Sourced: &Sourced{To: []schema.Prefix{protected}},
-		ownAnnounced: []netip.Prefix{source}}, rt: Runtime{Interface: "mesh0"}}
+		ownAnnounced: sources}, rt: Runtime{Interface: "mesh0"}}
 	network := passNetwork{network: NetworkState{IPv6: NetworkFamily{
 		Default: DefaultRoute{Interface: "up0"},
 		Links:   []Link{{Name: "lan0", Prefixes: []netip.Prefix{prefix("2001:db8:2::1/64")}}},
@@ -226,7 +226,8 @@ func (lab sourcedPMTULab) protect(t *testing.T, protected schema.Prefix, source 
 	}
 }
 
-func sourcedForwardDrops(t *testing.T, spec string) uint64 {
+// sourcedCheckCount is the packets the check's line spec counted
+func sourcedCheckCount(t *testing.T, spec string) uint64 {
 	t.Helper()
 	conn, err := nftables.Dial()
 	if err != nil {
@@ -238,7 +239,7 @@ func sourcedForwardDrops(t *testing.T, spec string) uint64 {
 		t.Fatal(err)
 	}
 	for _, rule := range rules {
-		if rule.Chain == "sourced" && rule.Spec == spec {
+		if rule.Chain == sourcedCheck.Name && rule.Spec == spec {
 			return rule.Packets
 		}
 	}
@@ -275,41 +276,37 @@ func TestSourcedWithdrawnMainChildDoesNotForwardThroughCachedDefaultException(t 
 	if route, err := RouteGet(from, target, "lan0"); err != nil || route.Table != unix.RT_TABLE_MAIN || !route.Exception {
 		t.Fatalf("cached default did not survive the main withdrawal: %+v, %v", route, err)
 	}
-	spec := "ip6 saddr 2001:db8:2::/64 ip6 daddr 2001:db8:ffff::/96 oifname != mesh0 drop"
-	before := sourcedForwardDrops(t, spec)
+	before := sourcedCheckCount(t, sourcedDrop)
 	if _, err := unix.Write(lab.lan, routedDatagram(from, target)); err != nil {
 		t.Fatal(err)
 	}
-	if got := sourcedForwardDrops(t, spec); got != before+1 {
+	if routedCaptured(t, lab.fd, from, target) {
+		t.Error("withdrawn main child forwarded through a cached default exception to the router")
+	}
+	if got := sourcedCheckCount(t, sourcedDrop); got != before+1 {
 		t.Errorf("withdrawn main child forwarded through a cached default exception: drops %d, want %d", got, before+1)
 	}
 }
 
-func TestSourcedUnmarkedTunIngressDoesNotTakeCachedDefaultException(t *testing.T) {
+// A reply from a protected destination arriving on the tun toward a source
+// no route attaches leaves by a clone of main's default cached for it, whose
+// next hop is the uplink's router, and the reverse pair's check refuses it
+func TestSourcedFilterRefusesReplyThroughCachedDefaultException(t *testing.T) {
 	lab := openSourcedPMTULab(t)
-	target, from := addr("2001:db8:ffff::10"), addr("3fff::1")
-	lab.cacheDefaultPMTU(t, target, from, "mesh0")
-	writeBatchRoute(t, lab.conn, takenTable, prefix("::/1"), batchHop{index: lab.index["mesh0"]})
-	lab.protect(t, schema.MustPrefix("2001:db8:ffff::/96"), prefix("2001:db8:2::/64"))
-	for _, rule := range derivedRules(takenTable, nil, nil, exitView{}) {
-		if rule.Family == FamilyIPv6 {
-			if err := lab.p.AddRule(rule); err != nil {
-				t.Fatal(err)
-			}
-		}
-	}
-	if err := lab.p.AddRule(sourcedIngressRule("mesh0")); err != nil {
-		t.Fatal(err)
-	}
+	from, target := addr("2001:db8:ffff::10"), addr("2001:db8:5::5")
+	lab.cacheDefaultPMTU(t, target, lab.local, "")
+	lab.protect(t, schema.MustPrefix("2001:db8:ffff::/96"), prefix("2001:db8:5::/64"))
 	if route, err := RouteGet(from, target, "mesh0"); err != nil || route.Table != unix.RT_TABLE_MAIN || !route.Exception {
-		t.Fatalf("cached default did not escape the unmarked tun lookup: %+v, %v", route, err)
+		t.Fatalf("the reply did not take the cached default: %+v, %v", route, err)
 	}
-	spec := "iifname mesh0 meta mark 0 oifname != mesh0 drop"
-	before := sourcedForwardDrops(t, spec)
+	before := sourcedCheckCount(t, sourcedDrop)
 	if _, err := unix.Write(lab.mesh, routedDatagram(from, target)); err != nil {
 		t.Fatal(err)
 	}
-	if got := sourcedForwardDrops(t, spec); got != before+1 {
-		t.Errorf("unmarked tun ingress escaped through the cached default exception: drops %d, want %d", got, before+1)
+	if routedCaptured(t, lab.fd, from, target) {
+		t.Error("a protected reply reached the router through the cached default exception")
+	}
+	if got := sourcedCheckCount(t, sourcedDrop); got != before+1 {
+		t.Errorf("a protected reply escaped through the cached default exception: drops %d, want %d", got, before+1)
 	}
 }

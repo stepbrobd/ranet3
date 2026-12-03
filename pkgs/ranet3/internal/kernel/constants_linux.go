@@ -29,6 +29,11 @@ const (
 	// fallbackSetIDs is how many anonymous set IDs each chain takes, past
 	// the named sets' IDs 1 to 9, more than any chain's lines read
 	fallbackSetIDs = 10
+	// ipv6DestinationOffset is where an IPv6 header holds its destination address
+	ipv6DestinationOffset = 24
+	// sourcedDirectSet is the first of the 16 IDs the sourced filter's
+	// transaction gives the direct line's sets
+	sourcedDirectSet = 1
 	// prioritySourcedTun sends unmarked packets arriving on the tun past the
 	// sourced block once the 5410 target and tun are both live.
 	prioritySourcedTun = 5399
