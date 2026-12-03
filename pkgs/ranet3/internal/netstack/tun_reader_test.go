@@ -472,7 +472,7 @@ func TestRefusedWritesAreCountedExactlyAndWarnedRarely(t *testing.T) {
 	}
 }
 
-// once the mesh is closing or the tun is gone a refused write is counted and warns of nothing, though the interval passed
+// after close the mesh refuses new writes, while a lost tun still counts failed writes without another warning
 func TestRefusedWritesOfAClosingMeshAreCountedUnwarned(t *testing.T) {
 	for name, ended := range map[string]func(*Mesh) chan struct{}{
 		"closing":     func(m *Mesh) chan struct{} { return m.closed },
@@ -482,13 +482,21 @@ func TestRefusedWritesOfAClosingMeshAreCountedUnwarned(t *testing.T) {
 			warned := warnedCounts(t, "writes")
 			m := startedMesh()
 			m.closed = make(chan struct{})
-			m.setDevice(&refusingDevice{})
+			device := &refusingDevice{}
+			m.setDevice(device)
 			m.WriteHost(refusedFrames(1), nil)
 			close(ended(m))
 			m.writesFailed.next.Add(-int64(reportInterval))
 			m.WriteHost(refusedFrames(1), nil)
-			if got := m.TUNWritesFailed(); got != 2 {
-				t.Errorf("the counter reads %d for 2 refused writes", got)
+			want := uint64(2)
+			if name == "closing" {
+				want = 1
+			}
+			if got := m.TUNWritesFailed(); got != want {
+				t.Errorf("the counter reads %d for %d refused writes", got, want)
+			}
+			if got := device.refused.Load(); got != want {
+				t.Errorf("the device saw %d for %d admitted writes", got, want)
 			}
 			if got := warned(); !slices.Equal(got, []uint64{1}) {
 				t.Errorf("the writes warned with counts %v, want the first alone", got)

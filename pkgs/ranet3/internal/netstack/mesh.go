@@ -61,7 +61,9 @@ type Mesh struct {
 	outboundFree   chan *outboundBatch
 	inboundWriters []chan inboundWriteBatch
 	// inboundSendMu keeps accepted sends ahead of writer-queue closure
-	inboundSendMu    sync.RWMutex
+	inboundSendMu sync.RWMutex
+	// deliveryMu lets Close wait for session decisions before retiring their workers
+	deliveryMu       sync.RWMutex
 	closed           chan struct{}
 	closeOnce        sync.Once
 	outboundReaderWG sync.WaitGroup
@@ -281,8 +283,11 @@ func NewNamed(mtu int, name string, ownedOnly bool, events func(kind, peer strin
 		return nil, fmt.Errorf("netstack: create tun device: %w", err)
 	}
 	if err := bringTUNUp(actualName); err != nil {
-		_ = dev.Close()
-		return nil, fmt.Errorf("netstack: bring tun device up: %w", err)
+		err = fmt.Errorf("netstack: bring tun device up: %w", err)
+		if closeErr := dev.Close(); closeErr != nil {
+			return nil, errors.Join(err, fmt.Errorf("netstack: close tun device: %w", closeErr))
+		}
+		return nil, err
 	}
 	m := &Mesh{
 		Routes:    NewRouteTable(),
@@ -931,6 +936,13 @@ func (m *Mesh) DeliverInboundBatch(frames [][]byte, mtu int, from *Peer, hold Ho
 	if len(frames) == 0 || m.dev == nil {
 		return
 	}
+	m.deliveryMu.RLock()
+	defer m.deliveryMu.RUnlock()
+	select {
+	case <-m.closed:
+		return
+	default:
+	}
 	routed, granted := m.applySegments(frames, mtu, from, hold)
 	m.WriteHost(m.decide(routed, granted, from, hold), hold)
 }
@@ -1016,6 +1028,13 @@ func (m *Mesh) writeHost(frames [][]byte, hold Hold, egress bool) {
 		return
 	}
 	if len(m.queues) == 1 {
+		m.inboundSendMu.RLock()
+		defer m.inboundSendMu.RUnlock()
+		select {
+		case <-m.closed:
+			return
+		default:
+		}
 		for len(frames) != 0 {
 			n := min(len(frames), inboundWriteBatchSize)
 			if egress {
@@ -1236,26 +1255,33 @@ func hashBytes(raw []byte) uint64 {
 	return h
 }
 
-// a session's delivery may run during or after Close and touch only state
-// that outlives the mesh. Accepted inbound writes drain before Close returns
+// Close stops admitting deliveries and writes, closes the device to release
+// blocked I/O, then waits for accepted work before returning
 func (m *Mesh) Close() {
 	m.closeOnce.Do(func() {
 		close(m.closed)
+		m.closeTraces()
+		if m.dev != nil {
+			if err := m.dev.Close(); err != nil {
+				slog.Error("netstack tun close failed", "interface", m.Name, "err", err)
+				if m.events != nil {
+					m.events("netstack.tun.close_failed", "", slog.String("interface", m.Name), slog.String("err", err.Error()))
+				}
+			}
+		}
+		// closing the device first releases writes blocked inside its one-queue path
 		m.inboundSendMu.Lock()
 		for _, queue := range m.inboundWriters {
 			close(queue)
 		}
 		m.inboundSendMu.Unlock()
-		m.closeTraces()
-		if m.dev != nil {
-			_ = m.dev.Close()
-		}
 		m.closeLanes()
 		m.outboundReaderWG.Wait()
-		// a session's delivery may still be submitting a forward batch, and one submitted after the close would panic
+		m.deliveryMu.Lock()
 		m.submitMu.Lock()
 		m.closing = true
 		m.submitMu.Unlock()
+		m.deliveryMu.Unlock()
 		if m.outboundJobs != nil {
 			close(m.outboundJobs)
 		}
