@@ -155,7 +155,7 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	// border still refuses its handoff, restore the prior kernel capability
 	// before returning a rejected reload.
 	retabled := false
-	if !sameTable(old, cfg) || cfg.Cap.Table != nil && (!sameOverlay(old, cfg) || !sameExit(old, cfg) || !sameExitMode(old, cfg) || !sameExitPath(old, cfg)) {
+	if !sameTable(old, cfg) || cfg.Cap.Table != nil && (!sameOverlay(old, cfg) || !sameExit(old, cfg) || !sameExitMode(old, cfg) || !sameExitPath(old, cfg) || cfg.Cap.Table.Sourced != nil && !sameSourcedInputs(old, cfg)) {
 		if err := c.retable(old, cfg); err != nil {
 			stage = "retable"
 			result.ApplyFailure(stage)
@@ -615,6 +615,13 @@ func sameTable(old, next *config.Config) bool {
 		sortedPrefixes(next.Cap.Table.Assigned(next.Routes().Announced())))
 }
 
+// sameSourcedInputs compares the accepted table and announcements that SetTable
+// takes, including unsourced own prefixes that are not assigned to the tun.
+func sameSourcedInputs(old, next *config.Config) bool {
+	return reflect.DeepEqual(old.ReconcilerTable().Normalized(), next.ReconcilerTable().Normalized()) &&
+		slices.Equal(sortedPrefixes(old.Routes().Announced()), sortedPrefixes(next.Routes().Announced()))
+}
+
 // sameExitMode reports that next runs cap.exit as old does, forward, inbound or lan written in another order being no change
 func sameExitMode(old, next *config.Config) bool {
 	normalize := func(m *kernel.ExitMode) *kernel.ExitMode {
@@ -628,9 +635,8 @@ func sameExitMode(old, next *config.Config) bool {
 }
 
 // sameExit reports that next makes this node an exit exactly where old does,
-// judged under next's overlay. The reconciler reads the announcements for that
-// alone beyond the addresses sameTable compares, so an announcement that counts
-// as no default moves nothing it holds.
+// judged under next's overlay. Changes to nondefault sourced announcements
+// are compared separately by sameSourcedInputs.
 func sameExit(old, next *config.Config) bool {
 	return old.ExitReason(next.Overlay).Is() == next.ExitReason(next.Overlay).Is()
 }
