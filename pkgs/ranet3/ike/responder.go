@@ -1295,8 +1295,13 @@ func selectIKEProposal(body []byte, keGroup uint16, lists Suites, intermediate b
 	if err != nil {
 		return Proposal{}, SASuite{}, fmt.Errorf("ike: invalid IKE SA proposal: %w", err)
 	}
+	for i, proposal := range proposals {
+		if int(proposal.Number) != i+1 {
+			return Proposal{}, SASuite{}, fmt.Errorf("ike: IKE SA proposal number %d at position %d", proposal.Number, i+1)
+		}
+	}
 	proposals = slices.DeleteFunc(proposals, func(proposal Proposal) bool {
-		return proposal.Number == 0 || proposal.Protocol != ProtoIKE || len(proposal.SPI) != 0 ||
+		return proposal.Protocol != ProtoIKE || len(proposal.SPI) != 0 ||
 			!intermediate && slices.ContainsFunc(proposal.Transforms, func(transform Transform) bool { return additional(transform.Type) })
 	})
 	chosen, retry, ok := chooseIKE(proposals, lists.ikeCiphers(), lists.ikePRFs(), lists.kexEntries(), keGroup)
