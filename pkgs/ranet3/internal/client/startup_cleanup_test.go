@@ -42,17 +42,18 @@ func TestConstructionFailureReportsCleanupAndClosesResources(t *testing.T) {
 	mesh := netstack.NewOnDevice(device)
 	watchErr := errors.New("watch close failed")
 	hubErr := errors.New("hub close failed")
+	underlayErr := errors.New("underlay close failed")
 	cause := errors.New("startup refused")
 	watch := &startupWatch{fakeNetwork: &fakeNetwork{}, err: watchErr}
 	var hub *transport.Hub
 	underlayCloses := 0
 
 	client, err := newClientWith(cfg, privateKey, trust(t, document), mesh, nil, events.New(),
-		func(name string, host kernel.Host) (transport.Runtime, kernel.Watcher, func(), error) {
+		func(name string, host kernel.Host) (transport.Runtime, kernel.Watcher, func() error, error) {
 			rt, watcher, closeUnderlay, err := underlayRuntime(name, host)
-			return rt, watcher, func() {
+			return rt, watcher, func() error {
 				underlayCloses++
-				closeUnderlay()
+				return errors.Join(closeUnderlay(), underlayErr)
 			}, err
 		},
 		func(kernel.Host, string, kernel.Watcher) (networkSource, error) { return watch, nil },
@@ -71,11 +72,11 @@ func TestConstructionFailureReportsCleanupAndClosesResources(t *testing.T) {
 			}
 		}
 	})
-	if client != nil || !errors.Is(err, cause) || !errors.Is(err, watchErr) || !errors.Is(err, hubErr) {
-		t.Fatalf("construction returned client %v and error %v, want the cause and both cleanup errors", client, err)
+	if client != nil || !errors.Is(err, cause) || !errors.Is(err, watchErr) || !errors.Is(err, hubErr) || !errors.Is(err, underlayErr) {
+		t.Fatalf("construction returned client %v and error %v, want the cause and all cleanup errors", client, err)
 	}
-	if !strings.HasPrefix(err.Error(), cause.Error()+"\n") || strings.Index(err.Error(), watchErr.Error()) > strings.Index(err.Error(), hubErr.Error()) {
-		t.Errorf("construction error order = %q, want cause, watch, hub", err)
+	if !strings.HasPrefix(err.Error(), cause.Error()+"\n") || strings.Index(err.Error(), watchErr.Error()) > strings.Index(err.Error(), hubErr.Error()) || strings.Index(err.Error(), hubErr.Error()) > strings.Index(err.Error(), underlayErr.Error()) {
+		t.Errorf("construction error order = %q, want cause, watch, hub, underlay", err)
 	}
 	if device.closes != 1 || watch.closes != 1 || underlayCloses != 1 {
 		t.Errorf("resource closes: device %d, watch %d, underlay %d, want one each", device.closes, watch.closes, underlayCloses)

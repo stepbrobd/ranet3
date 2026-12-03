@@ -55,7 +55,7 @@ type Client struct {
 	// closeUnderlay releases whatever the transport's underlay had to open,
 	// which on darwin is the selection and the watcher it shares with the
 	// network watch.
-	closeUnderlay func()
+	closeUnderlay func() error
 	// underlayRoutes is the selection the transport names each underlay
 	// datagram's interface from, as the rules view reads it, nil where the
 	// transport selects none
@@ -350,7 +350,7 @@ func newClient(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.In
 	return newClientWith(cfg, privateKey, x, mesh, host, bus, underlayRuntime, openNetwork, refuseForwardedHere, (*transport.Hub).Close)
 }
 
-func newClientWith(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus, openUnderlay func(string, kernel.Host) (transport.Runtime, kernel.Watcher, func(), error), watch func(kernel.Host, string, kernel.Watcher) (networkSource, error), refuse func(*config.Config, string, networkSource) error, closeHub func(*transport.Hub) error) (_ *Client, err error) {
+func newClientWith(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdoc.Index, mesh *netstack.Mesh, host kernel.Host, bus *events.Bus, openUnderlay func(string, kernel.Host) (transport.Runtime, kernel.Watcher, func() error, error), watch func(kernel.Host, string, kernel.Watcher) (networkSource, error), refuse func(*config.Config, string, networkSource) error, closeHub func(*transport.Hub) error) (_ *Client, err error) {
 	defer func() {
 		if err != nil {
 			mesh.Close()
@@ -367,7 +367,9 @@ func newClientWith(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdo
 	}
 	defer func() {
 		if err != nil {
-			closeUnderlay()
+			if closeErr := closeUnderlay(); closeErr != nil {
+				err = errors.Join(err, fmt.Errorf("underlay: close: %w", closeErr))
+			}
 		}
 	}()
 	hubRuntime.Events = func(kind string, attrs ...slog.Attr) { bus.Emit(kind, "", attrs...) }
