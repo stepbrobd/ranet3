@@ -55,14 +55,15 @@ func sourcedGuardRule(to schema.Prefix, from netip.Prefix) Rule {
 // entry overlaps the destination and the supported source. Its table lookup
 // still tests the whole original entries, so a held child or source is never
 // authorized by the existence of a peer elsewhere in the pair.
-func sourcedPeerRules(destinations []schema.Prefix, networks map[netip.Prefix]struct{}, desired []Route, table schema.TableID) []Rule {
+func sourcedPeerRules(destinations []schema.Prefix, networks map[netip.Prefix]struct{}, desired []Route, overlay []schema.Prefix, table schema.TableID) []Rule {
 	var peers []Rule
 	for _, destination := range destinations {
 		for source := range networks {
 			for _, route := range desired {
 				if !route.Destination.IsValid() || !route.Destination.Addr().Is6() ||
-					route.Destination.Bits() == 0 || route.Cover || route.Unreachable || route.Throw ||
-					!route.Destination.Overlaps(destination.Prefix) {
+					route.Cover || route.Unreachable || route.Throw ||
+					!route.Destination.Overlaps(destination.Prefix) ||
+					schema.CapturesTheMachine(route.Destination, overlay) {
 					continue
 				}
 				if route.Source.IsValid() && !route.Source.Overlaps(source) {
@@ -85,11 +86,12 @@ func sourcedPeerRules(destinations []schema.Prefix, networks map[netip.Prefix]st
 // sourcedMirrors preserves each whole nondefault original entry, even when
 // only a part of it intersects a named destination. The table's later lookup
 // must still see broader peer, hold and source-specific entries as written.
-// Original defaults and their derived cover members authorize no pair.
-func sourcedMirrors(destinations []schema.Prefix, desired []Route) iter.Seq[Route] {
+// Defaults and their derived cover members authorize no pair.
+func sourcedMirrors(destinations []schema.Prefix, desired []Route, overlay []schema.Prefix) iter.Seq[Route] {
 	return func(yield func(Route) bool) {
 		for _, route := range desired {
-			if !route.Destination.IsValid() || !route.Destination.Addr().Is6() || route.Destination.Bits() == 0 || route.Cover {
+			if !route.Destination.IsValid() || !route.Destination.Addr().Is6() || route.Cover ||
+				schema.CapturesTheMachine(route.Destination, overlay) {
 				continue
 			}
 			for _, destination := range destinations {

@@ -25,7 +25,7 @@ func (r *Reconciler) sourcedProjection(desired []Route) []Route {
 	type selection struct{ index, bits int }
 	selected := make(map[key]selection)
 	var out []Route
-	for original := range sourcedMirrors(r.table.Sourced.To, desired) {
+	for original := range sourcedMirrors(r.table.Sourced.To, desired, r.rt.Overlay) {
 		for _, region := range sourcedSourceRoots {
 			if original.Source.IsValid() && !original.Source.Overlaps(region) {
 				continue

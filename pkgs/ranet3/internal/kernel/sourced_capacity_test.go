@@ -168,8 +168,33 @@ func TestSourcedMirrorKeepsWholeNondefaultEntries(t *testing.T) {
 		{Destination: netip.MustParsePrefix("2001:db8:90::/48")},
 		{Destination: netip.MustParsePrefix("198.51.100.0/24")},
 	}
-	if got, want := slices.Collect(sourcedMirrors(destinations, desired)), []Route{broad, bareThrow, held, thrown}; !slices.Equal(got, want) {
+	if got, want := slices.Collect(sourcedMirrors(destinations, desired, nil)), []Route{broad, bareThrow, held, thrown}; !slices.Equal(got, want) {
 		t.Fatalf("nondefault whole-prefix mirror = %v, want %v", got, want)
+	}
+}
+
+func TestSourcedSplitDefaultDoesNotAdmitPeer(t *testing.T) {
+	overlay := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}
+	destination := schema.MustPrefix("2001:db8:80::/96")
+	source := netip.MustParsePrefix("fd5e:db8:11::/48")
+	split := Route{Destination: netip.MustParsePrefix("2000::/3"), Source: source}
+	narrow := Route{Destination: destination.Prefix, Source: source}
+	if !schema.CapturesTheMachine(split.Destination, overlay) {
+		t.Fatal("split route is not classified as a default")
+	}
+	to := []schema.Prefix{destination}
+	sources := map[netip.Prefix]struct{}{source: {}}
+	if got := slices.Collect(sourcedMirrors(to, []Route{split}, overlay)); len(got) != 0 {
+		t.Fatalf("split default entered the sourced mirror: %v", got)
+	}
+	if got := sourcedPeerRules(to, sources, []Route{split}, overlay, 201); len(got) != 0 {
+		t.Fatalf("split default armed a sourced peer pair: %v", got)
+	}
+	if got := slices.Collect(sourcedMirrors(to, []Route{split, narrow}, overlay)); !slices.Equal(got, []Route{narrow}) {
+		t.Fatalf("nondefault mirror = %v, want only %v", got, narrow)
+	}
+	if got := sourcedPeerRules(to, sources, []Route{split, narrow}, overlay, 201); !slices.Equal(got, []Rule{sourcedPeerRule(destination, source, 201)}) {
+		t.Fatalf("nondefault pair = %v, want the narrow peer", got)
 	}
 }
 
@@ -268,7 +293,7 @@ func TestSourcedPeerAdmissionExcludesDefaultHoldsAndCovers(t *testing.T) {
 		{Destination: second.Prefix, Source: a, Throw: true},
 		{Destination: second.Prefix, Source: b},
 	}
-	got := sourcedPeerRules([]schema.Prefix{first, second}, map[netip.Prefix]struct{}{a: {}, b: {}, c: {}}, desired, 201)
+	got := sourcedPeerRules([]schema.Prefix{first, second}, map[netip.Prefix]struct{}{a: {}, b: {}, c: {}}, desired, nil, 201)
 	want := []Rule{sourcedPeerRule(first, a, 201), sourcedPeerRule(first, c, 201), sourcedPeerRule(second, b, 201)}
 	if !slices.Equal(got, want) {
 		t.Fatalf("coarse peer admissions = %v, want only the independent eligible entries %v", got, want)
