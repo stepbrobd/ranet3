@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net"
@@ -134,6 +135,15 @@ func (w *wait) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		slices.Sort(waited)
 		http.Error(rw, "the daemon waits for "+strings.Join(waited, " and ")+" to exist, and answers only a reload until then", http.StatusServiceUnavailable)
 	default:
+		// Match the serving handler's bound before touching the config.
+		if _, err := io.Copy(io.Discard, http.MaxBytesReader(rw, r.Body, control.MaxRequest)); err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				http.Error(rw, "the body did not come whole within the request timeout", http.StatusBadRequest)
+			} else {
+				http.Error(rw, err.Error(), http.StatusBadRequest)
+			}
+			return
+		}
 		if _, err := w.load(w.path); err != nil {
 			http.Error(rw, err.Error(), http.StatusBadRequest)
 			return
