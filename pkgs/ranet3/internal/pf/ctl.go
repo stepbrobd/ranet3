@@ -222,7 +222,7 @@ func (c Ctl) Skipped() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return ParseSkipped(out), nil
+	return ParseSkipped(out)
 }
 
 // Running reports whether pf is enabled, as pfctl -s info's status says

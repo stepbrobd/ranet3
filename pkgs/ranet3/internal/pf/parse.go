@@ -328,15 +328,24 @@ func ParseCalls(out, anchor string) bool {
 // with no trailing digit, such as en, marks every interface whose name is it
 // followed by a unit number (pfi_skip_if, bsd_net_pf_if.c:714-737), and pfctl
 // lists the name too, so a name with no trailing digit is left out.
-func ParseSkipped(out string) []string {
+func ParseSkipped(out string) ([]string, error) {
+	if out == "" || !strings.HasSuffix(out, "\n") {
+		return nil, errors.New("pf: incomplete pfctl -s Interfaces listing")
+	}
 	var skipped []string
-	for line := range strings.SplitSeq(out, "\n") {
+	for line := range strings.SplitSeq(strings.TrimSuffix(out, "\n"), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) == 2 && fields[1] == "(skip)" && strings.ContainsAny(fields[0][len(fields[0])-1:], "0123456789") {
-			skipped = append(skipped, fields[0])
+		switch {
+		case len(fields) == 1 && line == fields[0]:
+		case len(fields) == 2 && fields[1] == "(skip)" && line == fields[0]+" (skip)":
+			if strings.ContainsAny(fields[0][len(fields[0])-1:], "0123456789") {
+				skipped = append(skipped, fields[0])
+			}
+		default:
+			return nil, fmt.Errorf("pf: an unreadable pfctl -s Interfaces line: %q", line)
 		}
 	}
-	return skipped
+	return skipped, nil
 }
 
 // ParseRunning reads whether pf is enabled from the Status line pfctl -s info

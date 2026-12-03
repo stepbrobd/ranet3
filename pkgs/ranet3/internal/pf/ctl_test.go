@@ -297,8 +297,13 @@ func TestReadsOfASteadyPassStartSevenPfctlAndOnePerTable(t *testing.T) {
 		started := 0
 		c := Ctl{run: func(_ string, args ...string) (string, error) {
 			started++
-			if slices.Equal(args, []string{"-a", "com.apple/ranet3", "-s", "Tables", "-vv"}) {
+			switch {
+			case slices.Equal(args, []string{"-a", "com.apple/ranet3", "-s", "Tables", "-vv"}):
 				return listing, nil
+			case slices.Equal(args, []string{"-s", "References"}):
+				return golden(t, "references-none.txt"), nil
+			case slices.Equal(args, []string{"-s", "Interfaces", "-v"}):
+				return "lo0 (skip)\n", nil
 			}
 			return "", nil
 		}}
