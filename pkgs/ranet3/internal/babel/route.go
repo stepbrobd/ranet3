@@ -324,6 +324,9 @@ func (rt *routeTable) setAside(key routeKey, now time.Time) {
 	if entry == nil {
 		return
 	}
+	if sel := entry.selected; sel.neighbor != nil {
+		rt.releaseReservation(sourceKey{route: key, routerID: sel.routerID})
+	}
 	delete(rt.entries, key)
 	if maps.DeleteFunc(entry.routes, func(_ *neighborState, route *routeInfo) bool {
 		return route.rxMetric == MetricInfinity || !now.Before(route.expiresAt)
@@ -457,6 +460,12 @@ func (rt *routeTable) selectRoute(key routeKey, entry *keyEntry, now time.Time) 
 	}
 
 	previous := entry.selected
+	if previous.neighbor != nil && (selected.neighbor != previous.neighbor || selected.routerID != previous.routerID) {
+		rt.releaseReservation(sourceKey{route: key, routerID: previous.routerID})
+	}
+	if selected.neighbor != nil {
+		rt.reserveSource(key, selected.routerID, selected.neighbor.peer.ID)
+	}
 	// metric changes affect advertisements, not the forwarding entry
 	if selected.neighbor != previous.neighbor {
 		if selected.neighbor != nil {

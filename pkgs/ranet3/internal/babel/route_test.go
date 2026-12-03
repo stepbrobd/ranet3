@@ -819,3 +819,69 @@ func TestRefusalsAreSaidOncePerIntervalWithTheirCount(t *testing.T) {
 		})
 	}
 }
+
+// Selection must reserve a neighbor's source share before another key can
+// select against the same available slot.
+func TestSelectedKeysReserveNeighborSourceShare(t *testing.T) {
+	rt := newRouteTable(func(routeKey, routeSelection) {})
+	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
+	makeNeighborReachable(n)
+	rt.sourcesByPeer[n.peer.ID] = maxSourcesPerNeighbor - 1
+	now := time.Now()
+	selected := 0
+	for i := range 2 {
+		key := routeKey{dest: netip.PrefixFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(i)}), 32)}
+		rt.update(n, key, advertisement{routerID: [8]byte{byte(i + 1)}, seqno: 1, metric: 1}, time.Minute, now)
+		if rt.entries[key] != nil && rt.entries[key].selected.neighbor == n {
+			selected++
+		}
+	}
+	if selected != 1 || rt.sourcesByPeer[n.peer.ID] != maxSourcesPerNeighbor {
+		t.Errorf("selected %d new keys and charged %d sources with one slot left", selected, rt.sourcesByPeer[n.peer.ID])
+	}
+}
+
+// An existing distance cannot move to a neighbor with no free share, even
+// when the new advertisement is feasible under its sequence number.
+func TestSourceOwnerTransferRequiresNeighborShare(t *testing.T) {
+	rt := newRouteTable(func(routeKey, routeSelection) {})
+	old := &neighborState{peer: &netstack.Peer{ID: "old"}}
+	next := &neighborState{peer: &netstack.Peer{ID: "next"}}
+	makeNeighborReachable(old)
+	makeNeighborReachable(next)
+	key := routeKey{dest: netip.MustParsePrefix("192.0.2.0/24")}
+	now := time.Now()
+	rt.update(old, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 1}, time.Minute, now)
+	rt.observe(key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: 64}, old.peer.ID, now)
+	rt.sourcesByPeer[next.peer.ID] = maxSourcesPerNeighbor
+	rt.update(next, key, advertisement{routerID: [8]byte{1}, seqno: 2, metric: 1}, time.Minute, now)
+	rt.expireNeighbor(old, now)
+	if got := rt.entries[key].selected.neighbor; got != nil {
+		t.Errorf("full neighbor took source ownership via %s", got.peer.ID)
+	}
+}
+
+// A reservation spends capacity, but no feasibility distance exists until an
+// update is advertised. A worse route from the same neighbor must still work.
+func TestUnadvertisedSourceReservationKeepsWorseningRoute(t *testing.T) {
+	rt := newRouteTable(func(routeKey, routeSelection) {})
+	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
+	makeNeighborReachable(n)
+	key := routeKey{dest: netip.MustParsePrefix("192.0.2.0/24")}
+	adv := advertisement{routerID: [8]byte{1}, seqno: 1, metric: 1}
+	index := sourceKey{route: key, routerID: adv.routerID}
+	now := time.Now()
+	rt.update(n, key, adv, time.Minute, now)
+	adv.metric = 900
+	rt.update(n, key, adv, time.Minute, now)
+	if rt.entries[key].selected.neighbor != n {
+		t.Fatal("an unadvertised feasibility distance dropped a working route")
+	}
+	if source := rt.sources[index]; source == nil || !source.reserved {
+		t.Fatal("selection did not reserve the origin without advertising it")
+	}
+	rt.retractNeighbor(n, now)
+	if rt.sources[index] != nil || rt.sourcesByPeer[n.peer.ID] != 0 {
+		t.Fatal("a withdrawn selection kept its unused reservation")
+	}
+}
