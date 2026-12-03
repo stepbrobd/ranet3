@@ -144,9 +144,11 @@ func GSOSplit(in []byte, options GSOOptions, slab []byte, packets []ReadPacket, 
 			initial := binary.BigEndian.Uint16(singleOut[cSumAt:])
 			singleOut[cSumAt], singleOut[cSumAt+1] = 0, 0
 			checksum := ^Checksum(singleOut[options.CsumStart:], initial)
-			// Offset 6 identifies UDP even when IPv6 extension headers precede CsumStart.
+			// A partial checksum at offset 6 is not necessarily UDP when
+			// GSONone carries an arbitrary transport protocol.
 			if checksum == 0 && (options.GSOType == GSOUDPL4 ||
-				options.GSOType == GSONone && options.CsumOffset == 6) {
+				options.GSOType == GSONone && options.CsumOffset == 6) &&
+				udpChecksumAt(in, int(options.CsumStart)) {
 				checksum = 0xffff
 			}
 			binary.BigEndian.PutUint16(singleOut[cSumAt:], checksum)
@@ -374,4 +376,50 @@ func GSOSplit(in []byte, options GSOOptions, slab []byte, packets []ReadPacket, 
 		return n, ErrTooManySegments
 	}
 	return n, nil
+}
+
+// udpChecksumAt checks that the IP headers lead to a UDP header at csumStart.
+// Unknown or truncated IPv6 extension chains cannot establish that fact.
+func udpChecksumAt(packet []byte, csumStart int) bool {
+	if len(packet) == 0 {
+		return false
+	}
+	switch packet[0] >> 4 {
+	case 4:
+		return len(packet) >= 20 && csumStart >= 20 &&
+			csumStart == int(packet[0]&0x0f)*4 &&
+			packet[9] == ipProtoUDP &&
+			packet[6]&0x1f == 0 && packet[7] == 0
+	case 6:
+		if len(packet) < 40 || csumStart < 40 || csumStart > len(packet) {
+			return false
+		}
+		next, pos := packet[6], 40
+		for pos < csumStart {
+			if csumStart-pos < 2 {
+				return false
+			}
+			var size int
+			switch next {
+			case 0, 43, 60: // hop-by-hop, routing, destination options
+				size = (int(packet[pos+1]) + 1) * 8
+			case 44: // fragment
+				size = 8
+				if csumStart-pos < size || packet[pos+2] != 0 || packet[pos+3]&0xf8 != 0 {
+					return false
+				}
+			case 51: // authentication
+				size = (int(packet[pos+1]) + 2) * 4
+			default:
+				return false
+			}
+			if size > csumStart-pos {
+				return false
+			}
+			next = packet[pos]
+			pos += size
+		}
+		return next == ipProtoUDP
+	}
+	return false
 }

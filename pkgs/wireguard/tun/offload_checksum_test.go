@@ -119,6 +119,50 @@ func TestComputedZeroUDPChecksumAfterIPv6Extension(t *testing.T) {
 	}
 }
 
+func TestComputedZeroNonUDPPartialChecksumRemainsZero(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		version     byte
+		ipHeaderLen int
+		extension   bool
+	}{
+		{name: "ipv4", version: 4, ipHeaderLen: 20},
+		{name: "ipv6", version: 6, ipHeaderLen: 40},
+		{name: "ipv6-extension", version: 6, ipHeaderLen: 48, extension: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const nonUDP = 253
+			const initial = 0x1234
+			in := make([]byte, tc.ipHeaderLen+10)
+			if tc.version == 4 {
+				in[0], in[8], in[9] = 0x45, 64, nonUDP
+				binary.BigEndian.PutUint16(in[2:], uint16(len(in)))
+				binary.BigEndian.PutUint16(in[10:], ^Checksum(in[:20], 0))
+			} else {
+				in[0], in[6], in[7] = 0x60, nonUDP, 64
+				binary.BigEndian.PutUint16(in[4:], uint16(len(in)-40))
+				if tc.extension {
+					in[6], in[40], in[41] = 0, nonUDP, 0
+				}
+			}
+			binary.BigEndian.PutUint16(in[tc.ipHeaderLen+8:], ^Checksum(in[tc.ipHeaderLen:], initial))
+			binary.BigEndian.PutUint16(in[tc.ipHeaderLen+6:], initial)
+			slab := make([]byte, len(in))
+			descriptors := make([]ReadPacket, 1)
+			n, err := GSOSplit(in, GSOOptions{NeedsCsum: true, CsumStart: uint16(tc.ipHeaderLen), CsumOffset: 6}, slab, descriptors, 0)
+			if err != nil || n != 1 {
+				t.Fatalf("complete partial checksum: %d packets, %v", n, err)
+			}
+			if got := binary.BigEndian.Uint16(slab[tc.ipHeaderLen+6:]); got != 0 {
+				t.Errorf("non-UDP computed-zero checksum = %#x, want zero", got)
+			}
+			if got := Checksum(slab[tc.ipHeaderLen:], initial); got != 0xffff {
+				t.Errorf("non-UDP checksum verifies as %#x", got)
+			}
+		})
+	}
+}
+
 func TestLegalTCPZeroChecksumSplit(t *testing.T) {
 	for _, version := range []int{4, 6} {
 		checkSplitChecksum(t, splitChecksumCase{
