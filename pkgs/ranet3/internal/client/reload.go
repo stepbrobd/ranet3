@@ -156,9 +156,8 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	if held == nil {
 		held = result.Held
 	}
-	// The reconciler commits only after the keyed policy reads back. If the
-	// border still refuses its handoff, restore the prior kernel capability
-	// before returning a rejected reload.
+	// The reconciler commits only after the keyed policy reads back. A failed
+	// border readback must not leave the mesh serving under a wider host policy.
 	retabled := false
 	if !sameTable(old, cfg) || cfg.Cap.Table != nil && (!sameOverlay(old, cfg) || !sameExit(old, cfg) || !sameExitMode(old, cfg) || !sameExitPath(old, cfg) || cfg.Cap.Table.Sourced != nil && !sameSourcedInputs(old, cfg)) {
 		if err := c.retable(old, cfg); err != nil {
@@ -177,17 +176,17 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	}
 	if err := c.reborder(old, cfg); err != nil {
 		var restoreErr error
-		if border != nil && !reflect.DeepEqual((*border).Capability(), beforeBorder) {
-			restoreErr = (*border).SetConfig(beforeBorder)
-			if restoreErr == nil && !reflect.DeepEqual((*border).Capability(), beforeBorder) {
-				restoreErr = errors.New("the old antispoof configuration did not read back")
-			}
-		}
 		if retabled {
-			restoreErr = errors.Join(restoreErr, c.retable(cfg, old))
+			restoreErr = c.retable(cfg, old)
+		}
+		if border != nil && !reflect.DeepEqual((*border).Capability(), beforeBorder) {
+			// A pass may have failed before it replaced the old host rules.
+			// Keep the new request for retries, but stop serving the mesh.
+			err = fmt.Errorf("config: antispoof readback failed, node stopped: %w", err)
+			restoreErr = errors.Join(restoreErr, c.Close())
 		}
 		if restoreErr != nil {
-			err = fmt.Errorf("config: reload failed and the old policy could not be restored: %w", errors.Join(err, restoreErr))
+			err = errors.Join(err, fmt.Errorf("config: restore after reload failure: %w", restoreErr))
 		}
 		stage = "reborder"
 		result.ApplyFailure(stage)
@@ -523,15 +522,15 @@ func reloadable(old, next *config.Config) error {
 
 // reborder hands the running antispoof filter the overlay, the exemptions and
 // this node's own prefixes next carries, where any of them moved, before
-// anything is stored, and the pass it wakes carves from them alone. The loader
-// ran every check SetConfig runs, so after retable it adds no refusal a file
-// can reach.
+// anything is stored. The loader ran every check SetConfig runs.
 func (c *Client) reborder(old, next *config.Config) error {
 	f := c.border.Load()
 	if f == nil || next.Border() == nil || sameOverlay(old, next) && sameAntispoof(old, next) && sameOwnPrefixes(old, next) {
 		return nil
 	}
-	return (*f).SetConfig(*next.Border())
+	ctx, cancel := context.WithTimeout(c.ctx, borderReloadTimeout)
+	defer cancel()
+	return (*f).Apply(ctx, *next.Border())
 }
 
 // sameAntispoof compares cap.antispoof's exemptions as the filter runs them, in any order

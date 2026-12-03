@@ -4,7 +4,7 @@
 title: "Running it as a service"
 description: "Running RANet3 from the NixOS and nix-darwin modules."
 created: 2026-09-22
-updated: 2026-12-02
+updated: 2026-12-03
 order: 40
 ---
 
@@ -68,10 +68,13 @@ document. The private authority key stays outside the Nix store.
 
 `systemctl reload ranet3` requests a reload without restarting the daemon. The
 ordered [trust load](trust.md#order-and-refusals) can retain the held snapshot,
-reject the whole reload or apply a new snapshot. A new published membership
-closes sessions it no longer admits, while unchanged eligible sessions stay. A
-refusal can still persist compromised-key facts before publication. A restart
-drops every session.
+reject the whole reload or apply a new snapshot. On success, sessions follow the
+[trust revocation](reloading.md#sessions-the-trust-document-no-longer-admits)
+and [`cap.crypto`](reloading.md#capcrypto) rules. A changed border whose
+[readback fails or times out](reloading.md#prepublication-failures) closes the
+client and drops every session. An unchanged border does not close the client
+for this reason. A refusal can still persist compromised-key facts before
+publication. A restart drops every session.
 
 When `extraArgs` moves the control socket with `--control`, `ranet3 reload` asks
 the socket the last `--control` names, the one the daemon binds. `--control ""`
@@ -275,10 +278,11 @@ but the ordered loader still checks the new file and the store. The Nix store is
 readable by every user of the host.
 
 A change the daemon refuses to reload, such as a new port or key, fails the
-switch with status 4, and the daemon's reason is in the unit's log. The daemon
-keeps its old configuration until `systemctl restart ranet3` applies the new
-one, which drops every session. [Reloading](reloading.md) lists what a reload
-applies.
+switch with status 4, and the daemon's reason is in the unit's log. An ordinary
+refusal leaves the old configuration serving until `systemctl restart ranet3`
+applies the new one, which drops every session. A border readback failure can
+stop the mesh despite leaving the old configuration selected, as
+[prepublication failures](reloading.md#prepublication-failures) describes.
 
 A new build, or a change to `package`, `logLevel`, `extraArgs`, `group` or
 `logFile`, changes the unit itself. So does a `settings.link.port` that moves
@@ -403,14 +407,18 @@ new build, or a change to `package`, `logLevel`, `extraArgs`, `group` or
 the job is loaded, the second step runs `ranet3 reload`, with the last
 `--control` that `extraArgs` gives. It runs in `postActivation` past `mkAfter`,
 after a key or trust document that a secrets tool installs there at `mkAfter`,
-and before nix-darwin links `/run/current-system`. A reload of files that did
-not change keeps every session, and a change to `settings` or the trust document
-keeps every session the new files still admit, as a switch does on NixOS.
+and before nix-darwin links `/run/current-system`. On success, sessions follow
+the
+[trust revocation](reloading.md#sessions-the-trust-document-no-longer-admits)
+and [`cap.crypto`](reloading.md#capcrypto) rules. A changed border whose
+[readback fails or times out](reloading.md#prepublication-failures) closes the
+client and drops every session. An unchanged border does not close the client
+for this reason.
 
 A reload the daemon refuses fails the activation with the reload's status before
-`/run/current-system` moves, so the link still names the previous system, and
-the daemon keeps its old configuration until the job restarts. The next
-activation reloads the daemon onto the files it installs, a rollback among them.
+`/run/current-system` moves, so the link still names the previous system. The
+old configuration remains selected. If the daemon is still running, the next
+activation reloads it onto the files it installs, a rollback among them.
 
 The module refuses 2 configurations at evaluation:
 

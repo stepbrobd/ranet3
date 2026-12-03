@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 Yifei Sun
 # SPDX-License-Identifier: CC-BY-4.0
 title: "Reloading"
-description: "What a reload applies without dropping a session, and what needs a restart."
+description: "What a reload applies, how it can drop sessions, and what needs a restart."
 created: 2026-09-12
 updated: 2026-12-03
 order: 70
@@ -13,8 +13,11 @@ against the snapshot in force. A reload applies an accepted trust document, the
 peers dialed, `auth.aliases`, the prefixes originated, `cap.babel`,
 `cap.segment`, the transform lists of `cap.crypto`, `link.listen`, `link.mtu`
 and most of `cap.table`. A node joining or leaving the mesh then starts or stops
-the dialers toward that node, and every other session this node carries stays
-up. The document can change when a node joins.
+the dialers toward that node. On success, sessions follow the
+[trust revocation](#sessions-the-trust-document-no-longer-admits) and
+[`cap.crypto`](#capcrypto) rules. A changed border whose
+[readback fails or times out](#prepublication-failures) closes the client and
+drops all sessions. The document can change when a node joins.
 
 ## Asking for a reload
 
@@ -39,10 +42,12 @@ that leaves the job loaded as it was runs it, as
 The table lists every key of the configuration file. The
 [configuration reference](configuration-reference.md) gives each key's default.
 A key marked "refused when its effective value changes" can be written out as
-its default, or reordered, without a restart. A refused reload keeps the serving
-membership and configuration, but an ordered trust load can already have changed
-the compromise list or its store image. See
-[trust order](trust.md#order-and-refusals) for those effects.
+its default, or reordered, without a restart. A refusal before border
+application keeps the serving membership and configuration, but an ordered trust
+load can already have changed the compromise list or its store image. For a
+border readback failure, see
+[prepublication failures](#prepublication-failures). See
+[trust order](trust.md#order-and-refusals) for the trust effects.
 
 | Key                                                            | Reload                                   | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | -------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -50,7 +55,7 @@ the compromise list or its store image. See
 | `auth.key`                                                     | refused when the key changes             | A new path to a file holding the same key is applied.                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `auth.trust`                                                   | applied                                  | The path and signed candidate, selected against the stored snapshot as [trust](trust.md#signed-documents-and-running-nodes) describes.                                                                                                                                                                                                                                                                                                                 |
 | `auth.authority`, `auth.revoked`                               | applied                                  | Eligible signers and compromised keys for the signed snapshot. The ordered loader checks authority and compromise changes against the held and offered snapshots. An empty authority list refuses at step 1. A refused reload can retain a step-9 compromise change.                                                                                                                                                                                   |
-| `auth.aliases.remote`, `auth.aliases.local`                    | applied                                  | To the handshakes after the reload. A session already up keeps its peer. An empty table and none are the same.                                                                                                                                                                                                                                                                                                                                         |
+| `auth.aliases.remote`, `auth.aliases.local`                    | applied                                  | To the handshakes after the reload, without changing an existing session's peer. A changed border whose [readback fails or times out](#prepublication-failures) closes the client. An empty table and none are the same.                                                                                                                                                                                                                               |
 | `link.port`                                                    | refused                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `link.endpoints`                                               | refused                                  | Compared as a set, so a new order is no change.                                                                                                                                                                                                                                                                                                                                                                                                        |
 | `link.listen`                                                  | applied                                  |                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
@@ -114,9 +119,11 @@ therefore decide which handshakes are taken. Once a reload moves a peer's
 endpoint to the other family, its next handshake in the old family is refused.
 
 A session this node dialed also ends when its dialer does, and taking the peer
-out of `dial.to` stops that dialer. One the peer opened against this node
-survives, because nothing was dialing it, unless the same reload turns
-`link.listen` off.
+out of `dial.to` stops that dialer. A session the peer opened against this node
+is not closed just because `dial.to` stops, since nothing was dialing it. It
+still follows [trust revocation](#sessions-the-trust-document-no-longer-admits)
+and [`cap.crypto`](#capcrypto), and closes if the reload turns `link.listen` off
+or a changed border's [readback fails or times out](#prepublication-failures).
 
 A dialer stopped while its `IKE_AUTH` request is unanswered waits up to 2
 seconds for the answer, and closes with a Delete the session that answer opened
@@ -127,9 +134,11 @@ Revocation tests whether the document still names the peer node and still gives
 that node the key the session was verified under, not which endpoint the peer
 asserted.
 
-Renumbering a peer's serial is an edit, not a revocation, and the peer keeps the
-session it is carrying. Renumbering this node's own endpoints refuses the
-reload, as
+Renumbering a peer's serial is an edit, not a revocation. Its session remains
+subject to [trust revocation](#sessions-the-trust-document-no-longer-admits) and
+[`cap.crypto`](#capcrypto), and a changed border whose
+[readback fails or times out](#prepublication-failures) closes the client.
+Renumbering this node's own endpoints refuses the reload, as
 [checks against the trust document](#checks-against-the-trust-document)
 describes.
 
@@ -247,11 +256,13 @@ search.
 Turning `link.listen` on starts the responder. Turning it off stops it
 answering, closes every session this node answered with a Delete, as a shutdown
 does, and wakes every dialer, so a peer this node also dials comes back at once
-rather than after the reconnect delay. The sessions this node dialed stay. The
-daemon drops the handshakes it had queued for the responder and queues none
-while it is off, so a responder started again later answers only what arrives
-after it. A responder stopped with `ranet3 disable responder` stays stopped
-across a reload.
+rather than after the reconnect delay. Turning `link.listen` off does not itself
+close the sessions this node dialed. A changed border whose
+[readback fails or times out](#prepublication-failures) closes the client and
+drops all sessions. The daemon drops the handshakes it had queued for the
+responder and queues none while it is off, so a responder started again later
+answers only what arrives after it. A responder stopped with
+`ranet3 disable responder` stays stopped across a reload.
 
 ## `cap.crypto`
 
@@ -415,17 +426,27 @@ The rekey and replay settings are captured by a session when it is created.
 Applying them to new sessions alone would run 2 policies at once, so a change to
 them needs a restart.
 
+### Prepublication failures
+
 A refusal before publication retains the prior serving membership and
 configuration. The later dialer, speaker, segment-table, tun and responder
 reconciliation does not run. The trust loader may still have updated its
 in-memory compromise list or the store at step 9b. Retable and reborder act on
-policy before publication. On a reborder failure the daemon tries to restore the
-prior border and table, but restoration can fail and is reported with the reload
-error. A prepublication refusal does not guarantee unchanged kernel policy or
-persistent state. A durable image can also be left unapplied by a later
-prepublication failure. A tun MTU the device refuses is a prepublication refusal
-as well, after which the daemon tries to restore the prior MTU, steering, border
-and table, and the same file reloaded again retries the write.
+policy before publication. If reborder accepts a new border but its host pass
+fails readback or exceeds 5 seconds, the filter keeps the requested policy for
+retries rather than restoring the prior border. The client closes, so the mesh
+stops serving and refuses packets instead of running under unverified policy. A
+failed reload is logged as the warning `reload failed`, and the `daemon.reload`
+event carries the error in `err` and `stage=reborder`. The `ranet3 reload`
+command prints the error and exits 1. If retable ran, the daemon tries to
+restore the prior table, and a failed restore is included in the error. An
+unchanged border, or a reborder error before the border changes, does not close
+the client for this reason. A prepublication refusal does not guarantee
+unchanged kernel policy or persistent state. A durable image can also be left
+unapplied by a later prepublication failure. A tun MTU the device refuses is a
+prepublication refusal as well, after which the daemon tries to restore the
+prior MTU, steering, border and table, and the same file reloaded again retries
+the write.
 
 ### Checks on the file
 

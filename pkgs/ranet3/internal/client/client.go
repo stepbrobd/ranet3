@@ -670,6 +670,7 @@ func (c *Client) moveMeshEgressLocked() {
 // this owns the mesh.
 type borderFilter interface {
 	SetConfig(egress.Border) error
+	Apply(context.Context, egress.Border) error
 	Capability() egress.Border
 	Inside() []string
 	Where() string

@@ -4,7 +4,7 @@
 title: "Trust document residual tradeoffs"
 description: "Security and availability limits of signed membership, recovery and the store."
 created: 2026-11-28
-updated: 2026-11-28
+updated: 2026-12-03
 order: 15
 ---
 
@@ -101,9 +101,11 @@ snapshot write can precede failed `retable` or `reborder` before publication,
 leaving a durable image not applied to the running membership. A later start can
 read the path image under its own order checks, rather than assume the prior
 serving snapshot is still on disk. Write, file-sync and rename failures before
-replacement leave the previous path image. The daemon keeps the old serving
-membership on the prepublication failure, which is not a promise that the
-store's path is unchanged. Sources: `pkgs/ranet3/internal/client/truststate.go`,
+replacement leave the previous path image. Prepublication failure keeps the old
+serving membership selected but does not guarantee that the client keeps running
+after [a border readback failure](../reloading.md#prepublication-failures), or
+that the store's path is unchanged. Sources:
+`pkgs/ranet3/internal/client/truststate.go`,
 `pkgs/ranet3/internal/client/reload.go`,
 [trust order](../trust.md#order-and-refusals). Evidence: isolated writer-stage
 assertions and source ordering, not crash durability or a complete running
@@ -113,12 +115,13 @@ Contract: TD:167-172,454,608-609.
 
 ## R1.7: a foreign-mesh file
 
-A valid signed file naming another mesh fails a pinned node's reload whole. The
-running node keeps its former membership and sessions. A start with that file
-refuses to run, although its prior stored snapshot stays on disk. This avoids
-silently applying a different mesh's policy but makes an incorrect file an
-availability failure. Sources: `pkgs/ranet3/trust/order.go`,
-`pkgs/ranet3/internal/client/reload.go`,
+A valid signed file naming another mesh fails a pinned node's reload whole.
+Unlike a [failed border readback](../reloading.md#prepublication-failures), this
+refusal precedes border application, so the running node keeps its former
+membership and sessions. A start with that file refuses to run, although its
+prior stored snapshot stays on disk. This avoids silently applying a different
+mesh's policy but makes an incorrect file an availability failure. Sources:
+`pkgs/ranet3/trust/order.go`, `pkgs/ranet3/internal/client/reload.go`,
 [trust order](../trust.md#order-and-refusals). Evidence: specified refusal
 semantics and local signed-input assertions. No live activation result.
 
