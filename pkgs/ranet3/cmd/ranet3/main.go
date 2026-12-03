@@ -247,6 +247,9 @@ func (s daemonSignals) close() {
 // signals are read from then on, the first closing asked and the second
 // forcing the exit, through the build and its undo too.
 func startDaemon(opts options, s stages) int {
+	if err := fipsOnlyStartupError(); err != nil {
+		return refuseToStart(err)
+	}
 	signals := notifySignals()
 	defer signals.close()
 	returned, asked := make(chan struct{}), make(chan struct{})
