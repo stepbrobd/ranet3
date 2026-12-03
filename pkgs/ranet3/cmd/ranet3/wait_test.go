@@ -404,6 +404,28 @@ func TestDaemonAnswersOnlyAReloadWhileItWaits(t *testing.T) {
 	}
 }
 
+// A startup-wait reload must refuse an oversized body without reading the
+// config, and accept the same maximum size as the serving handler.
+func TestWaitReloadBoundsBodyBeforeLoading(t *testing.T) {
+	loadCount := 0
+	w := &wait{path: "config", load: func(string) (*config.Config, error) {
+		loadCount++
+		return &config.Config{}, nil
+	}}
+	reload := func(size int) *httptest.ResponseRecorder {
+		request := httptest.NewRequest(http.MethodPost, control.PathReload, strings.NewReader(strings.Repeat("x", size)))
+		answer := httptest.NewRecorder()
+		w.ServeHTTP(answer, request)
+		return answer
+	}
+	if answer := reload(control.MaxRequest + 1); answer.Code != http.StatusBadRequest || loadCount != 0 {
+		t.Fatalf("oversized reload answered %d, loaded %d times, want refusal before load", answer.Code, loadCount)
+	}
+	if answer := reload(control.MaxRequest); answer.Code != http.StatusOK || loadCount != 1 {
+		t.Errorf("bounded reload answered %d, loaded %d times, want one accepted load", answer.Code, loadCount)
+	}
+}
+
 // The wait's server and the node's take the control socket's connections in turn: once the wait's has stopped, the socket is
 // still bound, and a connection made then waits at the handover, open, until the node's turn takes it
 func TestControlSocketGoesFromTheWaitToTheNodeStillBound(t *testing.T) {
