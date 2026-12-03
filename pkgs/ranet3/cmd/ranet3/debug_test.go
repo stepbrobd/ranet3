@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -186,7 +185,7 @@ func (l *dialWatch) Accept() (net.Conn, error) {
 // the command reads a body on standard input to its end before it dials, and sends it whole and with its length
 // so slow standard input is no wait of the daemon's, whose request timeout does not wait on it
 func TestDebugSocketReadsStandardInputBeforeItDials(t *testing.T) {
-	socket := filepath.Join(shortDir(t), "control.sock")
+	socket := socketPath(t)
 	listener, err := net.Listen("unix", socket)
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +227,7 @@ func TestDebugSocketRefusesABodyPastTheLimitBeforeItDials(t *testing.T) {
 		t.Errorf("a body of %d bytes on standard input was refused: %v", control.MaxRequest, err)
 	}
 	// nothing listens here, so a command that dialed would fail by naming the missing socket
-	socket := filepath.Join(shortDir(t), "control.sock")
+	socket := socketPath(t)
 	_, _, err := executeApart(t, strings.NewReader(strings.Repeat(" ", control.MaxRequest+1)), "debug", "socket", "POST", control.PathRedial, "-", "--control", socket)
 	if err == nil || !strings.Contains(err.Error(), strconv.Itoa(control.MaxRequest)) {
 		t.Errorf("a body of %d bytes on standard input ended with %v, want a refusal that names the limit", control.MaxRequest+1, err)

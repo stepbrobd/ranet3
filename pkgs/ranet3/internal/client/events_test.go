@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -510,7 +511,35 @@ func servedSocket(t *testing.T, src control.Source) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
+	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
+		info, err := os.Lstat(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner := info.Sys().(*syscall.Stat_t).Uid
+		if owner != 0 && owner != uint32(os.Geteuid()) {
+			overflow, err := os.ReadFile("/proc/sys/kernel/overflowuid")
+			if err != nil {
+				t.Fatal(err)
+			}
+			uid, err := strconv.ParseUint(strings.TrimSpace(string(overflow)), 10, 32)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if owner == uint32(uid) {
+				t.Skipf("socket directory ancestor %s has unmapped owner (overflow uid %d)", parent, uid)
+			}
+			t.Fatalf("socket directory ancestor %s has owner %d, want root or uid %d", parent, owner, os.Geteuid())
+		}
+		if parent == filepath.Dir(parent) {
+			break
+		}
+	}
 	socket := filepath.Join(dir, "control.sock")
 	listener, err := control.Listen(socket)
 	if err != nil {

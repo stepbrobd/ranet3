@@ -213,7 +213,7 @@ cap:
 		configPath:  filepath.Join(dir, "config.yaml"),
 		pprofAddr:   fmt.Sprintf("127.0.0.1:%d", daemonPprofPort),
 		metricsAddr: fmt.Sprintf("127.0.0.1:%d", daemonMetricsPort),
-		controlPath: filepath.Join(shortDir(t), "control.sock"),
+		controlPath: socketPath(t),
 		stateDir:    filepath.Join(dir, "state"),
 		level:       slog.LevelInfo,
 	}

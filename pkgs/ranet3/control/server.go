@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 
 	"golang.org/x/sys/unix"
 
@@ -57,8 +58,21 @@ func Listen(path string) (net.Listener, error) {
 	if len(path)+bindPathExtra > MaxSocketPath {
 		return nil, fmt.Errorf("control: socket path is %d bytes, and the directory it is bound in first adds %d, over the %d a unix socket holds: %s", len(path), bindPathExtra, MaxSocketPath, path)
 	}
+	if path != DefaultSocket {
+		if filepath.Clean(path) != path {
+			return nil, fmt.Errorf("control: unsafe control directory %s", filepath.Dir(path))
+		}
+		if err := secureDirectory(filepath.Dir(path)); err != nil {
+			return nil, err
+		}
+	}
 	if err := MakeDirectory(filepath.Dir(path)); err != nil {
 		return nil, err
+	}
+	if path != DefaultSocket {
+		if err := secureDirectory(filepath.Dir(path)); err != nil {
+			return nil, err
+		}
 	}
 	lock, err := takeOwnership(path)
 	if err != nil {
@@ -144,6 +158,31 @@ func MakeDirectory(dir string) error {
 		return fmt.Errorf("control: %w", err)
 	}
 	return nil
+}
+
+// only root-owned sticky ancestors may be writable, since their owners cannot be displaced by other users
+func secureDirectory(dir string) error {
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return fmt.Errorf("control: checking directory %s: %w", dir, err)
+	}
+	for current := absolute; ; current = filepath.Dir(current) {
+		info, err := os.Lstat(current)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("control: checking directory %s: %w", current, err)
+		}
+		if err == nil {
+			stat := info.Sys().(*syscall.Stat_t)
+			stickyParent := current != absolute && stat.Uid == 0 && info.Mode()&os.ModeSticky != 0
+			if !info.IsDir() || stat.Uid != 0 && stat.Uid != uint32(os.Geteuid()) ||
+				info.Mode().Perm()&0o022 != 0 && !stickyParent {
+				return fmt.Errorf("control: unsafe control directory %s", current)
+			}
+		}
+		if current == filepath.Dir(current) {
+			return nil
+		}
+	}
 }
 
 // takeOwnership holds the lock that says this process owns the socket path,

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -123,7 +124,35 @@ func socketPath(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	dir, err = filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
+	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
+		info, err := os.Lstat(parent)
+		if err != nil {
+			t.Fatal(err)
+		}
+		owner := info.Sys().(*syscall.Stat_t).Uid
+		if owner != 0 && owner != uint32(os.Geteuid()) {
+			overflow, err := os.ReadFile("/proc/sys/kernel/overflowuid")
+			if err != nil {
+				t.Fatal(err)
+			}
+			uid, err := strconv.ParseUint(strings.TrimSpace(string(overflow)), 10, 32)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if owner == uint32(uid) {
+				t.Skipf("socket directory ancestor %s has unmapped owner (overflow uid %d)", parent, uid)
+			}
+			t.Fatalf("socket directory ancestor %s has owner %d, want root or uid %d", parent, owner, os.Geteuid())
+		}
+		if parent == filepath.Dir(parent) {
+			break
+		}
+	}
 	path := filepath.Join(dir, "control.sock")
 	if len(path)+bindPathExtra > MaxSocketPath {
 		t.Fatalf("this TMPDIR leaves no room for a socket: %s is %d bytes", path, len(path))
@@ -162,6 +191,54 @@ func TestListenClearsStaleSocketAndRefusesLiveOne(t *testing.T) {
 		t.Fatal("a second daemon took over a socket the first is listening on")
 	} else if !strings.Contains(err.Error(), "already listening") {
 		t.Errorf("the refusal reads %q, want it to name the live daemon", err)
+	}
+}
+
+func TestListenRefusesUnsafeDirectory(t *testing.T) {
+	path := socketPath(t)
+	dir := filepath.Dir(path)
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if listener, err := Listen(path); err == nil {
+		listener.Close()
+		t.Fatal("a writable custom directory let another process replace the lock")
+	} else if !strings.Contains(err.Error(), "unsafe control directory") {
+		t.Errorf("the refusal reads %q, want it to name the unsafe directory", err)
+	}
+	if _, err := os.Lstat(path + lockSuffix); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("the unsafe directory gained a lock: %v", err)
+	}
+}
+
+func TestListenRefusesOtherDirectoryOwner(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("changing a directory owner requires root")
+	}
+	path := socketPath(t)
+	dir := filepath.Dir(path)
+	if err := os.Chown(dir, 65534, -1); err != nil {
+		t.Fatal(err)
+	}
+	if listener, err := Listen(path); err == nil {
+		listener.Close()
+		t.Fatal("an outsider-owned directory was accepted")
+	} else if !strings.Contains(err.Error(), "unsafe control directory") {
+		t.Errorf("the refusal reads %q, want it to name the unsafe directory", err)
+	}
+}
+
+func TestListenRefusesSymlinkedAncestor(t *testing.T) {
+	path := socketPath(t)
+	link := filepath.Join(filepath.Dir(path), "link")
+	if err := os.Symlink(filepath.Dir(path), link); err != nil {
+		t.Fatal(err)
+	}
+	if listener, err := Listen(filepath.Join(link, "control.sock")); err == nil {
+		listener.Close()
+		t.Fatal("a symlinked ancestor was followed")
+	} else if !strings.Contains(err.Error(), "unsafe control directory") {
+		t.Errorf("the refusal reads %q, want it to name the unsafe directory", err)
 	}
 }
 

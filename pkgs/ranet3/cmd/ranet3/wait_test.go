@@ -90,18 +90,6 @@ func offering() bool {
 	})
 }
 
-// shortDir is a directory of the test's own directly under the temporary directory, whose path leaves a socket in it short
-// enough for control.Listen, which t.TempDir's, named after the test, can pass
-func shortDir(t *testing.T) string {
-	t.Helper()
-	dir, err := os.MkdirTemp("", "ranet3-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return dir
-}
-
 // signalSelf sends sig to this process and returns once os/signal has handed it to a channel of the test's own, which it hands
 // the daemon's in the same delivery
 func signalSelf(t *testing.T, sig syscall.Signal) {
@@ -357,7 +345,7 @@ func TestDaemonRefusedByTheFileTheWaitLastRead(t *testing.T) {
 func TestDaemonAnswersOnlyAReloadWhileItWaits(t *testing.T) {
 	logged := logTo(t)
 	opts, missing, s, reached := waitingStart(t, "auth.key")
-	opts.controlPath = filepath.Join(shortDir(t), "control.sock")
+	opts.controlPath = socketPath(t)
 	code := make(chan int, 1)
 	go func() { code <- startDaemon(opts, s) }()
 	waitTill(t, "the wait", func() bool { began, _ := waitLines(logged, "auth.key"); return began != 0 })
@@ -407,7 +395,7 @@ func TestDaemonAnswersOnlyAReloadWhileItWaits(t *testing.T) {
 // The wait's server and the node's take the control socket's connections in turn: once the wait's has stopped, the socket is
 // still bound, and a connection made then waits at the handover, open, until the node's turn takes it
 func TestControlSocketGoesFromTheWaitToTheNodeStillBound(t *testing.T) {
-	path := filepath.Join(shortDir(t), "control.sock")
+	path := socketPath(t)
 	socket, err := control.Listen(path)
 	if err != nil {
 		t.Fatal(err)
@@ -453,7 +441,7 @@ func TestControlSocketGoesFromTheWaitToTheNodeStillBound(t *testing.T) {
 func TestControlSocketReachesTheNodeOnceTheWaitEnds(t *testing.T) {
 	logTo(t)
 	opts, missing, s, _ := waitingStart(t, "auth.key")
-	opts.controlPath = filepath.Join(shortDir(t), "control.sock")
+	opts.controlPath = socketPath(t)
 	d := &daemon{opts: opts}
 	var err error
 	if d.cfg, err = s.load(opts.configPath); err != nil {
@@ -504,7 +492,7 @@ func TestControlSocketReachesTheNodeOnceTheWaitEnds(t *testing.T) {
 
 // A turn whose close has returned takes no connection, though one waits at the handover, and the next turn takes it
 func TestHandoverTurnTakesNothingPastItsEnd(t *testing.T) {
-	path := filepath.Join(shortDir(t), "control.sock")
+	path := socketPath(t)
 	socket, err := control.Listen(path)
 	if err != nil {
 		t.Fatal(err)
@@ -598,7 +586,7 @@ func waiting() *wait {
 // While the start waits, a connection past the node's bound is closed as it is accepted rather than queued, and a held
 // connection that closes gives its place to the next
 func TestWaitRefusesAConnectionPastTheBoundRatherThanQueuingIt(t *testing.T) {
-	path := filepath.Join(shortDir(t), "control.sock")
+	path := socketPath(t)
 	socket, err := control.Listen(path)
 	if err != nil {
 		t.Fatal(err)
@@ -621,7 +609,7 @@ func TestWaitRefusesAConnectionPastTheBoundRatherThanQueuingIt(t *testing.T) {
 // The wait ends while the bound is full with the socket still bound, and the node's server takes the connection made between
 // the two and answers it
 func TestControlSocketGoesToTheNodeFromAWaitWithTheBoundFull(t *testing.T) {
-	path := filepath.Join(shortDir(t), "control.sock")
+	path := socketPath(t)
 	socket, err := control.Listen(path)
 	if err != nil {
 		t.Fatal(err)
