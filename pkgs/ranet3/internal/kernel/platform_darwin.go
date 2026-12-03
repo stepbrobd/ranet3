@@ -825,7 +825,7 @@ func (p *routePlatform) DelRoute(r Route) error {
 	delete(p.ours, p.owned(r, withdrawn))
 	if r.Scoped {
 		delete(p.scoped, r.Destination)
-	} else {
+	} else if p.heldApart(r) {
 		delete(p.holds, r.Destination)
 	}
 	delete(p.covering, withdrawn)
