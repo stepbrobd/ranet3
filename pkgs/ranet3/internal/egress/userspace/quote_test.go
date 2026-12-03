@@ -123,6 +123,38 @@ func TestQuotedErrorIsReadWhateverItsIPv4LengthClaims(t *testing.T) {
 	}
 }
 
+func TestQuotedIPv6ExtensionChain(t *testing.T) {
+	from := netip.MustParseAddrPort("[2001:db8:1::1]:40000")
+	to := netip.MustParseAddrPort("[2001:db8::9]:4000")
+	datagram := udpDatagram(from, to, []byte("payload"))
+	extended := append(bytes.Clone(datagram[:40]), append([]byte{17, 0, 0, 0, 0, 0, 0, 0}, datagram[40:]...)...)
+	extended[6] = 60
+	binary.BigEndian.PutUint16(extended[4:6], uint16(len(extended)-40))
+	for _, c := range []struct {
+		name string
+		size int
+		ok   bool
+	}{
+		{"udp header and payload", len(extended), true},
+		{"udp header only", 56, true},
+		{"extension truncated", 47, false},
+		{"udp truncated", 55, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			q, reason := readQuotedError(quotedMessage(2, 0, 1280, extended, c.size), true, netip.MustParseAddr("2001:db8:2::1"), nil)
+			if !c.ok {
+				if reason != reasonNotOurs {
+					t.Errorf("truncated quote read as %q, want %q", reason, reasonNotOurs)
+				}
+				return
+			}
+			if reason != "" || q.protocol != protoUDP || q.from != from || q.to != to || q.length != uint16(len(datagram)-40) || !bytes.Equal(q.prefix, extended[56:c.size]) {
+				t.Errorf("quoted UDP behind destination options read as %+v, %q", q, reason)
+			}
+		})
+	}
+}
+
 // A destination's first datagram, then 16 of other sizes, then one with the
 // first's payload under another identification: an error about the first,
 // with the quoted UDP length or with none, reaches the leaf quoting the

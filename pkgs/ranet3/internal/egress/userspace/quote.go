@@ -66,14 +66,18 @@ func readQuotedError(message []byte, ipv6 bool, offender netip.Addr, routeMTU fu
 		quote = quote[:n]
 	}
 	if ipv6 {
-		if q.kind < 1 || q.kind > 4 || len(quote) < 40+8 || quote[0]>>4 != 6 {
+		if q.kind < 1 || q.kind > 4 || len(quote) < 40 || quote[0]>>4 != 6 {
 			return q, reasonNotOurs
 		}
-		q.protocol = quote[6]
-		q.from = netip.AddrPortFrom(netip.AddrFrom16([16]byte(quote[8:24])), binary.BigEndian.Uint16(quote[40:42]))
-		q.to = netip.AddrPortFrom(netip.AddrFrom16([16]byte(quote[24:40])), binary.BigEndian.Uint16(quote[42:44]))
-		q.length = binary.BigEndian.Uint16(quote[44:46])
-		q.prefix = quote[48:]
+		at, protocol, _, ok := icmp6At(quote)
+		if !ok || len(quote) < at+8 {
+			return q, reasonNotOurs
+		}
+		q.protocol = protocol
+		q.from = netip.AddrPortFrom(netip.AddrFrom16([16]byte(quote[8:24])), binary.BigEndian.Uint16(quote[at:]))
+		q.to = netip.AddrPortFrom(netip.AddrFrom16([16]byte(quote[24:40])), binary.BigEndian.Uint16(quote[at+2:]))
+		q.length = binary.BigEndian.Uint16(quote[at+4:])
+		q.prefix = quote[at+8:]
 		if q.kind == 2 || q.kind == 4 {
 			q.info = binary.BigEndian.Uint32(message[4:8])
 		}
