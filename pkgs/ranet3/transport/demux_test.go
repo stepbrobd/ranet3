@@ -155,7 +155,7 @@ func TestTableChangesReachTheNextDatagram(t *testing.T) {
 	}
 }
 
-// a closed mux gives up its SPIs, so a datagram for one is refused and another mux can register it and read its datagrams
+// a closed mux stops receiving its SPIs, but another mux cannot register an ESP SPI until its old keys are confirmed removed
 func TestClosedMuxGivesUpItsSPIs(t *testing.T) {
 	hub, err := NewHub(0, Runtime{Prepare: testPrepare()})
 	if err != nil {
@@ -190,6 +190,10 @@ func TestClosedMuxGivesUpItsSPIs(t *testing.T) {
 		}
 	}
 
+	if err := closed.RegisterESP(spi); err == nil {
+		t.Fatal("a closed mux registered an SPI")
+	}
+	closed.UnregisterESP(spi)
 	next, err := hub.NewMux(net.IPv4(127, 0, 0, 1), 9)
 	if err != nil {
 		t.Fatal(err)
