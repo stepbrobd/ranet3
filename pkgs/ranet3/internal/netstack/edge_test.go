@@ -565,6 +565,7 @@ func TestTUNReadToASIDOfThisNodeIsDropped(t *testing.T) {
 func TestTUNReadToThisNodeIsCountedLooped(t *testing.T) {
 	for _, family := range []int{4, 6} {
 		m, _ := edgeMesh(t)
+		m.setDevice(&discardDevice{})
 		m.SetAnswerTTL(64)
 		// this node is an exit of its own
 		m.Routes.Set(netip.Prefix{}, segPrefix("0.0.0.0/0"), Local)
@@ -583,6 +584,7 @@ func TestTUNReadToThisNodeIsCountedLooped(t *testing.T) {
 		}
 
 		steered, _ := edgeMesh(t)
+		steered.setDevice(&discardDevice{})
 		steered.SetAnswerTTL(64)
 		steering, err := srv6.NewSteerTable([]srv6.Steer{{From: schema.PrefixFrom(hostPrefix(transitOwn[family])), Via: []schema.Addr{schema.AddrFrom(edgeOwnSID)}}}, schema.MustAddr("3fff:b:0:100::1"))
 		if err != nil {

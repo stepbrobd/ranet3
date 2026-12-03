@@ -409,6 +409,7 @@ func spentNothing(t *testing.T, m *Mesh, feed *TraceFeed) {
 // a read from an IPv6 link-local source to an address the tun holds that a steer claims goes back into the tun, never inside the steer's outer packet onto a session
 func TestTunReadFromALinkLocalSourceToAHeldAddressIsWrittenBackWhereASteerClaimsIt(t *testing.T) {
 	m := explainLeaf(t)
+	m.setDevice(&discardDevice{})
 	m.Routes.Set(netip.Prefix{}, segPrefix("3fff:1::/64"), (&recordingPeer{}).peer(t, "segment"))
 	linkLocal := segAddr("fe80::9")
 	steering, err := srv6.NewSteerTable([]srv6.Steer{{From: schema.PrefixFrom(hostPrefix(linkLocal)), Via: []schema.Addr{schema.AddrFrom(explainSegment)}}}, schema.MustAddr("3fff:b:0:100::1"))

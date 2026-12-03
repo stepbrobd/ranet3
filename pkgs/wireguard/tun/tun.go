@@ -67,10 +67,10 @@ type Device interface {
 	// rest.
 	Queue
 
-	// Write one or more packets to the Device.
-	// On a successful write it returns the number of packets written. A nonzero
-	// offset can be used to instruct the Device on where to begin writing from
-	// each packet contained within the bufs slice.
+	// Write one or more packets to the Device. It returns the number of
+	// packets accepted, even when it also returns an error. On a non-prefix
+	// partial write, the error is a [WriteError].
+	// A nonzero offset can select where each packet begins in bufs.
 	Write(bufs [][]byte, offset int) (int, error)
 
 	// MTU returns the MTU of the Device.
@@ -90,6 +90,16 @@ type Device interface {
 	// lifetime of a Device.
 	BatchSize() int
 }
+
+// WriteError identifies the input packets accepted by a non-prefix write.
+// Accepted has one entry for each input buffer and remains owned by the caller.
+type WriteError struct {
+	Err      error
+	Accepted []bool
+}
+
+func (e *WriteError) Error() string { return e.Err.Error() }
+func (e *WriteError) Unwrap() error { return e.Err }
 
 // MultiQueueDevice is a Device that exposes more than one kernel queue, each
 // backed by its own file descriptor. The count is fixed for the Device's

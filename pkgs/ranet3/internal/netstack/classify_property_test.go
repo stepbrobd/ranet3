@@ -98,6 +98,7 @@ func conservingLeaf(tb testing.TB) *Mesh {
 func TestClassifyCountsEveryReadOnce(t *testing.T) {
 	checkCases(t, func(ht *propertyCase) {
 		m := conservingLeaf(ht)
+		m.setDevice(&discardDevice{})
 		var packets [][]byte
 		want := map[string]uint64{}
 		giant := false

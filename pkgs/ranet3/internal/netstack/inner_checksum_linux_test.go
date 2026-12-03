@@ -224,12 +224,18 @@ func TestBadIPv4HeaderInOneGROBatchFrameIsDroppedBeforeTUN(t *testing.T) {
 			m := checksumMesh(t, 4)
 			sock := checksumUDPListener(t, 4)
 			checksumUDPGROWitness(t, m, sock, 4)
+			waitUntil(t, "the GRO control packets to be counted", func() bool {
+				return m.TransitCounters().Delivered == 2
+			})
 
 			beforePackets := tunPackets(t, m.Name, receivedPackets)
 			beforeCounters := m.TransitCounters()
 			frames := [][]byte{checksumUDP(4, 84), checksumUDP(4, 85)}
 			frames[c.badAt][10] ^= 1
 			checksumDelivery(t, m, 4, frames...)
+			waitUntil(t, "the accepted packet to be counted after the tun write", func() bool {
+				return m.TransitCounters().Delivered == beforeCounters.Delivered+1
+			})
 
 			wantCounters := beforeCounters
 			wantCounters.Invalid++

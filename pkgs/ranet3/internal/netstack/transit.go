@@ -432,7 +432,6 @@ func (m *Mesh) decide(frames [][]byte, granted []bool, from *Peer, hold Hold) []
 				trace.session(from, TraceDeliver, transitDelivered, raw)
 			}
 			out = append(out, frame)
-			tally.add(transitDelivered)
 			continue
 		case RouteNone, RouteHeld:
 			reason := unroutedReason(verdict)
@@ -883,8 +882,7 @@ func (m *Mesh) answerTaking(raw []byte, version byte, kind answerKind, value int
 		if out == nil {
 			return TraceNotAnswerable
 		}
-		m.writeHostPacket(out)
-		m.noteAnswered(kind)
+		m.writeHostPacket(out, kind)
 		return TraceSent
 	}
 	source, ok := m.answerSource(version, kind, dst)

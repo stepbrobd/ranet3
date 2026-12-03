@@ -202,10 +202,23 @@ func (l *fragmentList) appendTo(batches map[*Peer]*peerBatch) {
 	}
 }
 
+// hostWriteKind identifies which public counter a successful tun write advances
+type hostWriteKind uint8
+
+const (
+	hostWriteOther hostWriteKind = iota
+	hostWriteDelivered
+	hostWriteAnswered
+	hostWriteTooBig
+	hostWriteSegmentAnswered
+	hostWriteSegmentTooBig
+)
+
 // inboundWriteBatch is frames for one writer lane, which keeps hold until it has written them
 type inboundWriteBatch struct {
 	frames [][]byte
 	hold   Hold
+	kind   hostWriteKind
 }
 
 // NewRoutesOnly is a mesh with a forwarding table and no device, for a test
@@ -561,7 +574,6 @@ func (m *Mesh) classify(b *outboundBatch) {
 			// verdict is the steered one, and a steered read whose first segment is this node's own or unrouted is RouteNone, so only an unsteered read is written back, raw itself
 			case verdict == RouteLocal && held:
 				m.writeBack(raw)
-				tally.add(transitDelivered)
 				if trace != nil {
 					trace.read(TraceDeliver, transitDelivered, netip.Addr{}, raw)
 				}
@@ -631,8 +643,7 @@ func (m *Mesh) answerUnroutedRead(raw []byte, verdict Verdict, match Match, src,
 	if out == nil {
 		return kind, TraceNotAnswerable
 	}
-	m.writeHostPacket(out)
-	m.noteAnswered(kind)
+	m.writeHostPacket(out, kind)
 	return kind, TraceSent
 }
 
@@ -643,8 +654,7 @@ func (m *Mesh) answerBeyondScopeRead(raw []byte, src, dst netip.Addr, take takeA
 	if out == nil {
 		return TraceNotAnswerable
 	}
-	m.writeHostPacket(out)
-	m.noteAnswered(answerBeyondScope)
+	m.writeHostPacket(out, answerBeyondScope)
 	return TraceSent
 }
 
@@ -673,15 +683,13 @@ func (m *Mesh) tooBig(b *outboundBatch, raw []byte, overhead int, peer *Peer, ne
 		if answer = m.answerOptions(inner, fault, destination, m.AnswerTTL(), take); answer == nil {
 			return count, bytes, answerParameter, TraceNotAnswerable
 		}
-		m.writeHostPacket(answer)
-		m.noteAnswered(answerParameter)
+		m.writeHostPacket(answer, answerParameter)
 		return count, bytes, answerParameter, TraceSent
 	}
 	if answer == nil {
 		return 0, 0, answerTooBig, TraceNotAnswerable
 	}
-	m.writeHostPacket(answer)
-	m.noteAnswered(answerTooBig)
+	m.writeHostPacket(answer, answerTooBig)
 	return 0, 0, answerTooBig, TraceSent
 }
 
@@ -914,7 +922,7 @@ func (m *Mesh) DeliverInboundBatch(frames [][]byte, mtu int, from *Peer, hold Ho
 		return
 	}
 	routed, granted := m.applySegments(frames, mtu, from, hold)
-	m.WriteHost(m.decide(routed, granted, from, hold), hold)
+	m.writeHost(m.decide(routed, granted, from, hold), hold, hostWriteDelivered)
 }
 
 // hostFrame is raw copied into a frame of its own for the tun, TUNHeadroom bytes and then the packet, nil for a mesh with no device
@@ -927,10 +935,14 @@ func (m *Mesh) hostFrame(raw []byte) []byte {
 	return frame
 }
 
-// writeHostPacket writes one packet to the tun, copied into a frame of its own
-func (m *Mesh) writeHostPacket(raw []byte) {
+// writeHostPacket hands one answer to the tun, copied into a frame of its own
+func (m *Mesh) writeHostPacket(raw []byte, kind answerKind) {
 	if frame := m.hostFrame(raw); frame != nil {
-		m.WriteHost([][]byte{frame}, nil)
+		writeKind := hostWriteAnswered
+		if kind == answerTooBig {
+			writeKind = hostWriteTooBig
+		}
+		m.writeHost([][]byte{frame}, nil, writeKind)
 	}
 }
 
@@ -939,7 +951,7 @@ func (m *Mesh) writeHostPacket(raw []byte) {
 func (m *Mesh) writeBack(raw []byte) {
 	if frame := m.hostFrame(raw); frame != nil {
 		completeChecksum(frame[TUNHeadroom:])
-		m.WriteHost([][]byte{frame}, nil)
+		m.writeHost([][]byte{frame}, nil, hostWriteDelivered)
 	}
 }
 
@@ -985,13 +997,17 @@ func completeChecksum(raw []byte) {
 // hold covers their storage as DeliverInboundBatch's does, and each lane handed a group retains it until that group is written
 // the kernel exit writes what it egresses through it, as the mesh writes what it delivers
 func (m *Mesh) WriteHost(frames [][]byte, hold Hold) {
+	m.writeHost(frames, hold, hostWriteOther)
+}
+
+func (m *Mesh) writeHost(frames [][]byte, hold Hold, kind hostWriteKind) {
 	if len(frames) == 0 {
 		return
 	}
 	if len(m.queues) == 1 {
 		for len(frames) != 0 {
 			n := min(len(frames), inboundWriteBatchSize)
-			m.writeInbound(0, frames[:n])
+			m.writeInboundCounted(0, frames[:n], nil, kind)
 			frames = frames[n:]
 		}
 		return
@@ -1034,7 +1050,7 @@ func (m *Mesh) WriteHost(frames [][]byte, hold Hold) {
 			hold.Retain()
 		}
 		select {
-		case m.inboundWriters[lane] <- inboundWriteBatch{frames: group, hold: hold}:
+		case m.inboundWriters[lane] <- inboundWriteBatch{frames: group, hold: hold, kind: kind}:
 		case <-m.closed:
 			if hold != nil {
 				hold.Release()
@@ -1054,6 +1070,7 @@ func (m *Mesh) startInboundWriters() {
 		m.writerWG.Go(func() {
 			pending := make([][]byte, 0, inboundPendingBatches*inboundWriteBatchSize)
 			holds := make([]Hold, 0, inboundPendingBatches)
+			kinds := make([]hostWriteKind, 0, inboundPendingBatches*inboundWriteBatchSize)
 			for {
 				var first inboundWriteBatch
 				select {
@@ -1062,10 +1079,10 @@ func (m *Mesh) startInboundWriters() {
 					return
 				}
 
-				pending, holds = collectReadyInbound(first, queue, pending, holds)
+				pending, holds, kinds = collectReadyInbound(first, queue, pending, holds, kinds)
 				for offset := 0; offset < len(pending); offset += inboundWriteBatchSize {
 					end := min(offset+inboundWriteBatchSize, len(pending))
-					m.writeInbound(lane, pending[offset:end])
+					m.writeInboundCounted(lane, pending[offset:end], kinds[offset:end], hostWriteOther)
 				}
 				// a tun write keeps no frame past its return
 				for _, hold := range holds {
@@ -1075,6 +1092,7 @@ func (m *Mesh) startInboundWriters() {
 				pending = pending[:0]
 				clear(holds)
 				holds = holds[:0]
+				kinds = kinds[:0]
 			}
 		})
 	}
@@ -1084,30 +1102,105 @@ func (m *Mesh) startInboundWriters() {
 // the idle-path latency unchanged while giving a busy writer a full batch for
 // the tun write's GRO pass, reducing the number of TUN write syscalls. It
 // appends the hold of each batch it takes to holds.
-func collectReadyInbound(first inboundWriteBatch, queue <-chan inboundWriteBatch, pending [][]byte, holds []Hold) ([][]byte, []Hold) {
-	pending, holds = appendInbound(first, pending, holds)
+func collectReadyInbound(first inboundWriteBatch, queue <-chan inboundWriteBatch, pending [][]byte, holds []Hold, kinds []hostWriteKind) ([][]byte, []Hold, []hostWriteKind) {
+	pending, holds, kinds = appendInbound(first, pending, holds, kinds)
 	for len(pending) < inboundWriteBatchSize {
 		select {
 		case batch := <-queue:
-			pending, holds = appendInbound(batch, pending, holds)
+			pending, holds, kinds = appendInbound(batch, pending, holds, kinds)
 		default:
-			return pending, holds
+			return pending, holds, kinds
 		}
 	}
-	return pending, holds
+	return pending, holds, kinds
 }
 
-func appendInbound(batch inboundWriteBatch, pending [][]byte, holds []Hold) ([][]byte, []Hold) {
+func appendInbound(batch inboundWriteBatch, pending [][]byte, holds []Hold, kinds []hostWriteKind) ([][]byte, []Hold, []hostWriteKind) {
 	if batch.hold != nil {
 		holds = append(holds, batch.hold)
 	}
-	return append(pending, batch.frames...), holds
+	pending = append(pending, batch.frames...)
+	for range batch.frames {
+		kinds = append(kinds, batch.kind)
+	}
+	return pending, holds, kinds
 }
 
 func (m *Mesh) writeInbound(lane int, frames [][]byte) {
-	if _, err := m.write(lane, frames, TUNHeadroom); err != nil {
+	m.writeInboundCounted(lane, frames, nil, hostWriteOther)
+}
+
+func (m *Mesh) writeInboundCounted(lane int, frames [][]byte, kinds []hostWriteKind, kind hostWriteKind) {
+	n, err := m.write(lane, frames, TUNHeadroom)
+	var partial *tun.WriteError
+	if err != nil {
 		m.noteFailedWrite(lane, err)
+		partial = nonPrefixWrite(err)
 	}
+	n = min(max(n, 0), len(frames))
+	if partial == nil && kinds == nil {
+		switch kind {
+		case hostWriteDelivered:
+			m.transitCounts[transitDelivered].Add(uint64(n))
+		case hostWriteAnswered, hostWriteTooBig:
+			m.transitCounts[transitAnswered].Add(uint64(n))
+			if kind == hostWriteTooBig {
+				m.tooBigAnswered.Add(uint64(n))
+			}
+		case hostWriteSegmentAnswered, hostWriteSegmentTooBig:
+			m.segmentsAnswered.Add(uint64(n))
+			if kind == hostWriteSegmentTooBig {
+				m.tooBigAnswered.Add(uint64(n))
+			}
+		}
+		return
+	}
+	var delivered, answered, segmentAnswered, tooBig uint64
+	count := n
+	if partial != nil {
+		count = len(frames)
+	}
+	for i := range count {
+		if partial != nil && (i >= len(partial.Accepted) || !partial.Accepted[i]) {
+			continue
+		}
+		writeKind := kind
+		if kinds != nil {
+			writeKind = kinds[i]
+		}
+		switch writeKind {
+		case hostWriteDelivered:
+			delivered++
+		case hostWriteAnswered:
+			answered++
+		case hostWriteTooBig:
+			answered++
+			tooBig++
+		case hostWriteSegmentAnswered:
+			segmentAnswered++
+		case hostWriteSegmentTooBig:
+			segmentAnswered++
+			tooBig++
+		}
+	}
+	if delivered != 0 {
+		m.transitCounts[transitDelivered].Add(delivered)
+	}
+	if answered != 0 {
+		m.transitCounts[transitAnswered].Add(answered)
+	}
+	if segmentAnswered != 0 {
+		m.segmentsAnswered.Add(segmentAnswered)
+	}
+	if tooBig != 0 {
+		m.tooBigAnswered.Add(tooBig)
+	}
+}
+
+func nonPrefixWrite(err error) *tun.WriteError {
+	var partial *tun.WriteError
+	errors.As(err, &partial)
+	return partial
 }
 
 // innerFlowHash assigns both directions of an inner TCP/UDP flow to the same

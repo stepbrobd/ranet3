@@ -25,6 +25,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/packet"
 	"ranet3.com/pkgs/ranet3/schema"
 	"ranet3.com/pkgs/ranet3/srv6"
+	"ranet3.com/pkgs/wireguard/tun"
 )
 
 // ownEverything makes every destination of either family m's own but the first /8 of IPv4 and the first /16 of IPv6, which hold the zero address
@@ -168,6 +169,69 @@ func (n *transitNode) deliver(tb testing.TB, packets ...[]byte) (tun, out, back 
 		tun = append(tun, write...)
 	}
 	return tun, n.out.packets(tb), n.from.packets(tb)
+}
+
+// a failed host write is not a delivered packet or a sent ICMP answer
+func TestTransitCountersExcludeFailedHostWrites(t *testing.T) {
+	n := newTransitNode(t, DefaultMTU)
+	writes := 0
+	n.m.write = func(int, [][]byte, int) (int, error) {
+		writes++
+		return 0, errRefusedWrite
+	}
+	n.m.DeliverInboundBatch(framed(udpPacket(transitSender[6], transitOwn[6], 100, false)), DefaultMTU, n.fromPeer, nil)
+	if fate := n.m.answerTaking(udpPacket(transitOwn[6], transitFar[6], 100, false), 6, answerTooBig, DefaultMTU, (*Mesh).takeICMPToken); fate != TraceSent {
+		t.Fatalf("the answer's trace fate is %s, want handoff to the tun", fate)
+	}
+	if got := n.m.TransitCounters(); got.Delivered != 0 || got.Answered != 0 || n.m.TooBigAnswered() != 0 || writes != 2 {
+		t.Errorf("two refused host writes left counters %+v, %d size answers and %d writes", got, n.m.TooBigAnswered(), writes)
+	}
+}
+
+// a write error does not erase the successful prefix of a host delivery
+func TestTransitCountersCountPartialHostWrites(t *testing.T) {
+	n := newTransitNode(t, DefaultMTU)
+	n.m.write = func(_ int, frames [][]byte, _ int) (int, error) {
+		if len(frames) != 3 {
+			t.Errorf("the write carried %d frames, want 3", len(frames))
+		}
+		return 2, errRefusedWrite
+	}
+	raw := udpPacket(transitSender[6], transitOwn[6], 100, false)
+	n.m.DeliverInboundBatch(framed(raw, raw, raw), DefaultMTU, n.fromPeer, nil)
+	if got := n.m.TransitCounters(); got.Delivered != 2 || n.m.TUNWritesFailed() != 1 {
+		t.Errorf("the partially accepted host write counted %+v and %d failed writes", got, n.m.TUNWritesFailed())
+	}
+}
+
+func TestTransitCountersCountMixedPartialWrite(t *testing.T) {
+	m := &Mesh{Name: "test0", write: func(_ int, _ [][]byte, _ int) (int, error) { return 2, errRefusedWrite }}
+	m.writeInboundCounted(0, [][]byte{{1}, {2}, {3}}, []hostWriteKind{hostWriteDelivered, hostWriteTooBig, hostWriteAnswered}, hostWriteOther)
+	if got := m.TransitCounters(); got.Delivered != 1 || got.Answered != 1 || m.TooBigAnswered() != 1 {
+		t.Errorf("the partial write counted %+v and %d size answers, want the first two packets", got, m.TooBigAnswered())
+	}
+}
+
+func TestTransitCountersCountNonPrefixGROWrite(t *testing.T) {
+	m := &Mesh{Name: "test0", write: func(_ int, _ [][]byte, _ int) (int, error) {
+		return 2, &tun.WriteError{Err: errRefusedWrite, Accepted: []bool{true, false, true}}
+	}}
+	m.writeInboundCounted(0, [][]byte{{1}, {2}, {3}}, []hostWriteKind{hostWriteDelivered, hostWriteTooBig, hostWriteAnswered}, hostWriteOther)
+	if got := m.TransitCounters(); got.Delivered != 1 || got.Answered != 1 || m.TooBigAnswered() != 0 {
+		t.Errorf("the non-prefix write counted %+v and %d size answers, want only the first and third packets", got, m.TooBigAnswered())
+	}
+}
+
+func TestTransitCountersExcludeQueuedFailedHostWrites(t *testing.T) {
+	m := ownEverything(&Mesh{closed: make(chan struct{})})
+	m.setDevice(lanesOf(&refusingDevice{}, &refusingDevice{}))
+	m.startInboundWriters()
+	t.Cleanup(m.Close)
+	m.DeliverInboundBatch(framed(ipv6TCPPacket(40000, 5201, 1)), DefaultMTU, nil, nil)
+	waitUntil(t, "a failed queued host write", func() bool { return m.TUNWritesFailed() != 0 })
+	if got := m.TransitCounters(); got.Delivered != 0 {
+		t.Errorf("the refused queued host write counted %d packets delivered", got.Delivered)
+	}
 }
 
 // egressed is every packet the exit took since the last call, in the order it took them

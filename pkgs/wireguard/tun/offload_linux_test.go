@@ -8,6 +8,7 @@ package tun
 import (
 	"errors"
 	"net/netip"
+	"os"
 	"slices"
 	"testing"
 
@@ -620,6 +621,84 @@ func Test_handleGRO(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+type refusingGROWrite struct {
+	queue   *tunQueue
+	calls   int
+	failAt  int
+	failErr error
+}
+
+func (*refusingGROWrite) Control(func(uintptr)) error   { panic("unexpected Control") }
+func (*refusingGROWrite) Read(func(uintptr) bool) error { panic("unexpected Read") }
+
+func (w *refusingGROWrite) Write(func(uintptr) bool) error {
+	w.calls++
+	if w.calls == w.failAt {
+		err := w.failErr
+		if err == nil {
+			err = os.ErrClosed
+		}
+		w.queue.wvN, w.queue.wvErr = 0, err
+		return nil
+	}
+	w.queue.wvWant = 0
+	for _, part := range w.queue.wvBufs {
+		w.queue.wvWant += len(part)
+	}
+	w.queue.wvN, w.queue.wvErr = w.queue.wvWant, nil
+	return nil
+}
+
+func TestNativeTunWriteCountsCoalescedPartialBatch(t *testing.T) {
+	q := &tunQueue{
+		tun:         &NativeTun{vnetHdr: true},
+		tcpGROTable: newTCPGROTable(),
+		udpGROTable: newUDPGROTable(),
+		toWrite:     newGROToWrite(),
+	}
+	writer := &refusingGROWrite{queue: q, failAt: 2}
+	q.rawConn = writer
+	packets := func() [][]byte {
+		return [][]byte{
+			tcp4Packet(ip4PortA, ip4PortB, header.TCPFlagAck, 100, 1),
+			tcp4Packet(ip4PortA, ip4PortC, header.TCPFlagAck, 100, 1),
+			tcp4Packet(ip4PortA, ip4PortB, header.TCPFlagAck, 100, 101),
+		}
+	}
+	n, err := q.write(packets(), offset)
+	var partial *WriteError
+	if n != 2 || !errors.Is(err, os.ErrClosed) || !errors.As(err, &partial) || !slices.Equal(partial.Accepted, []bool{true, false, true}) {
+		t.Fatalf("the coalesced partial write accepted %d inputs with %v, want the first and third", n, err)
+	}
+	writer.calls, writer.failAt = 0, 0
+	n, err = q.write(packets(), offset)
+	if n != 3 || err != nil {
+		t.Errorf("the complete coalesced write accepted %d inputs with %v, want 3", n, err)
+	}
+}
+
+func TestNativeTunWriteContinuesAfterMiddleFailure(t *testing.T) {
+	q := &tunQueue{
+		tun:         &NativeTun{vnetHdr: true},
+		tcpGROTable: newTCPGROTable(),
+		udpGROTable: newUDPGROTable(),
+		toWrite:     newGROToWrite(),
+	}
+	q.tun.gro.Store(int32(tcpGRODisabled | udpGRODisabled))
+	writer := &refusingGROWrite{queue: q, failAt: 2, failErr: unix.EIO}
+	q.rawConn = writer
+	packets := [][]byte{
+		udp4Packet(ip4PortA, ip4PortB, 100),
+		udp4Packet(ip4PortA, ip4PortB, 100),
+		udp4Packet(ip4PortA, ip4PortB, 100),
+	}
+	n, err := q.write(packets, offset)
+	var partial *WriteError
+	if writer.calls != 3 || n != 2 || !errors.Is(err, unix.EIO) || !errors.As(err, &partial) || !slices.Equal(partial.Accepted, []bool{true, false, true}) {
+		t.Fatalf("the middle refusal left %d writes, %d accepted packets and %v, want the first and third accepted", writer.calls, n, err)
 	}
 }
 

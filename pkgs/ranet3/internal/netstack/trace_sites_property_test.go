@@ -184,6 +184,7 @@ func TestTraceRecordsTheDecisionsCountersOnePerPacket(t *testing.T) {
 func TestTraceRecordsTheChecksCountersOnePerRead(t *testing.T) {
 	checkCases(t, func(ht *propertyCase) {
 		m, feed := tracedLeaf(ht)
+		m.setDevice(&discardDevice{})
 		kinds, packets := drawKinds(ht, classifyKinds)
 		went := classifiedTo(m, packets...)
 		records := queued(feed)

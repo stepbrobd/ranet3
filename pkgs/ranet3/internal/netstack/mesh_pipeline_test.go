@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -495,12 +496,13 @@ func TestWriteHostAllocatesAtMostThreeTimesWhateverTheLaneCount(t *testing.T) {
 func TestCollectReadyInboundCoalescesQueuedDeliveries(t *testing.T) {
 	queue := make(chan inboundWriteBatch, 2)
 	queue <- inboundWriteBatch{frames: [][]byte{{2}, {3}}}
-	queue <- inboundWriteBatch{frames: [][]byte{{4}}}
+	queue <- inboundWriteBatch{frames: [][]byte{{4}}, kind: hostWriteTooBig}
 
-	got, _ := collectReadyInbound(
-		inboundWriteBatch{frames: [][]byte{{1}}},
+	got, _, kinds := collectReadyInbound(
+		inboundWriteBatch{frames: [][]byte{{1}}, kind: hostWriteDelivered},
 		queue,
 		make([][]byte, 0, inboundWriteBatchSize),
+		nil,
 		nil,
 	)
 	if len(got) != 4 {
@@ -510,5 +512,13 @@ func TestCollectReadyInboundCoalescesQueuedDeliveries(t *testing.T) {
 		if len(packet) != 1 || packet[0] != byte(i+1) {
 			t.Fatalf("packet %d = %v, want [%d]", i, packet, i+1)
 		}
+	}
+	if !slices.Equal(kinds, []hostWriteKind{hostWriteDelivered, hostWriteOther, hostWriteOther, hostWriteTooBig}) {
+		t.Errorf("collected write kinds %v, want the kinds of the queued packets", kinds)
+	}
+	m := &Mesh{write: func(_ int, bufs [][]byte, _ int) (int, error) { return len(bufs), nil }}
+	m.writeInboundCounted(0, got, kinds, hostWriteOther)
+	if counted := m.TransitCounters(); counted.Delivered != 1 || counted.Answered != 1 || m.TooBigAnswered() != 1 {
+		t.Errorf("the mixed host write counted %+v and %d size answers", counted, m.TooBigAnswered())
 	}
 }

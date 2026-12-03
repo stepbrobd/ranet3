@@ -731,10 +731,10 @@ func (m *Mesh) segmentTooBig(cut *fragmentList, segment *forwardedSegment, peer 
 	switch {
 	case answer == nil:
 		return 0, 0, kind, TraceNotAnswerable
-	case !m.sendTooBig(answer, to):
+	case !m.sendTooBig(answer, to, kind):
 		return 0, 0, kind, TraceUnsent
 	}
-	if kind == answerTooBig {
+	if kind == answerTooBig && !to.tun {
 		m.tooBigAnswered.Add(1)
 	}
 	return 0, 0, kind, TraceSent
@@ -787,12 +787,19 @@ func (m *Mesh) segmentTooBigDrawn(cut *fragmentList, segment *forwardedSegment, 
 	return count, bytes, kind, draw.met(fate)
 }
 
-// sendTooBig sends answer into the tun where to says so, through to's peer where answerFrom resolved the answer's route to one,
-// and with neither, an answer about the segment itself, as sendBack does
-func (m *Mesh) sendTooBig(answer []byte, to endAnswer) bool {
+// sendTooBig hands an answer into the tun or to the next peer
+// a tun handoff returns true for the trace, while its writer owns the counters
+func (m *Mesh) sendTooBig(answer []byte, to endAnswer, kind answerKind) bool {
 	switch {
 	case to.tun:
-		m.writeHostPacket(answer)
+		if frame := m.hostFrame(answer); frame != nil {
+			writeKind := hostWriteSegmentAnswered
+			if kind == answerTooBig {
+				writeKind = hostWriteSegmentTooBig
+			}
+			m.writeHost([][]byte{frame}, nil, writeKind)
+		}
+		return true
 	case to.via == nil:
 		return m.sendBack(answer)
 	default:

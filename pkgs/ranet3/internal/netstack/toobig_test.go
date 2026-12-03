@@ -558,6 +558,28 @@ func TestSegmentCarryingAPacketOfAHostOfThisNodeIsAnsweredIntoTheTun(t *testing.
 	}
 }
 
+// a segment's answer handed to a refusing tun is not counted as sent
+func TestSegmentAnswerRefusedByTUNIsNotCounted(t *testing.T) {
+	after := segAddr("3fff:b:0:206::1")
+	session, next := sessionOf(t, srv6.MinimumIPv6MTU+srv6.Overhead(2))
+	m, sender := waypointOf(t, after, session)
+	dev := &refusingDevice{}
+	m.setDevice(dev)
+	m.SetAnswerSources(holding(map[int]bool{6: false}))
+	m.Routes.Remove(netip.Prefix{}, hostPrefix(tooBigSource[6]))
+	m.Routes.Set(netip.Prefix{}, hostPrefix(tooBigSource[6]), Local)
+	outer := steeredThrough(t, udpPacket(tooBigSource[6], tooBigDestination[6], DefaultMTU, false), after)
+	if left, _ := m.applySegments(framed(outer), DefaultMTU, nil, nil); len(left) != 0 {
+		t.Fatalf("%d segments reached the tun", len(left))
+	}
+	if got, size := m.SegmentCounters(), m.TooBigAnswered(); got.Dropped != 1 || got.Answered != 0 || size != 0 || m.TUNWritesFailed() != 1 || dev.refused.Load() != 1 {
+		t.Errorf("a refused answer counted %+v, %d size answers and %d refused writes", got, size, m.TUNWritesFailed())
+	}
+	if back, sent := sender.packets(t), next.packets(t); len(back)+len(sent) != 0 {
+		t.Errorf("a refused answer reached %d peers", len(back)+len(sent))
+	}
+}
+
 // RFC 4443 section 3.2: "A Packet Too Big MUST be sent by a router in response to a packet that it cannot forward because the packet is larger than the MTU of the outgoing link"
 // so a segment too large for its next session whose routing header names no IP packet behind it is answered about itself, to its outer source, with the session's MTU
 // from the SID it reached, RFC 4443 section 2.2 (a), whatever router-id the node holds

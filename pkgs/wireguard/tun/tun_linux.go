@@ -11,6 +11,7 @@ package tun
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -71,6 +72,7 @@ type tunQueue struct {
 	wvBufs   [][]byte
 	wvIovecs []unix.Iovec
 	wvN      int
+	wvWant   int
 	wvErr    error
 }
 
@@ -79,9 +81,11 @@ type tunQueue struct {
 // by rawConn.Write with writeOpMu held.
 func (q *tunQueue) writev(fd uintptr) bool {
 	iovecs := q.wvIovecs[:0]
+	q.wvWant = 0
 	for _, b := range q.wvBufs {
 		var v unix.Iovec
 		v.SetLen(len(b))
+		q.wvWant += len(b)
 		if len(b) > 0 {
 			v.Base = &b[0]
 		}
@@ -442,54 +446,124 @@ func (q *tunQueue) write(bufs [][]byte, offset int) (int, error) {
 		q.toWrite.reset()
 		q.writeOpMu.Unlock()
 	}()
-	var (
-		errs  error
-		total int
-	)
 	if !q.tun.vnetHdr {
-		for i := range bufs {
-			n, err := q.file.Write(bufs[i][offset:])
-			if errors.Is(err, syscall.EBADFD) {
-				return total, os.ErrClosed
+		var errs error
+		var accepted []bool
+		count, firstFailed := 0, -1
+		for i, buf := range bufs {
+			packet := buf[offset:]
+			n, err := q.file.Write(packet)
+			closed := errors.Is(err, syscall.EBADFD)
+			if closed {
+				err = os.ErrClosed
+			}
+			if err == nil && n != len(packet) {
+				err = io.ErrShortWrite
 			}
 			if err != nil {
 				errs = errors.Join(errs, err)
-			} else {
-				total += n
+				if firstFailed < 0 {
+					firstFailed = i
+				}
+				if closed {
+					break
+				}
+				continue
+			}
+			count++
+			if firstFailed >= 0 {
+				if accepted == nil {
+					accepted = make([]bool, len(bufs))
+					for j := range firstFailed {
+						accepted[j] = true
+					}
+				}
+				accepted[i] = true
 			}
 		}
-		return total, errs
+		if accepted != nil {
+			return count, &WriteError{Err: errs, Accepted: accepted}
+		}
+		return count, errs
 	}
-	err := handleGRO(
+	if err := handleGRO(
 		bufs,
 		offset,
 		q.tcpGROTable,
 		q.udpGROTable,
 		groDisablementFlags(q.tun.gro.Load()),
 		&q.toWrite,
-	)
-	if err != nil {
+	); err != nil {
 		return 0, err
 	}
-	for _, nb := range q.toWrite.iovs {
+	var errs error
+	var accepted []bool
+	count, firstFailed := 0, -1
+	for output, nb := range q.toWrite.iovs {
 		q.wvBufs = nb
 		err := q.rawConn.Write(q.writevFn)
 		n, werr := q.wvN, q.wvErr
-		// err is a poller error (e.g. fd closed before the syscall)
-		// werr is the Writev syscall error itself.
 		if err != nil {
-			return total, err
+			werr = nil // a poller failure did not run writev
 		}
-		if errors.Is(werr, syscall.EBADFD) {
-			return total, os.ErrClosed
+		// err is a poller error, werr is the writev syscall error
+		closed := errors.Is(werr, syscall.EBADFD)
+		if closed {
+			werr = os.ErrClosed
 		}
-		if werr != nil {
-			errs = errors.Join(errs, werr)
-		} else {
-			total += n
+		if err == nil && werr == nil && n != q.wvWant {
+			werr = io.ErrShortWrite
+		}
+		if err != nil || werr != nil {
+			errs = errors.Join(errs, err, werr)
+			if firstFailed < 0 {
+				firstFailed = output
+			}
+			if err != nil || closed {
+				break
+			}
+			continue
+		}
+		if firstFailed >= 0 {
+			if accepted == nil {
+				accepted = make([]bool, len(bufs))
+				for i, origin := range q.toWrite.origins {
+					if origin < firstFailed {
+						accepted[i] = true
+						count++
+					}
+				}
+			}
+			for i, origin := range q.toWrite.origins {
+				if origin == output {
+					accepted[i] = true
+					count++
+				}
+			}
 		}
 	}
-	return total, errs
+	if errs == nil {
+		return len(bufs), nil
+	}
+	if accepted != nil {
+		return count, &WriteError{Err: errs, Accepted: accepted}
+	}
+	return q.partialWrite(bufs, firstFailed, errs)
+}
+
+func (q *tunQueue) partialWrite(bufs [][]byte, written int, err error) (int, error) {
+	if written == 0 {
+		return 0, err
+	}
+	accepted := make([]bool, len(bufs))
+	count := 0
+	for i, output := range q.toWrite.origins {
+		if output < written {
+			accepted[i] = true
+			count++
+		}
+	}
+	return count, &WriteError{Err: err, Accepted: accepted}
 }
 
 // handleVirtioRead splits in into slab, leaving [ReadPacketSpacing] bytes at

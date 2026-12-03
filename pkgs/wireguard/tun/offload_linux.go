@@ -102,12 +102,14 @@ type groToWrite struct {
 	// the second element the head packet,
 	// and the remaining elements (iovFirstPayloadFragmentIdx:) coalesced payload fragments.
 	iovs      [][][]byte
+	origins   []int // output iov index for each input packet, including coalesced ones
 	allocated int
 }
 
 func newGROToWrite() groToWrite {
 	wi := groToWrite{
-		iovs: make([][][]byte, 0, conn.IdealBatchSize),
+		iovs:    make([][][]byte, 0, conn.IdealBatchSize),
+		origins: make([]int, 0, conn.IdealBatchSize),
 	}
 	for range cap(wi.iovs) {
 		wi.appendIov(nil) // pre-allocate virtio headers
@@ -143,6 +145,7 @@ func (w *groToWrite) reset() {
 		w.iovs[i] = w.iovs[i][:iovEmptyVectorLen] // keep virtio header alloc
 	}
 	w.iovs = w.iovs[:0]
+	w.origins = w.origins[:0]
 }
 
 // tcpFlowKey represents the key for a TCP flow.
@@ -595,7 +598,7 @@ const (
 // action was taken, groResultTableInsert when the evaluated packet was
 // inserted into table, and groResultCoalesced when the evaluated packet was
 // coalesced with another packet in table.
-func tcpGRO(pkt []byte, table *tcpGROTable, wi *groToWrite, isV6 bool) groResult {
+func tcpGRO(pkt []byte, table *tcpGROTable, wi *groToWrite, isV6 bool, output *int) groResult {
 	if len(pkt) > maxUint16 {
 		// A valid IPv4 or IPv6 packet will never exceed this.
 		return groResultNoop
@@ -670,6 +673,7 @@ func tcpGRO(pkt []byte, table *tcpGROTable, wi *groToWrite, isV6 bool) groResult
 			switch result {
 			case coalesceSuccess:
 				table.updateAt(item, i)
+				*output = int(item.outputIdx)
 				return groResultCoalesced
 			case coalesceItemInvalidCSum:
 				// delete the item with an invalid csum
@@ -839,7 +843,7 @@ const (
 // action was taken, groResultTableInsert when the evaluated packet was
 // inserted into table, and groResultCoalesced when the evaluated packet was
 // coalesced with another packet in table.
-func udpGRO(pkt []byte, table *udpGROTable, wi *groToWrite, isV6 bool) groResult {
+func udpGRO(pkt []byte, table *udpGROTable, wi *groToWrite, isV6 bool, output *int) groResult {
 	if len(pkt) > maxUint16 {
 		// A valid IPv4 or IPv6 packet will never exceed this.
 		return groResultNoop
@@ -895,6 +899,7 @@ func udpGRO(pkt []byte, table *udpGROTable, wi *groToWrite, isV6 bool) groResult
 		switch result {
 		case coalesceSuccess:
 			table.updateAt(item, len(items)-1)
+			*output = int(item.outputIdx)
 			return groResultCoalesced
 		case coalesceItemInvalidCSum:
 			// If the existing item has an invalid csum we take no action. A new
@@ -923,16 +928,17 @@ func handleGRO(bufs [][]byte, offset int, tcpTable *tcpGROTable, udpTable *udpGR
 			return errors.New("invalid offset")
 		}
 		pkt := bufs[i][offset:]
+		output := len(wi.iovs)
 		var result groResult
 		switch packetIsGROCandidate(pkt, gro) {
 		case tcp4GROCandidate:
-			result = tcpGRO(pkt, tcpTable, wi, false)
+			result = tcpGRO(pkt, tcpTable, wi, false, &output)
 		case tcp6GROCandidate:
-			result = tcpGRO(pkt, tcpTable, wi, true)
+			result = tcpGRO(pkt, tcpTable, wi, true, &output)
 		case udp4GROCandidate:
-			result = udpGRO(pkt, udpTable, wi, false)
+			result = udpGRO(pkt, udpTable, wi, false, &output)
 		case udp6GROCandidate:
-			result = udpGRO(pkt, udpTable, wi, true)
+			result = udpGRO(pkt, udpTable, wi, true, &output)
 		}
 		switch result {
 		case groResultNoop:
@@ -940,6 +946,7 @@ func handleGRO(bufs [][]byte, offset int, tcpTable *tcpGROTable, udpTable *udpGR
 		case groResultTableInsert:
 			// already in wi via table insert
 		}
+		wi.origins = append(wi.origins, output)
 	}
 	errTCP := applyTCPCoalesceAccounting(wi, tcpTable)
 	errUDP := applyUDPCoalesceAccounting(wi, udpTable)
