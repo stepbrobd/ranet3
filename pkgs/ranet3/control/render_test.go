@@ -738,6 +738,16 @@ func TestKernelLineNamesTheExitPath(t *testing.T) {
 		status := KernelStatus{Enabled: true, Where: "table 200 protocol 155", Table: 200, Protocol: 155, Installed: 6, ExitPath: path}
 		golden(t, name+".txt", []byte(kernelLine(status)+"\n"))
 		goldenJSON(t, name+".json", status)
+		if path.State == "down" {
+			var before, after strings.Builder
+			RenderStatusLong(&before, Status{Kernel: status})
+			path.Verdict = "route withdrawn"
+			RenderStatusLong(&after, Status{Kernel: status})
+			if !strings.Contains(before.String(), "down at "+path.Down+", no route") ||
+				!strings.Contains(after.String(), "down at "+path.Down+", route withdrawn") {
+				t.Errorf("long status omitted the current down reason:\nbefore %s\nafter %s", before.String(), after.String())
+			}
+		}
 	}
 	if line := kernelDetailLine(KernelStatus{Enabled: true, Where: "table 200 protocol 155"}); strings.Contains(line, "path") {
 		t.Errorf("the kernel line reads %q outside mode 3, want no path clause", line)
