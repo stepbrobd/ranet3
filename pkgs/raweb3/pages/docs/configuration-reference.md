@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-11-30
+updated: 2026-12-03
 order: 35
 ---
 
@@ -569,6 +569,14 @@ reads the lists of `cap.crypto.ike` and `cap.crypto.esp` at each exchange.
 
 - `replay` is at most 1048576. `0` turns replay checking off.
 
+### FIPS-only mode
+
+In a FIPS-enabled Go build, RANet3 refuses to start with `GODEBUG=fips140=only`
+before opening a listener or changing the kernel. No FIPS-only path is
+supported: IKE NAT detection requires SHA-1, and AES-GCM requires an arbitrary
+IV that the enforced mode refuses. The `kex` fallback below applies only when
+FIPS-only mode is not enforced.
+
 ### `cap.crypto.rekey`
 
 | Key      | Value    | Default | Meaning                                                  |
@@ -673,12 +681,12 @@ The IKE SA's transforms, each list most preferred first.
   rekey this node starts runs no key exchange.
 
 A node that writes no `kex` offers X25519 with ML-KEM-768 first, and a peer
-without ML-KEM takes a classical entry from a later proposal. A list of joined
-entries alone, such as `["x25519+mlkem768"]`, refuses every peer without
-ML-KEM-768. A list that also holds a classical entry lets a session fall back to
-it. Between 2 nodes that both list a classical entry, an attacker on the path
-who can break the classical key exchange while the handshake runs can steer them
-to that entry.
+without ML-KEM takes a classical entry from a later proposal when FIPS-only mode
+is not enforced. A list of joined entries alone, such as `["x25519+mlkem768"]`,
+refuses every peer without ML-KEM-768. A list that also holds a classical entry
+lets a session fall back to it. Between 2 nodes that both list a classical
+entry, an attacker on the path who can break the classical key exchange while
+the handshake runs can steer them to that entry.
 [The ML-KEM draft's section 3](https://datatracker.ietf.org/doc/html/draft-ietf-ipsecme-ikev2-mlkem-09#section-3)
 says "The simplest way to prevent such active attacks is to disable support for
 traditional-only sequences of key exchanges whenever possible." List only joined
