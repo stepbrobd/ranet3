@@ -677,9 +677,14 @@ func (p *Peer) senderLoop() {
 		var sendErr error
 		// report is a bare path report, which refused only the packets past the path and sent the rest
 		var report *transport.PathMTUError
+		// the transport's successful prefix is counted only on a generic failure
+		remaining := 0
 		if len(packets) != 0 {
 			if sendErr = p.transmitBatchFn(packets); sendErr != nil {
 				report, _ = sendErr.(*transport.PathMTUError)
+				if partial, ok := errors.AsType[*transport.SendFailure](sendErr); ok {
+					remaining = partial.Sent
+				}
 			}
 			released += uint64(len(packets))
 		}
@@ -688,8 +693,18 @@ func (p *Peer) senderLoop() {
 		}
 		for _, b := range ready {
 			lost := len(b.raw) - b.shed
+			if remaining != 0 {
+				went := min(remaining, len(b.sealed)-b.shed)
+				remaining -= went
+				lost -= went
+				if lost == 0 {
+					b.err = nil
+				}
+			}
 			if b.err == nil {
-				b.err = sendErr
+				if lost != 0 {
+					b.err = sendErr
+				}
 				if report != nil {
 					// a batch whose every packet went has not failed, so its caller undoes nothing
 					// a packet that went ahead of the refusal on a path that narrowed meanwhile counts as refused

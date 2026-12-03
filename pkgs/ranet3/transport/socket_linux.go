@@ -653,10 +653,20 @@ func (b *udpBind) Send(packets [][]byte, endpoint Endpoint) error {
 	batch := socket.send.Get().(*udpSendBatch)
 	defer socket.send.Put(batch)
 	sent, err := b.sendFrom(socket, batch, packets, ep)
-	if err == nil || !errors.Is(err, unix.EMSGSIZE) {
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, unix.EMSGSIZE) {
+		if sent != 0 {
+			return &SendFailure{Sent: sent, Err: err}
+		}
 		return err
 	}
-	return b.sendWithin(socket, batch, packets[sent:], ep, err)
+	err = b.sendWithin(socket, batch, packets[sent:], ep, err)
+	if _, bare := err.(*PathMTUError); !bare && sent != 0 {
+		return &SendFailure{Sent: sent, Err: err}
+	}
+	return err
 }
 
 // socket is the socket of ep's family, nil where the host took none

@@ -56,6 +56,7 @@ func TestPathReportFailsOnlyWhatItRefused(t *testing.T) {
 		{"bare report", report, [2]bool{true, false}, 1 + 2},
 		{"report then another failure", fmt.Errorf("transport: send ESP batch: %w, then %w", report, errors.New("no route")), [2]bool{true, true}, 1 + 1 + 4},
 		{"failure that reports no path", errors.New("no route"), [2]bool{true, true}, 1 + 1 + 4},
+		{"partial native write", &transport.SendFailure{Sent: 1, Err: errors.New("later message failed")}, [2]bool{false, true}, 1 + 4},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})

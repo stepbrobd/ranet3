@@ -954,6 +954,16 @@ func (m *Mux) SendIKETo(b []byte, endpoint Endpoint) error {
 // after one still go. The batch then answers the bare report of the narrowest
 // path, which holds for every send of it, and any other error stops the batch
 // and is answered wrapped, after the report where one came first.
+// SendFailure reports how many leading datagrams reached the transport before Err
+// later datagrams were not confirmed sent, unlike a bare PathMTUError
+type SendFailure struct {
+	Sent int
+	Err  error
+}
+
+func (e *SendFailure) Error() string { return e.Err.Error() }
+func (e *SendFailure) Unwrap() error { return e.Err }
+
 func (m *Mux) SendESPBatch(bufs [][]byte) error {
 	if len(bufs) == 0 {
 		return nil
@@ -966,25 +976,41 @@ func (m *Mux) SendESPBatch(bufs [][]byte) error {
 
 	endpoint := m.Endpoint()
 	var report *PathMTUError
+	sent, prefix := 0, true
 	for len(bufs) != 0 {
 		n := min(len(bufs), espSendBatch)
 		err := m.send(bufs[:n], endpoint)
 		bufs = bufs[n:]
 		if err == nil {
+			if prefix {
+				sent += n
+			}
 			continue
 		}
-		next, ok := err.(*PathMTUError)
-		switch {
-		// the mux closed under this send
-		case !ok && m.IsClosed():
-			return fmt.Errorf("transport: send ESP batch: %w: %w", ErrClosed, err)
-		case !ok && report != nil:
-			return fmt.Errorf("transport: send ESP batch: %w, then %w", report, err)
-		case !ok:
-			return fmt.Errorf("transport: send ESP batch: %w", err)
-		case report == nil || next.MTU < report.MTU:
-			report = next
+		if next, ok := err.(*PathMTUError); ok {
+			if report == nil || next.MTU < report.MTU {
+				report = next
+			}
+			prefix = false
+			continue
 		}
+		if prefix {
+			if partial, ok := errors.AsType[*SendFailure](err); ok {
+				sent += partial.Sent
+			}
+		}
+		switch {
+		case m.IsClosed():
+			err = fmt.Errorf("transport: send ESP batch: %w: %w", ErrClosed, err)
+		case report != nil:
+			err = fmt.Errorf("transport: send ESP batch: %w, then %w", report, err)
+		default:
+			err = fmt.Errorf("transport: send ESP batch: %w", err)
+		}
+		if sent != 0 {
+			return &SendFailure{Sent: sent, Err: err}
+		}
+		return err
 	}
 	if report != nil {
 		return report
@@ -996,6 +1022,7 @@ func (m *Mux) SendESPBatch(bufs [][]byte) error {
 // what that socket did not send leaves the shared socket under every rule a send there follows
 // and a socket that no longer carries the pair is dropped
 func (m *Mux) send(bufs [][]byte, endpoint Endpoint) error {
+	sent := 0
 	if p := m.pairFor(endpoint); p != nil {
 		n := 0
 		for _, b := range bufs {
@@ -1003,7 +1030,9 @@ func (m *Mux) send(bufs [][]byte, endpoint Endpoint) error {
 		}
 		m.hub.carry(p, n)
 		if socket := p.socket.Load(); socket != nil {
-			sent, kept, err := (*socket).transmit(bufs, endpoint)
+			kept := false
+			var err error
+			sent, kept, err = (*socket).transmit(bufs, endpoint)
 			if err == nil {
 				return nil
 			}
@@ -1013,7 +1042,14 @@ func (m *Mux) send(bufs [][]byte, endpoint Endpoint) error {
 			bufs = bufs[sent:]
 		}
 	}
-	return m.hub.bind.Send(bufs, endpoint)
+	err := m.hub.bind.Send(bufs, endpoint)
+	if err != nil && sent != 0 {
+		if partial, ok := errors.AsType[*SendFailure](err); ok {
+			sent += partial.Sent
+		}
+		return &SendFailure{Sent: sent, Err: err}
+	}
+	return err
 }
 
 // IKE is the channel this peer's IKE messages arrive on, so a control loop can
