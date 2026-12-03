@@ -668,14 +668,12 @@ func TestPeerRekeyRetriedInTheGroupItWasAskedForIsTaken(t *testing.T) {
 	}
 }
 
-// a peer's Child SA rekey offering NONE beside a group ike kex left out, with its KE in that group
-// is answered in NONE without a KE payload
-// RFC 7296 section 3.3.6: "If one of the proposals offered is for the Diffie-Hellman group of NONE, and the responder selects that Diffie-Hellman group, then it MUST ignore the initiator's KE payload and omit the KE payload from the response."
-func TestPeerChildRekeyOfferingNONEIsAnsweredWithoutAKE(t *testing.T) {
-	bubble.Run(testPeerChildRekeyOfferingNONEIsAnsweredWithoutAKE)(t)
+// a Child SA rekey offering NONE with an unrequested KE cannot bypass the local key exchange policy
+func TestPeerChildRekeyOfferingNONEWithKEIsRefused(t *testing.T) {
+	bubble.Run(testPeerChildRekeyOfferingNONEWithKEIsRefused)(t)
 }
 
-func testPeerChildRekeyOfferingNONEIsAnsweredWithoutAKE(t *testing.T) {
+func testPeerChildRekeyOfferingNONEWithKEIsRefused(t *testing.T) {
 	suite := SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, PRFID: PRF_HMAC_SHA2_256}
 	ctx := &ikeContext{suite: suite, spiI: 11, spiR: 12, skD: bytes.Repeat([]byte{1}, 32),
 		skei: bytes.Repeat([]byte{2}, 20), sker: bytes.Repeat([]byte{3}, 20), responder: true}
@@ -702,16 +700,11 @@ func testPeerChildRekeyOfferingNONEIsAnsweredWithoutAKE(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer := sealedAnswer(t, ctx, raw.whole)
-	sa := findType(answer, PayloadSA)
-	if sa == nil {
-		t.Fatalf("the rekey was answered %v, want a Child SA", answer)
+	if got := notifyIn(t, answer); got != N_NO_PROPOSAL_CHOSEN {
+		t.Errorf("a rekey with an unrequested KE was answered notify %d, want NO_PROPOSAL_CHOSEN", got)
 	}
-	proposals, err := DecodeSA(sa.Body)
-	if err != nil || len(proposals) != 1 || !slices.Contains(proposals[0].Transforms, Transform{Type: TransDH}) {
-		t.Errorf("the answer holds %+v, %v, want the group NONE", proposals, err)
-	}
-	if findType(answer, PayloadKE) != nil {
-		t.Error("an answer in the group NONE carried a KE payload")
+	if s.Child().LocalSPI != old.LocalSPI {
+		t.Error("a refused rekey replaced the Child SA")
 	}
 }
 

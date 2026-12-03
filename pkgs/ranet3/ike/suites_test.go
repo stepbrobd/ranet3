@@ -485,6 +485,32 @@ func TestResponderRefusesARekeyItsListsDoNotMeet(t *testing.T) {
 	}
 }
 
+func TestPeerChildRekeyRefusesNoKexUnderHybridPolicy(t *testing.T) {
+	lists := suitesOf(t, Crypto{IKE: IKESuites{Kex: []string{"x25519+mlkem768"}}})
+	for _, test := range []struct {
+		name       string
+		transforms []Transform
+		keGroup    uint16
+	}{
+		{"absent KE and DH", []Transform{encrAES128, esnNone}, 0},
+		{"absent KE and DH NONE", []Transform{encrAES128, esnNone, {Type: TransDH}}, 0},
+		{"unsupported KE and absent DH", []Transform{encrAES128, esnNone}, DH_ECP_256},
+	} {
+		t.Run(test.name, bubble.Run(func(t *testing.T) {
+			mux, _ := lifecycleMuxes(t)
+			old := ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, LocalSPI: 21, RemoteSPI: 22}
+			s := answeringSession(t, mux, SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, PRFID: PRF_HMAC_SHA2_256}, old, 0, lists)
+			answer := answerPeerRekey(t, s, false, peerRekeyOf(t, s, false, []Proposal{{Transforms: test.transforms}}, test.keGroup))
+			if answer.notify.Type != N_NO_PROPOSAL_CHOSEN {
+				t.Errorf("a rekey without a permitted key exchange was answered %+v", answer)
+			}
+			if s.Child().LocalSPI != old.LocalSPI {
+				t.Error("a refused rekey replaced the Child SA")
+			}
+		}))
+	}
+}
+
 // a peer's rekey of a Child SA is answered in that SA's cipher where the offer and esp cipher hold it, ahead of the one the list puts first
 // and from the list where the offer leaves it out
 // a peer whose own lists dropped that cipher offers such a rekey

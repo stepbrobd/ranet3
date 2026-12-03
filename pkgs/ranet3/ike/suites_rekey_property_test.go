@@ -114,7 +114,7 @@ type answered struct {
 // a Child SA's cipher is the one it runs while esp cipher holds it and the proposal offers it, else the first of esp cipher the proposal holds
 // the group is the first of ike kex any counted proposal holds, the SA's own first where the KE payload is in it and kex holds it
 // the first counted proposal holding it is answered, and a KE payload in another group is asked to come back in it
-// a Child SA's proposal may offer NONE or no group, which is taken ahead of every group without a KE payload and behind every group with one
+// a Child SA's proposal may offer NONE or no group, which is taken only without a KE payload
 // RFC 7296 section 3.3.4: "The implementation MUST reject SA proposals that are not authorized by these IKE suite controls."
 // RFC 7296 section 2.8: "Note that, when rekeying, the new Child SA SHOULD NOT have different Traffic Selectors and algorithms than the old one."
 func TestPeerRekeyIsAnsweredByTheListsOrRefused(t *testing.T) {
@@ -218,7 +218,7 @@ func testPeerRekeyIsAnsweredByTheListsOrRefused(t *testing.T) {
 				break
 			}
 		}
-		if !decided && !(!ike && withoutGroup()) {
+		if !decided {
 			want = answered{refused: true}
 		}
 		if ike && !want.refused && want.retry == "" {
