@@ -37,6 +37,8 @@ import (
 	"ranet3.com/pkgs/wireguard/tun"
 )
 
+var errMeshClosed = errors.New("netstack: mesh closed")
+
 type Mesh struct {
 	Routes *RouteTable
 	// Name is the TUN device's real interface name (e.g. "utun6" for "utun"), as
@@ -841,10 +843,35 @@ func (m *Mesh) dispatchOutbound(b *outboundBatch) {
 			}
 		}
 	}
-	// a send that finds the queue full waits, which holds back the tun reader or the session delivery sending b
-	// and the peers whose places b holds, whose senders wait for b's batches to be sealed
-	// workers drain the queue during Close, every reserved place included
-	m.outboundJobs <- b
+	// a full queue waits only while the mesh is open, so Close cannot be held
+	// behind a delivery whose workers have stopped draining
+	select {
+	case m.outboundJobs <- b:
+	case <-m.closed:
+		for _, peer := range b.peerOrder {
+			batch := b.batches[peer]
+			if batch == nil {
+				continue
+			}
+			if !batch.counted {
+				peer.dropped.Add(uint64(b.shares[peer].count))
+				batch.counted = true
+			}
+			if batch.err == nil {
+				batch.err = errMeshClosed
+			}
+			batch.finish()
+		}
+		b.reset()
+		free := b.free
+		if free == nil {
+			free = m.outboundFree
+		}
+		select {
+		case free <- b:
+		case <-m.closed:
+		}
+	}
 }
 
 func (m *Mesh) outboundWorker() {

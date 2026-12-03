@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"errors"
 	"log/slog"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -47,6 +48,71 @@ func TestCloseStopsSessionDeliveryToDevice(t *testing.T) {
 	select {
 	case got := <-dev.writes:
 		t.Errorf("a direct host write delivered %x after Close returned", got.packets)
+	default:
+	}
+}
+
+func TestCloseReleasesDeliveryBlockedByFullOutboundQueue(t *testing.T) {
+	m := NewOnDevice(&recordingDevice{writes: make(chan recordedWrite, 1)})
+	m.SetTransit(true)
+	m.forwardFree = make(chan *outboundBatch, 1)
+	m.outboundJobs = make(chan *outboundBatch, 1)
+	m.forwardFree <- newForwardBatch(1, m.forwardFree)
+	m.outboundJobs <- &outboundBatch{}
+
+	reserved := make(chan struct{}, 1)
+	transmitted := make(chan struct{}, 1)
+	peer := NewPeer("out", func(int) (BatchSealer, error) {
+		reserved <- struct{}{}
+		return cloning, nil
+	}, func([][]byte) error {
+		transmitted <- struct{}{}
+		return nil
+	}, nil)
+	defer peer.Close()
+	peer.SetMTU(DefaultMTU)
+	m.Routes.Set(netip.Prefix{}, hostPrefix(transitFar[6]), peer)
+
+	releaseWorker := make(chan struct{})
+	m.outboundWorkerWG.Add(1)
+	go func() {
+		<-releaseWorker
+		m.outboundWorker()
+	}()
+	delivered := make(chan struct{})
+	go func() {
+		m.DeliverInboundBatch(framed(udpPacket(transitSender[6], transitFar[6], 100, false)), DefaultMTU, nil, nil)
+		close(delivered)
+	}()
+	select {
+	case <-reserved:
+	case <-time.After(deliveryTimeout):
+		close(releaseWorker)
+		t.Fatal("delivery did not reserve a place in the full outbound queue")
+	}
+
+	closed := make(chan struct{})
+	go func() { m.Close(); close(closed) }()
+	<-m.closed
+	select {
+	case <-delivered:
+	case <-time.After(deliveryTimeout):
+		t.Error("delivery blocked on the full outbound queue after Close began")
+	}
+	close(releaseWorker)
+	select {
+	case <-closed:
+	case <-time.After(deliveryTimeout):
+		t.Fatal("Close did not return after the outbound worker resumed")
+	}
+	<-delivered
+	if got := peer.Dropped(); got != 1 {
+		t.Errorf("closing the full queue dropped %d packets, want 1", got)
+	}
+	m.DeliverInboundBatch(framed(udpPacket(transitSender[6], transitFar[6], 100, false)), DefaultMTU, nil, nil)
+	select {
+	case <-transmitted:
+		t.Error("a blocked delivery transmitted after Close returned")
 	default:
 	}
 }
