@@ -1279,10 +1279,12 @@ var ErrStopping = errors.New("kernel: the reconciler is stopping, so it takes no
 
 // NetworkChanged wakes the loop for a pass over the host's network as Runtime.Network reads it now
 // the watch has already let the change settle, so the pass runs at once
-// links alone affect sourced admission and cap.exit, not mode off without sourced
+// links alone affect sourced admission and cap.exit, and the mode-off carve
 func (r *Reconciler) NetworkChanged(change NetworkChange) {
 	table := r.Table()
-	if table.Mode() == nil && table.Sourced == nil && !slices.ContainsFunc(change.Families(), FamilyChange.PathMoved) {
+	if table.Mode() == nil && table.Sourced == nil && !slices.ContainsFunc(change.Families(), func(c FamilyChange) bool {
+		return c.PathMoved() || c.LinksMoved()
+	}) {
 		return
 	}
 	select {

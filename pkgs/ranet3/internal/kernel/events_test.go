@@ -190,8 +190,6 @@ func TestReconcilerRunsAPassWhenTheNetworkChanges(t *testing.T) {
 	awaitPass(t, last, "the pass the network asked for", "network", func() bool { return fake.has(ordinary) })
 }
 
-// A link-only change wakes sourced admission and mode 2, but leaves no-key
-// mode off idle. A path move still wakes each mode
 func TestReconcilerWakesForLinksWhenPolicyDependsOnThem(t *testing.T) {
 	bridged := NetworkState{IPv4: NetworkFamily{Links: []Link{{Name: "docker0"}}}}
 	moved := NetworkState{IPv4: NetworkFamily{Default: DefaultRoute{Interface: "eth0"}}}
@@ -201,7 +199,7 @@ func TestReconcilerWakesForLinksWhenPolicyDependsOnThem(t *testing.T) {
 		after NetworkState
 		wakes bool
 	}{
-		{"a link alone in mode off", Table{}, bridged, false},
+		{"a link alone in mode off", Table{}, bridged, true},
 		{"a link alone with sourced", Table{Sourced: &Sourced{To: []schema.Prefix{schema.MustPrefix("2001:db8:80::/48")}}}, bridged, true},
 		{"a link alone in mode 2", Table{}.WithMode(&ExitMode{}), bridged, true},
 		{"a default in mode off", Table{}, moved, true},

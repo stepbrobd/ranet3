@@ -7,6 +7,8 @@ package kernel
 
 import (
 	"context"
+	"encoding/binary"
+	"net/netip"
 	"syscall"
 	"testing"
 	"time"
@@ -110,4 +112,70 @@ func (p *nativeSourcedFault) removeSourcedKey(r *Reconciler) error {
 		return syscall.EIO
 	}
 	return p.netlinkPlatform.removeSourcedKey(r)
+}
+
+func TestNativeLinkMaskChangeWakesModeOffCarve(t *testing.T) {
+	r, p := nativePolicy(t, true)
+	named := r.table.Sourced.To[0]
+	r.table.Sourced = nil
+	p.retable(r.table)
+	r.rt.Overlay = append(r.rt.Overlay, named)
+	conn := p.conn.(*nlConn)
+	if err := createLink(conn, "lanwitness0", "dummy"); err != nil {
+		t.Fatal(err)
+	}
+	link, err := conn.link(0, "lanwitness0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setLinkFlags(t, conn, link.index, syscall.IFF_UP)
+	t.Cleanup(func() {
+		held, err := conn.link(0, "lanwitness0")
+		if err != nil || held.index != link.index {
+			t.Errorf("native fixture link changed before cleanup: %v", err)
+			return
+		}
+		body := make([]byte, syscall.SizeofIfInfomsg)
+		binary.NativeEndian.PutUint32(body[4:], held.index)
+		if _, err := conn.execute(syscall.RTM_DELLINK, syscall.NLM_F_ACK, body); err != nil {
+			t.Errorf("withdraw native fixture link: %v", err)
+		}
+	})
+	old := netip.PrefixFrom(named.Prefix.Addr().Next(), named.Prefix.Bits()+1)
+	newer := netip.PrefixFrom(old.Addr(), old.Bits()+1)
+	flags := uint16(syscall.NLM_F_CREATE | syscall.NLM_F_EXCL | syscall.NLM_F_ACK)
+	body := addressMessage(link.index, old.Addr(), old.Addr(), uint8(old.Bits()), 0x02, false).Data
+	if _, err := conn.execute(syscall.RTM_NEWADDR, flags, body); err != nil {
+		t.Fatal(err)
+	}
+	reader := hostReader{conn: conn, mesh: p.index}
+	before, err := reader.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.rt.Network = func() NetworkState { return before }
+	if err := r.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.execute(syscall.RTM_DELADDR, syscall.NLM_F_ACK, body); err != nil {
+		t.Fatal(err)
+	}
+	body = addressMessage(link.index, newer.Addr(), newer.Addr(), uint8(newer.Bits()), 0x02, false).Data
+	if _, err := conn.execute(syscall.RTM_NEWADDR, flags, body); err != nil {
+		t.Fatal(err)
+	}
+	after, err := reader.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := NetworkChange{Before: before, After: after}
+	if families := change.Families(); len(families) != 1 || !families[0].LinksMoved() || families[0].PathMoved() {
+		t.Fatal("native mask-only change did not isolate the carve-out wake")
+	}
+	r.NetworkChanged(change)
+	select {
+	case <-r.network:
+	default:
+		t.Fatal("mode-off mask change left the native route pass asleep")
+	}
 }
