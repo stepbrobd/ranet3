@@ -82,9 +82,9 @@ func TestFlockRefusesALockAnotherHolds(t *testing.T) {
 	_ = again.Close()
 }
 
-// each write, synced or not, lands on a new inode at mode and leaves no
-// temporary file beside it, so a process killed mid-write leaves the earlier
-// file whole, and a temporary file a crash left is written over
+// each write, synced or not, lands on a new inode at mode, so a process killed
+// mid-write leaves the earlier file whole. A pre-existing staging path is
+// preserved, and no new temporary file remains beside it after the write
 func TestWriteReplacesTheRecordWhole(t *testing.T) {
 	for name, write := range map[string]func(string, []byte) error{"Write": Write, "WriteSynced": WriteSynced} {
 		path := filepath.Join(t.TempDir(), "record.json")
@@ -115,12 +115,15 @@ func TestWriteReplacesTheRecordWhole(t *testing.T) {
 		if raw, err := os.ReadFile(path); err != nil || string(raw) != `{"token":"1"}` {
 			t.Errorf("%s: the record holds %q (%v)", name, raw, err)
 		}
+		if raw, err := os.ReadFile(path + tempSuffix); err != nil || string(raw) != "a crash's half write, longer than the record" {
+			t.Errorf("%s: the pre-existing staging path holds %q (%v)", name, raw, err)
+		}
 		entries, err := os.ReadDir(filepath.Dir(path))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(entries) != 1 {
-			t.Errorf("%s: the directory holds %d entries after two writes, want the record alone", name, len(entries))
+		if len(entries) != 2 {
+			t.Errorf("%s: the directory holds %d entries after two writes, want the record and pre-existing staging path", name, len(entries))
 		}
 	}
 }

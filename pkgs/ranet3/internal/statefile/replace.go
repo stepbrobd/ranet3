@@ -74,11 +74,11 @@ func writeStaged(path string, raw []byte, sync bool, ops replaceOps) (Stage, boo
 	if path == "" {
 		return StageWrite, false, errNoPath
 	}
-	temp := path + tempSuffix
-	file, err := os.OpenFile(temp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	file, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+tempSuffix+".*")
 	if err != nil {
 		return StageWrite, false, err
 	}
+	temp := file.Name()
 	stage := StageWrite
 	err = file.Chmod(mode)
 	if err == nil {
@@ -109,7 +109,7 @@ func writeStaged(path string, raw []byte, sync bool, ops replaceOps) (Stage, boo
 		}
 	}
 	if err != nil {
-		_ = os.Remove(temp)
+		err = errors.Join(err, os.Remove(temp))
 		return stage, false, err
 	}
 	return "", true, nil
