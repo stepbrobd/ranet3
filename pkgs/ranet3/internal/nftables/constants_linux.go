@@ -92,11 +92,13 @@ const (
 	CTStateInvalid    = 1 << 0
 	CTStateUntracked  = 1 << 6
 	CTStatusConfirmed = 1 << 3
-	// TypeIPv4Addr, TypeIPv6Addr, TypeInetService, TypeICMPv6Type and
-	// TypeIfname are nft's numbers for the address, port, ICMPv6 type and
-	// interface name types, TYPE_IPADDR, TYPE_IP6ADDR, TYPE_INET_SERVICE,
-	// TYPE_ICMP6_TYPE and TYPE_IFNAME of its datatype.h. The kernel stores a
+	// TypeInteger, TypeIPv4Addr, TypeIPv6Addr, TypeInetService,
+	// TypeICMPv6Type and TypeIfname are nft's numbers for the integer,
+	// address, port, ICMPv6 type and interface name types, TYPE_INTEGER,
+	// TYPE_IPADDR, TYPE_IP6ADDR, TYPE_INET_SERVICE, TYPE_ICMP6_TYPE and
+	// TYPE_IFNAME of its datatype.h. The kernel stores a
 	// set's key type without reading it, and nft lists the set by it.
+	TypeInteger     = 4
 	TypeIPv4Addr    = 7
 	TypeIPv6Addr    = 8
 	TypeInetService = 13

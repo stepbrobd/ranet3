@@ -111,3 +111,30 @@ func TestChainFaultNamesTheFirstLineThatDiffers(t *testing.T) {
 		}
 	}
 }
+
+// Word names each of the 16 data register words as the kernel reads a
+// register back from a written one and dumps it (nft_parse_register and
+// nft_dump_register, where the verdict register takes the first four words),
+// so an expression that names a word reads back as written
+func TestWordNamesEachRegisterWordAsTheKernelDumpsIt(t *testing.T) {
+	parse := func(reg uint32) uint32 {
+		if reg <= unix.NFT_REG_4 {
+			return reg * 4
+		}
+		return reg + 4 - unix.NFT_REG32_00
+	}
+	dump := func(index uint32) uint32 {
+		if index%4 == 0 {
+			return index / 4
+		}
+		return index - 4 + unix.NFT_REG32_00
+	}
+	for i := range uint32(16) {
+		if got := parse(Word(i)); got != 4+i {
+			t.Errorf("word %d is written as register %d, which the kernel reads as word %d", i, Word(i), got-4)
+		}
+		if got := dump(4 + i); got != Word(i) {
+			t.Errorf("word %d is written as register %d and dumped as %d", i, Word(i), got)
+		}
+	}
+}

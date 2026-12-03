@@ -1072,15 +1072,22 @@ func FibDestinationType() []byte {
 }
 
 func NetworkLoad(offset, length uint32) []byte {
-	return payloadLoad(unix.NFT_PAYLOAD_NETWORK_HEADER, offset, length)
+	return NetworkLoadInto(unix.NFT_REG_1, offset, length)
+}
+
+// NetworkLoadInto loads length bytes of the network header from offset into
+// register reg, a register Word names. A load may clear the word after those
+// bytes (nft_payload_eval), so a rule loads a word before it writes the next.
+func NetworkLoadInto(reg, offset, length uint32) []byte {
+	return payloadLoad(reg, unix.NFT_PAYLOAD_NETWORK_HEADER, offset, length)
 }
 
 func TransportLoad(offset, length uint32) []byte {
-	return payloadLoad(unix.NFT_PAYLOAD_TRANSPORT_HEADER, offset, length)
+	return payloadLoad(unix.NFT_REG_1, unix.NFT_PAYLOAD_TRANSPORT_HEADER, offset, length)
 }
 
-func payloadLoad(base, offset, length uint32) []byte {
-	load := PutAttrBE32(nil, unix.NFTA_PAYLOAD_DREG, unix.NFT_REG_1)
+func payloadLoad(reg, base, offset, length uint32) []byte {
+	load := PutAttrBE32(nil, unix.NFTA_PAYLOAD_DREG, reg)
 	load = PutAttrBE32(load, unix.NFTA_PAYLOAD_BASE, base)
 	load = PutAttrBE32(load, unix.NFTA_PAYLOAD_OFFSET, offset)
 	load = PutAttrBE32(load, unix.NFTA_PAYLOAD_LEN, length)
@@ -1089,8 +1096,14 @@ func payloadLoad(base, offset, length uint32) []byte {
 
 // Bitwise masks register 1 by mask, of the register's length
 func Bitwise(mask []byte) []byte {
-	bitwise := PutAttrBE32(nil, unix.NFTA_BITWISE_SREG, unix.NFT_REG_1)
-	bitwise = PutAttrBE32(bitwise, unix.NFTA_BITWISE_DREG, unix.NFT_REG_1)
+	return BitwiseInto(unix.NFT_REG_1, unix.NFT_REG_1, mask)
+}
+
+// BitwiseInto writes register from masked by mask into register to, both
+// registers Word names, as long as mask
+func BitwiseInto(from, to uint32, mask []byte) []byte {
+	bitwise := PutAttrBE32(nil, unix.NFTA_BITWISE_SREG, from)
+	bitwise = PutAttrBE32(bitwise, unix.NFTA_BITWISE_DREG, to)
 	bitwise = PutAttrBE32(bitwise, unix.NFTA_BITWISE_LEN, uint32(len(mask)))
 	bitwise = netlink.PutAttr(bitwise, unix.NFTA_BITWISE_MASK|unix.NLA_F_NESTED, netlink.PutAttr(nil, unix.NFTA_DATA_VALUE, mask))
 	bitwise = netlink.PutAttr(bitwise, unix.NFTA_BITWISE_XOR|unix.NLA_F_NESTED, netlink.PutAttr(nil, unix.NFTA_DATA_VALUE, make([]byte, len(mask))))
@@ -1139,13 +1152,38 @@ func CTLoadDirection(key uint32, direction uint8) []byte {
 // invert only while it does not. It names the set by name and ID, so it
 // finds one made earlier in its own transaction, an anonymous one among them.
 func Lookup(set Set, invert bool) []byte {
+	return LookupFrom(set, unix.NFT_REG_1, invert)
+}
+
+// LookupFrom is Lookup of the key register reg holds, a register Word names
+func LookupFrom(set Set, reg uint32, invert bool) []byte {
 	lookup := netlink.PutAttrString(nil, unix.NFTA_LOOKUP_SET, set.Name)
-	lookup = PutAttrBE32(lookup, unix.NFTA_LOOKUP_SREG, unix.NFT_REG_1)
+	lookup = PutAttrBE32(lookup, unix.NFTA_LOOKUP_SREG, reg)
 	lookup = PutAttrBE32(lookup, unix.NFTA_LOOKUP_SET_ID, set.ID)
 	if invert {
 		lookup = PutAttrBE32(lookup, unix.NFTA_LOOKUP_FLAGS, unix.NFT_LOOKUP_F_INV)
 	}
 	return Expression("lookup", lookup)
+}
+
+// Word names the 32-bit word i of the data registers, numbered from 0, as a
+// dump names it, a word that starts a 16-byte register by that register
+// (nft_dump_register)
+func Word(i uint32) uint32 {
+	if i%4 == 0 {
+		return unix.NFT_REG_1 + i/4
+	}
+	return unix.NFT_REG32_00 + i
+}
+
+// RouteNextHop6 loads into register reg, a register Word names, the next hop
+// of the route an IPv6 packet leaves by (rt6_nexthop in ip6_route.h): its
+// router's address, or its own destination on a route with no router. A
+// packet with no route or of another family ends the rule (nft_rt.c).
+func RouteNextHop6(reg uint32) []byte {
+	rt := PutAttrBE32(nil, unix.NFTA_RT_DREG, reg)
+	rt = PutAttrBE32(rt, unix.NFTA_RT_KEY, unix.NFT_RT_NEXTHOP6)
+	return Expression("rt", rt)
 }
 
 // Verdict ends the chain for a packet with code, Accept, Drop or Return
