@@ -31,6 +31,8 @@ const (
 	// RFC 7296 section 2.10 asks for at least half the key of the negotiated PRF, and PRF_HMAC_SHA2_384 is the largest offered
 	nonceLen             = 32
 	payloadChainCapacity = 256
+	// two maximal alias IDs and the other IKE_AUTH payloads fit the charged fragment receiver bound at the IPv4 floor
+	maxAliasDataLen = 4 << 10
 
 	requestTimeout = 2 * time.Second
 	maxRetransmits = 5

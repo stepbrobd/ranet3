@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-11-30
+updated: 2026-12-03
 order: 35
 ---
 
@@ -207,6 +207,9 @@ handshake reads an ID.
 - Dialing an endpoint `remote` names by 1 ID, this node asks for that ID in IDr.
   Where `remote` names it by several, it asks for none, and where by none, it
   asks for the endpoint's DN.
+- At load, an alias is refused if its encoded ID data exceeds 4096 octets. A
+  `keyid` spelling has 2 hex digits per octet. This keeps the largest IKE_AUTH
+  request with both IDi and IDr within the receiver's fragment bound.
 - At load, the file is refused for a key or value that does not parse, an empty
   one, a control character or a line or paragraph separator in a domain name or
   an email address, a character outside ASCII in a domain name, an email address
