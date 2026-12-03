@@ -165,7 +165,8 @@ let
         [ (lib.getExe firewallCtl) ''"$RANET3_ROOT/lock"'' ''"$RANET3_ROOT/owned"'' ]
         config.system.activationScripts.extraActivation.text
     );
-  foreignApp = "${builtins.storeDir}/00000000000000000000000000000000-ranet3/bin/ranet3";
+  foreignApp = "${builtins.storeDir}/00000000000000000000000000000000-other/bin/other";
+  priorApp = "${builtins.storeDir}/11111111111111111111111111111111-ranet3/bin/ranet3";
   # launchd, which answers a print of the module's job in the system domain alone, the job loaded while RANET3_LOADED is
   # yes, and records any other question as unasked
   launchctl = writeShellScriptBin "launchctl" ''
@@ -267,7 +268,7 @@ runCommand "ranet3-modules"
     firewallNextScript = firewallActivation firewallNext;
     firewallOldApp = lib.getExe daemon;
     firewallNextApp = lib.getExe daemonNext;
-    inherit foreignApp;
+    inherit foreignApp priorApp;
     # the job's serviceConfig rendered with toPlist as nix-darwin's launchd module renders it (modules/launchd/default.nix:12),
     # which reads each value
     darwinPlist = lib.generators.toPlist {
@@ -403,20 +404,20 @@ runCommand "ranet3-modules"
 
     mkdir firewall-root
     export RANET3_ROOT=$PWD/firewall-root
-    printf '%s\n' "$foreignApp" > "$RANET3_ROOT/apps"
+    printf '%s\n%s\n' "$foreignApp" "$priorApp" > "$RANET3_ROOT/apps"
     touch "$RANET3_ROOT/firewall-calls"
-    printf '%s\n%s\n' "$foreignApp" "$firewallOldApp" > "$RANET3_ROOT/apps"
+    printf '%s\n%s\n%s\n' "$foreignApp" "$priorApp" "$firewallOldApp" > "$RANET3_ROOT/apps"
     if "$firewallOldScript"; then
       echo "the pre-existing unowned firewall entry was adopted" >&2
       failed=1
     fi
     same "a pre-existing unowned entry has no writes" "$(cat "$RANET3_ROOT/firewall-calls")" ""
-    printf '%s\n' "$foreignApp" > "$RANET3_ROOT/apps"
+    printf '%s\n%s\n' "$foreignApp" "$priorApp" > "$RANET3_ROOT/apps"
     "$firewallOldScript"
-    same "first firewall activation keeps the unrelated entry" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s' "$foreignApp" "$firewallOldApp")"
+    same "first firewall activation keeps the unrelated entries, including the unowned prior store path" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s\n%s' "$foreignApp" "$priorApp" "$firewallOldApp")"
     same "first firewall custody" "$(cat "$RANET3_ROOT/owned")" "$firewallOldApp"
     "$firewallNextScript"
-    same "next firewall activation replaces only its own entry" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s' "$foreignApp" "$firewallNextApp")"
+    same "next firewall activation replaces only its own entry, not the unowned prior store path" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s\n%s' "$foreignApp" "$priorApp" "$firewallNextApp")"
     same "next firewall custody" "$(cat "$RANET3_ROOT/owned")" "$firewallNextApp"
     same "firewall removal targets" "$(grep '^remove ' "$RANET3_ROOT/firewall-calls")" "remove $firewallOldApp"
     cp "$RANET3_ROOT/firewall-calls" "$RANET3_ROOT/before-failure"
@@ -426,7 +427,7 @@ runCommand "ranet3-modules"
     fi
     same "a partial firewall listing has no writes" "$(cat "$RANET3_ROOT/firewall-calls")" "$(cat "$RANET3_ROOT/before-failure")"
     same "a partial firewall listing keeps custody" "$(cat "$RANET3_ROOT/owned")" "$firewallNextApp"
-    same "a partial firewall listing keeps both entries" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s' "$foreignApp" "$firewallNextApp")"
+    same "a partial firewall listing keeps all entries" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s\n%s' "$foreignApp" "$priorApp" "$firewallNextApp")"
 
     # networkd <case> <settings> <want>
     networkd() {
