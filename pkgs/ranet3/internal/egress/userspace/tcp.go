@@ -44,8 +44,10 @@ type tcpRelay struct {
 	// admission until the stack's request completes
 	dialing map[stack.TransportEndpointID][]byte
 	// dials and connections count the connections being dialed and those
-	// admitted and not yet ended, dials among them
+	// admitted and not yet ended, dials among them. bySource counts the
+	// connections among them for each mesh source.
 	dials, connections int
+	bySource           map[netip.Addr]int
 	// hosts counts admissions whose host end step has yet to run.
 	// Together with held host slots it counts the host ports taken.
 	hosts int
@@ -69,7 +71,7 @@ type tcpRelay struct {
 }
 
 func newTCPRelay(x *Exit) *tcpRelay {
-	r := &tcpRelay{x: x, dialing: map[stack.TransportEndpointID][]byte{}, flows: map[*tcpFlow]struct{}{}}
+	r := &tcpRelay{x: x, dialing: map[stack.TransportEndpointID][]byte{}, bySource: map[netip.Addr]int{}, flows: map[*tcpFlow]struct{}{}}
 	r.closed.limit = x.rt.Limits.TimeWait
 	r.ctx, r.cancel = context.WithCancel(context.Background())
 	r.forwarder = tcp.NewForwarder(x.stack, x.rt.Limits.Window, x.rt.Limits.Dials+1, r.accept)
@@ -98,7 +100,7 @@ func (r *tcpRelay) handle(id stack.TransportEndpointID, pkt *stack.PacketBuffer)
 	switch {
 	case r.dials >= r.x.rt.Limits.Dials:
 		reason = reasonDials
-	case r.connections >= r.x.rt.Limits.Connections:
+	case r.connections >= r.x.rt.Limits.Connections || r.bySource[source] >= r.x.rt.Limits.Connections/2:
 		reason = reasonConnections
 	default:
 		reason, _ = r.x.flows.admitTCP(source, r.hosts, r.holds.limit())
@@ -113,6 +115,7 @@ func (r *tcpRelay) handle(id stack.TransportEndpointID, pkt *stack.PacketBuffer)
 	view.Release()
 	r.dials++
 	r.connections++
+	r.bySource[source]++
 	r.hosts++
 	r.running.Add(1)
 	r.mu.Unlock()
@@ -135,6 +138,9 @@ func (r *tcpRelay) end(id stack.TransportEndpointID, source netip.Addr, dialing,
 		r.dials--
 	}
 	r.connections--
+	if r.bySource[source]--; r.bySource[source] == 0 {
+		delete(r.bySource, source)
+	}
 	if leaf != nil {
 		delete(r.flows, leaf)
 	}

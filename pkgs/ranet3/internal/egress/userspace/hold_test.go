@@ -1141,6 +1141,7 @@ func TestFailedLeafEndpointKeepsTheSlotOfItsHalfClosedSocket(t *testing.T) {
 	r.dialing[id] = nil
 	r.dials++
 	r.connections++
+	r.bySource[leaf4]++
 	r.hosts++
 	r.mu.Unlock()
 	if reason, ok := h.x.flows.admit(leaf4); !ok {

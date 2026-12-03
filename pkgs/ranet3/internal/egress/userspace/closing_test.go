@@ -152,6 +152,9 @@ func closingSequence(t *testing.T, order closingOrder) {
 		if got := tcp.EndpointState(flow.ep.State()); got != want {
 			t.Fatalf("completed endpoint is %s, want %s", got, want)
 		}
+		if counts := h.x.tcp.sourceCounts(); counts[leaf4] != 0 {
+			t.Fatalf("completed connection retains source counts %v", counts)
+		}
 		if want == tcp.StateTimeWait {
 			h.x.tcp.closed.mu.Lock()
 			queued := len(h.x.tcp.closed.queue) == 1 && h.x.tcp.closed.queue[0] == flow.ep
@@ -176,6 +179,9 @@ func closingSequence(t *testing.T, order closingOrder) {
 			if reason := h.syn(t, netip.AddrPortFrom(other4, 41300), other); reason != reasonConnections {
 				t.Fatalf("third open refused for %q, want connections", reason)
 			}
+			if counts := h.x.tcp.sourceCounts(); counts[other4] != 1 {
+				t.Fatalf("refused SYN changed source counts %v, want one from the other source", counts)
+			}
 		}
 		h.closeAfter(t, b)
 		want := 1
@@ -183,6 +189,9 @@ func closingSequence(t *testing.T, order closingOrder) {
 			want = 0
 		}
 		h.waitConnections(t, want)
+		if counts := h.x.tcp.sourceCounts(); counts[other4] != 0 {
+			t.Fatalf("closed connection retains source counts %v", counts)
+		}
 		h.x.tcp.closed.mu.Lock()
 		queue := h.x.tcp.closed.queue
 		if len(queue) != 1 {
@@ -361,6 +370,9 @@ func closingTimeoutCase(t *testing.T, state tcp.EndpointState, answerProbes bool
 		h.waitConnections(t, 0)
 		if got := h.x.tcp.held(); got != [3]int{} {
 			t.Fatalf("timed-out connection retains charges: %v", got)
+		}
+		if counts := h.x.tcp.sourceCounts(); len(counts) != 0 {
+			t.Fatalf("timed-out connection retains source counts %v", counts)
 		}
 		if n := h.x.stack.Stats().TCP.EstablishedTimedout.Value(); n != 1 {
 			t.Fatalf("stack timed out %d connections, want 1", n)
