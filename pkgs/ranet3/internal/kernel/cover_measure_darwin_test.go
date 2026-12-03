@@ -77,7 +77,10 @@ func TestZMeasureTheZeroFreeCoverKeepsABoundSocket(t *testing.T) {
 			r.Metric = defaultIPv6Metric
 		}
 		if err := plat.AddRoute(r); err != nil {
-			t.Skipf("%s is held by another program on this host: %v", member, err)
+			if err == errRouteSkipped && plat.refused[routeKey{destination: member}] {
+				t.Skipf("%s is held by another program on this host: %v", member, err)
+			}
+			t.Fatalf("add cover member %s: %v", member, err)
 		}
 		t.Cleanup(func() { _ = plat.DelRoute(r) })
 		members = append(members, member)
