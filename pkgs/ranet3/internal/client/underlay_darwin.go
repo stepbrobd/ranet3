@@ -6,6 +6,8 @@
 package client
 
 import (
+	"errors"
+
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/underlay"
 	"ranet3.com/pkgs/ranet3/transport"
@@ -23,19 +25,21 @@ import (
 //
 // The returned close shuts the selection and then the watcher, and is always
 // safe to call.
-func underlayRuntime(mesh string, host kernel.Host) (transport.Runtime, kernel.Watcher, func(), error) {
+func underlayRuntime(mesh string, host kernel.Host) (transport.Runtime, kernel.Watcher, func() error, error) {
 	watcher, err := kernel.ShareWatcher(host, mesh)
 	if err != nil {
-		return transport.Runtime{}, nil, func() {}, err
+		return transport.Runtime{}, nil, nil, err
 	}
 	selection, err := kernel.OpenSelection(host, mesh, watcher.Reader())
 	if err != nil {
-		_ = watcher.Close()
-		return transport.Runtime{}, nil, func() {}, err
+		return transport.Runtime{}, nil, nil, errors.Join(err, watcher.Close())
 	}
-	closeAll := func() {
-		_ = selection.Close()
-		_ = watcher.Close()
+	closeAll := func() error {
+		return closeDarwinUnderlay(selection.Close, watcher.Close)
 	}
 	return transport.Runtime{Prepare: underlay.Bound(selection.Interface), Selection: selection}, watcher.Reader(), closeAll, nil
+}
+
+func closeDarwinUnderlay(closeSelection, closeWatcher func() error) error {
+	return errors.Join(closeSelection(), closeWatcher())
 }

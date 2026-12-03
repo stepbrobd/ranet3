@@ -15,6 +15,6 @@ import (
 // have no way of their own to keep a socket out of the mesh, so the hub names
 // no interface. The host is taken and ignored, since nothing here reads a
 // routing table, and the network watch gets no watcher.
-func underlayRuntime(string, kernel.Host) (transport.Runtime, kernel.Watcher, func(), error) {
-	return transport.Runtime{Prepare: underlay.Unchanged}, nil, func() {}, nil
+func underlayRuntime(string, kernel.Host) (transport.Runtime, kernel.Watcher, func() error, error) {
+	return transport.Runtime{Prepare: underlay.Unchanged}, nil, func() error { return nil }, nil
 }
