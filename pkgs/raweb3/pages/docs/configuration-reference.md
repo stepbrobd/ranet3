@@ -4,7 +4,7 @@
 title: "Configuration reference"
 description: "Every key the configuration file takes, its default and what it refuses."
 created: 2026-10-16
-updated: 2026-12-02
+updated: 2026-12-03
 order: 35
 ---
 
@@ -257,8 +257,9 @@ handshake reads an ID.
   start when a device called `ranet3` exists. On macOS, `tun` takes only `utun`
   and `utunN`, and the daemon refuses any other name at startup.
 - The device runs at `mtu` less the header of the longest `cap.segment.steer`
-  list. A value that leaves the device under 1280 bytes, or a value over 65470,
-  is refused at load. [Path MTU](path-mtu.md) describes how sessions use it.
+  list or `cap.exit.via` path, whichever is longer. A value that leaves the
+  device under 1280 bytes, or a value over 65470, is refused at load.
+  [Path MTU](path-mtu.md) describes how sessions use it.
 
 ## `dial`
 
