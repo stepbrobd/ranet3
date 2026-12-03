@@ -22,6 +22,7 @@ func TestSourcedMirrorPreservesWholeIntersectingEntries(t *testing.T) {
 	destinations := []schema.Prefix{
 		schema.MustPrefix("2001:db8:80::/96"), schema.MustPrefix("2001:db8:81::/96"),
 	}
+	overlay := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}
 	choices := []netip.Prefix{
 		netip.MustParsePrefix("::/0"),
 		netip.MustParsePrefix("2001:db8::/32"),
@@ -30,6 +31,7 @@ func TestSourcedMirrorPreservesWholeIntersectingEntries(t *testing.T) {
 		netip.MustParsePrefix("2001:db8:81::/96"),
 		netip.MustParsePrefix("2001:db8:82::/48"),
 		netip.MustParsePrefix("192.0.2.0/24"),
+		netip.MustParsePrefix("2000::/3"),
 	}
 	office := netip.MustParsePrefix("fd5e:db8:10:1::/64")
 	pbt.Check(t, func(ht *hegel.T) {
@@ -56,7 +58,7 @@ func TestSourcedMirrorPreservesWholeIntersectingEntries(t *testing.T) {
 		var want []Route
 		for _, entry := range original {
 			if !entry.Destination.IsValid() || !entry.Destination.Addr().Is6() ||
-				entry.Destination.Bits() == 0 || entry.Cover {
+				entry.Cover || schema.CapturesTheMachine(entry.Destination, overlay) {
 				continue
 			}
 			for _, named := range destinations {
@@ -66,7 +68,7 @@ func TestSourcedMirrorPreservesWholeIntersectingEntries(t *testing.T) {
 				}
 			}
 		}
-		if got := slices.Collect(sourcedMirrors(destinations, original)); !slices.Equal(got, want) {
+		if got := slices.Collect(sourcedMirrors(destinations, original, overlay)); !slices.Equal(got, want) {
 			ht.Fatalf("mirrored %v, want original intersecting entries %v, from %v", got, want, original)
 		}
 	})
@@ -78,12 +80,14 @@ func TestSourcedPairAdmissionFollowsBothConcreteIntersections(t *testing.T) {
 	destinations := []schema.Prefix{
 		schema.MustPrefix("2001:db8:80::/96"), schema.MustPrefix("2001:db8:81::/96"),
 	}
+	overlay := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}
 	office := netip.MustParsePrefix("fd5e:db8:10:1::/64")
 	uplink := netip.MustParsePrefix("2001:db8:ff::/64")
 	sources := map[netip.Prefix]struct{}{office: {}, uplink: {}}
 	pbt.Check(t, func(ht *hegel.T) {
 		original := []Route{
 			{Destination: netip.MustParsePrefix("::/0")},
+			{Destination: netip.MustParsePrefix("2000::/3"), Source: office},
 			{Destination: destinations[0].Prefix, Cover: true},
 			{Destination: netip.MustParsePrefix("2001:db8:80::2000:0/112"), Source: uplink, Unreachable: true},
 			{Destination: destinations[0].Prefix, Source: office, Metric: 80},
@@ -101,8 +105,9 @@ func TestSourcedPairAdmissionFollowsBothConcreteIntersections(t *testing.T) {
 		for _, named := range destinations {
 			for source := range sources {
 				for _, entry := range original {
-					if entry.Cover || entry.Unreachable || entry.Throw || entry.Destination.Bits() == 0 ||
+					if entry.Cover || entry.Unreachable || entry.Throw ||
 						!intersectsByEnds(entry.Destination, named.Prefix) ||
+						schema.CapturesTheMachine(entry.Destination, overlay) ||
 						entry.Source.IsValid() && !intersectsByEnds(entry.Source, source) {
 						continue
 					}
@@ -111,7 +116,7 @@ func TestSourcedPairAdmissionFollowsBothConcreteIntersections(t *testing.T) {
 				}
 			}
 		}
-		got := sourcedPeerRules(destinations, sources, original, 201)
+		got := sourcedPeerRules(destinations, sources, original, overlay, 201)
 		if len(got) != len(want) {
 			ht.Fatalf("pairs %v, want %v, originals %v", got, want, original)
 		}

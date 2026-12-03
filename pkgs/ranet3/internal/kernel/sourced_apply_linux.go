@@ -274,7 +274,7 @@ func (p *netlinkPlatform) armSourced(r *Reconciler, desired []Route) (err error)
 	if !sameSourcedMembers(mirrored, wanted) {
 		return fmt.Errorf("sourced mirror changed before pair admission")
 	}
-	for _, peer := range sourcedPeerRules(key.To, r.sourcedSources, desired, key.ID) {
+	for _, peer := range sourcedPeerRules(key.To, r.sourcedSources, desired, r.rt.Overlay, key.ID) {
 		if r.sourcedLimited && !v.has(peer) {
 			continue
 		}
@@ -313,7 +313,7 @@ func (p *netlinkPlatform) retireSourced(r *Reconciler, desired []Route, staged b
 		return fmt.Errorf("read sourced tun before retiring admission: %w", err)
 	}
 	staged = staged || link.flags&unix.IFF_UP == 0
-	eligible := sourcedPeerRules(key.To, r.sourcedSources, desired, key.ID)
+	eligible := sourcedPeerRules(key.To, r.sourcedSources, desired, r.rt.Overlay, key.ID)
 	v := sourcedRuleView{p: p}
 	if err := v.read(); err != nil {
 		return err
