@@ -456,3 +456,36 @@ func TestNativeEarlierEmptyLookupFallsThrough(t *testing.T) {
 		})
 	}
 }
+
+func TestNativeRefusedReloadRestoresPreviousSweepCadence(t *testing.T) {
+	r, p := nativePolicy(t, true)
+	fault := &nativeSourcedFault{netlinkPlatform: p, failAfterStanding: true, triggers: make(chan string, 8)}
+	r.use(fault)
+	r.table = r.table.Normalized()
+	runNativePolicy(t, r)
+	<-fault.triggers
+	previous := r.Table()
+	candidate := previous
+	candidate.Reconcile = 1e9
+	if err := r.SetTable(candidate, nil, nil); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("tentative native reload was not refused: %v", err)
+	}
+	if r.Table().Reconcile != previous.Reconcile {
+		t.Fatal("refusal did not restore accepted sweep interval")
+	}
+	<-fault.triggers
+	<-fault.triggers
+	select {
+	case trigger := <-fault.triggers:
+		if trigger != "retry" {
+			t.Fatalf("first pass after refusal was %q, want retry", trigger)
+		}
+	case <-time.After(2 * minRetryInterval):
+		t.Fatal("prior retry did not run")
+	}
+	select {
+	case trigger := <-fault.triggers:
+		t.Fatalf("refused candidate changed previous sweep cadence: %q", trigger)
+	case <-time.After(minRetryInterval + minRetryInterval/4):
+	}
+}
