@@ -96,6 +96,9 @@ func (r *Reconciler) verifySourcedReloadState(state sourcedReloadState) error {
 }
 
 func (r *Reconciler) restoreSourcedReload(previous error) error {
+	if r.reloadPrevious.table.Sourced == nil && r.table.Sourced != nil {
+		r.sourcedCleanup = r.table.Sourced
+	}
 	state := r.reloadState
 	var restoreErr error
 	if r.reloadPrevious.table.Sourced == nil && r.table.Sourced != nil {
@@ -107,6 +110,9 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 		} else {
 			restoreErr = errors.New("sourced withdrawal is unavailable on this platform")
 		}
+	}
+	if restoreErr == nil {
+		r.sourcedCleanup = nil
 	}
 	r.restoreReload()
 	r.trigger = "reload restore"
@@ -134,4 +140,23 @@ func (r *Reconciler) restoreSourcedReload(previous error) error {
 		return degraded
 	}
 	return previous
+}
+
+// cleanupSourcedKey retries only the key this reconciler installed before a refused reload.
+func (r *Reconciler) cleanupSourcedKey() error {
+	if r.sourcedCleanup == nil || r.table.Sourced != nil {
+		return nil
+	}
+	remove, ok := r.plat.(interface{ removeSourcedKey(*Reconciler) error })
+	if !ok {
+		return errors.New("sourced withdrawal is unavailable on this platform")
+	}
+	r.table.Sourced = r.sourcedCleanup
+	err := remove.removeSourcedKey(r)
+	r.table.Sourced = nil
+	if err != nil {
+		return fmt.Errorf("kernel: retry sourced key withdrawal: %w", err)
+	}
+	r.sourcedCleanup = nil
+	return nil
 }

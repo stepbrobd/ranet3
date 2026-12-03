@@ -815,7 +815,9 @@ type Reconciler struct {
 	// A failed restoration retains the confirmed snapshot until fresh readback
 	// proves it has returned, even when that table has no sourced key.
 	sourcedUnverified *sourcedReloadState
-	reload            chan struct{}
+	// A refused first key keeps its cleanup owner after the accepted table is restored.
+	sourcedCleanup *Sourced
+	reload         chan struct{}
 	// network carries NetworkChanged to the loop, and gained carries EndpointsChanged
 	network, gained chan struct{}
 	// firstPass closes once the loop's first pass or withdrawal has ended
@@ -1623,6 +1625,9 @@ func (r *Reconciler) reconcile() (err error) {
 		}
 		r.recordPass(err, time.Since(started))
 	}()
+	if err := r.cleanupSourcedKey(); err != nil {
+		return err
+	}
 	if r.table.Sourced != nil && r.trigger == "enable" {
 		preflight, ok := r.plat.(interface {
 			preflightSourcedOccupancy(Table, string) error
@@ -2715,6 +2720,9 @@ var errStopped = errors.New("stopped over the control socket")
 // go as asked keeps its routes, and the error says so.
 // The rules go first, and the routes after them.
 func (r *Reconciler) withdraw(cause error) error {
+	if err := r.cleanupSourcedKey(); err != nil {
+		return err
+	}
 	var sourcedErr error
 	if r.table.Sourced != nil {
 		withdraw, ok := r.plat.(interface {

@@ -225,3 +225,35 @@ func TestNativeOutstandingRuleWriteSurvivesEarlySourcedFailure(t *testing.T) {
 		t.Fatalf("early sourced failure lost the outstanding rule write: before %v, after %v", owed, got)
 	}
 }
+
+func TestNativeFirstKeyFailedRemovalRetainsCleanupOwner(t *testing.T) {
+	r, p := nativePolicy(t, false)
+	config, _, _ := sourcedMirrorHarness(t)
+	fault := &nativeSourcedFault{netlinkPlatform: p, failAfterStanding: true, failRemoval: true}
+	r.use(fault)
+	r.table = r.table.Normalized()
+	t.Cleanup(func() {
+		p.retable(config.table)
+		_ = p.clearSourcedStanding()
+	})
+	runNativePolicy(t, r)
+	keyed := r.Table()
+	keyed.Sourced = config.table.Sourced
+	if err := r.SetTable(keyed, nil, nil); err == nil {
+		t.Fatal("first-key failure injection was not reached")
+	}
+	if r.Table().Sourced != nil {
+		t.Fatal("failed first key did not restore the accepted keyless table")
+	}
+	fault.failRemoval = false
+	before := r.Stats().At
+	r.network <- struct{}{}
+	waitSyntheticSourcedPass(t, r, before)
+	rules, err := p.SourcedRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(rules, func(rule DumpedRule) bool { return sourcedPriority(rule.Priority) && rule.Protocol == p.table.Proto }) {
+		t.Fatal("recoverable first-key residue has no cleanup owner")
+	}
+}
