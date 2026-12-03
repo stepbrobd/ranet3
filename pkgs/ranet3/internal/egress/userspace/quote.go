@@ -153,14 +153,17 @@ func (u *udpRelay) relayQuoted(q quotedError) bool {
 		return false
 	}
 	u.mu.RLock()
+	defer u.mu.RUnlock()
 	m := u.ports[q.from]
-	u.mu.RUnlock()
 	if m == nil {
 		return false
 	}
 	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.closed {
+		return false
+	}
 	dst := m.destinations[q.to]
-	m.mu.RUnlock()
 	if dst == nil {
 		return false
 	}

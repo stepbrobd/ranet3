@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"runtime"
 	"syscall"
 	"testing"
 )
@@ -152,6 +153,36 @@ func TestQuotedIPv6ExtensionChain(t *testing.T) {
 				t.Errorf("quoted UDP behind destination options read as %+v, %q", q, reason)
 			}
 		})
+	}
+}
+
+func TestQuotedErrorKeepsMappingLiveThroughRelay(t *testing.T) {
+	h := newRelayHarness(t, nil)
+	from := netip.MustParseAddrPort("198.51.100.17:40000")
+	to := netip.MustParseAddrPort("203.0.113.9:4000")
+	dst := &destination{to: to}
+	defer h.mapped(netip.AddrPortFrom(leaf4, 40000), from, dst)()
+	m := h.x.udp.ports[from]
+
+	dst.mu.Lock()
+	done := make(chan struct{})
+	go func() {
+		h.x.udp.relayQuoted(quotedError{protocol: protoUDP, from: from, to: to})
+		close(done)
+	}()
+	held := false
+	for range 10000 {
+		if !m.mu.TryLock() {
+			held = true
+			break
+		}
+		m.mu.Unlock()
+		runtime.Gosched()
+	}
+	dst.mu.Unlock()
+	<-done
+	if !held {
+		t.Error("the mapping could be retired while its error waited to reach the leaf")
 	}
 }
 
