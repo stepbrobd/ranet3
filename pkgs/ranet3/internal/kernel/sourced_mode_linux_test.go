@@ -7,9 +7,11 @@ package kernel
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -119,5 +121,41 @@ func TestSourcedDeliveryModeFallbackMatrix(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+type failedSourcedRetirement struct{ *netlinkPlatform }
+
+func (*failedSourcedRetirement) retireSourced(*Reconciler, []Route, bool) error {
+	return unix.ENOBUFS
+}
+
+func TestSourcedFailureStillRepairsNativeFallback(t *testing.T) {
+	const device, uplink = "ranetsw0", "ranetup0"
+	plat := rootRulePlatform(t, device)
+	table, runtime := fallbackNoneOverUplink(t, device, uplink)
+	table.Sourced = &Sourced{To: []schema.Prefix{schema.MustPrefix("3fff:db8:20::/64")}, ID: 201}
+	plat.retable(table)
+	r := newReconciler(table, runtime, table.Assigned(nil), netstack.NewRouteTable(), &failedSourcedRetirement{plat})
+	exit, _ := r.exitPass(nil, nil, r.readNetwork())
+	sets, asked := r.fallbackFor(exit, nil)
+	if !asked {
+		t.Fatal("the mode does not ask for the switch")
+	}
+	if err := r.reconcile(); !errors.Is(err, unix.ENOBUFS) {
+		t.Fatalf("the sourced failure was lost: %v", err)
+	}
+	if read, err := plat.readFallback(sets); err != nil || read.fault != "" {
+		t.Fatalf("failed sourced pass left the switch unreadable: %+v, %v", read, err)
+	}
+	if err := sendFrom(t, netip.MustParseAddr("192.0.2.200"), 9, ""); !errors.Is(err, unix.EPERM) {
+		t.Errorf("failed sourced pass allowed traffic beyond the LAN: %v", err)
+	}
+	rules, err := plat.SourcedRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.ContainsFunc(rules, func(rule DumpedRule) bool { return rule.Priority == prioritySourcedPeer }) {
+		t.Fatal("failed sourced pass left an admitted peer rule")
 	}
 }

@@ -42,11 +42,10 @@
 // # Failure
 //
 // Every step reports its netlink errors rather than swallowing them, and a
-// failed pass is retried with capped exponential backoff. The steps are
-// independent, so one failing step never skips the others. Every apply is
-// idempotent and every pass recomputes the difference against a fresh kernel
-// dump, so a pass that fails halfway leaves the kernel in a state the next
-// pass repairs.
+// failed pass is retried with capped exponential backoff. Ordinary steps are
+// independent after sourced protection is installed. A sourced failure disarms
+// positive admission and still repairs the independent fallback switch. Every
+// apply is idempotent and recomputes the difference against a fresh kernel dump.
 package kernel
 
 import (
@@ -1610,9 +1609,9 @@ func (r *Reconciler) settle(ctx context.Context, changed, notify <-chan struct{}
 	}
 }
 
-// reconcile brings the kernel to one snapshot. The steps are independent and
-// every error is collected, so an address that cannot be assigned does not stop
-// routes or rules from being installed.
+// reconcile brings the kernel to one snapshot. Ordinary steps collect their
+// errors independently after sourced protection is installed, and a sourced
+// failure still repairs the fallback switch.
 //
 // The pass is recorded here rather than inside applyRoutes, so that what a
 // diagnostic reports is the error Run logged rather than part of it: a
@@ -1621,10 +1620,30 @@ func (r *Reconciler) settle(ctx context.Context, changed, notify <-chan struct{}
 func (r *Reconciler) reconcile() (err error) {
 	started := time.Now()
 	r.routePass = Stats{Members: r.routePass.Members, Holes: r.routePass.Holes, Beneath: r.routePass.Beneath, Held: r.routePass.Held, HeldUnknown: r.routePass.HeldUnknown, Owed: r.routePass.Owed}
+	fallbackAttempted := false
 	defer func() {
 		if err != nil && r.table.Sourced != nil {
 			if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok {
 				err = errors.Join(err, disarm.disarmSourcedPeers(r))
+			}
+			if !fallbackAttempted && r.table.Mode() != nil {
+				snapshot := r.src.Snapshot()
+				network := r.readNetwork()
+				exit, _ := r.exitPass(r.tun, snapshot, network)
+				if exit.fallback {
+					exit.own = thrown(r.desired(snapshot, network))
+				}
+				var own []netip.Prefix
+				if r.rules != nil {
+					own = r.ownPrefixes(snapshot)
+				}
+				sets, asked := r.fallbackFor(exit, own)
+				r.switchAsked = asked
+				fallback, fallbackErr := r.applyFallback(sets, asked)
+				if r.exitStatus != nil {
+					r.exitStatus.Fallback = fallback
+				}
+				err = errors.Join(err, fallbackErr)
 			}
 		}
 		r.recordPass(err, time.Since(started))
@@ -1714,6 +1733,7 @@ func (r *Reconciler) reconcile() (err error) {
 		r.switchAsked = asked
 	}
 	if judged && !asked {
+		fallbackAttempted = true
 		fallback, fallbackErr = r.applyFallback(sets, asked)
 	}
 	routesErr := r.applyRoutes(desired, r.coverFamilies(status), r.bare, rules)
@@ -1727,6 +1747,7 @@ func (r *Reconciler) reconcile() (err error) {
 		r.reportExit(status)
 	}
 	if judged && asked {
+		fallbackAttempted = true
 		fallback, fallbackErr = r.applyFallback(sets, asked)
 	}
 	if judged && r.exitStatus != nil {
