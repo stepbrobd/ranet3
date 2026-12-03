@@ -642,7 +642,7 @@ func TestReaderTakesTheLowestMetricUnicastDefault(t *testing.T) {
 		{"the dock gone", []netlink.Message{unreachable, wifi}, DefaultRoute{Interface: "wlan0", Gateway: wifiGateway}},
 		{"no unicast default", []netlink.Message{unreachable, nearer}, DefaultRoute{}},
 	} {
-		if got := upDefault(arm.dump, unix.AF_INET, up); got != arm.route {
+		if got := upDefault(arm.dump, unix.AF_INET, up, 0); got != arm.route {
 			t.Errorf("%s: the reader takes %+v, want %+v", arm.name, got, arm.route)
 		}
 	}
@@ -701,8 +701,34 @@ func TestRouteHopTakesTheFirstLiveHop(t *testing.T) {
 		{"a dead last hop of unaligned length", multipath(unaligned(nexthop(2, unix.RTNH_F_DEAD, first))), 0, netip.Addr{}},
 		{"a message shorter than its header", netlink.Message{Kind: unix.RTM_NEWROUTE, Data: make([]byte, unix.SizeofRtMsg-1)}, 0, netip.Addr{}},
 	} {
-		if device, gateway := routeHop(arm.message); device != arm.device || gateway != arm.gateway {
+		if device, gateway := routeHop(arm.message, 0); device != arm.device || gateway != arm.gateway {
 			t.Errorf("%s: the hop is device %d through %v, want %d through %v", arm.name, device, gateway, arm.device, arm.gateway)
+		}
+	}
+}
+
+func TestMixedMultipathDefaultWatch(t *testing.T) {
+	const mesh, uplink = 9, 2
+	gateway := netip.MustParseAddr("192.0.2.1")
+	up := map[uint32]string{uplink: "eth0"}
+	for _, indexes := range [][2]uint32{{mesh, uplink}, {uplink, mesh}} {
+		body := make([]byte, unix.SizeofRtMsg)
+		body[0] = unix.AF_INET
+		body[7] = unix.RTN_UNICAST
+		body = netlink.PutAttrU32(body, unix.RTA_TABLE, unix.RT_TABLE_MAIN)
+		body = netlink.PutAttr(body, unix.RTA_MULTIPATH, slices.Concat(
+			nexthop(indexes[0], 0, gateway), nexthop(indexes[1], 0, gateway)))
+		message := netlink.Message{Kind: unix.RTM_NEWROUTE, Data: body}
+		if !hostWakes(mesh)(message) {
+			t.Errorf("hops %v: mixed default did not wake the watch", indexes)
+		}
+		got := upDefault([]netlink.Message{message}, unix.AF_INET, up, mesh)
+		want := DefaultRoute{Interface: "eth0", Gateway: gateway}
+		if got != want {
+			t.Errorf("hops %v: default %+v, want %+v", indexes, got, want)
+		}
+		if change, moved := diffFamily(FamilyIPv4, NetworkFamily{}, NetworkFamily{Default: got}); !moved || !change.DefaultMoved() {
+			t.Errorf("hops %v: uplink default did not signal a change", indexes)
 		}
 	}
 }

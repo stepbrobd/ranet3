@@ -61,8 +61,8 @@ func hostWakes(mesh uint32) func(netlink.Message) bool {
 			if len(message.Data) < unix.SizeofRtMsg || message.Data[1] != 0 {
 				return false
 			}
-			oif, _ := routeHop(message)
-			return notificationTable(message) == unix.RT_TABLE_MAIN && outsideMesh(oif, mesh)
+			oif, _ := routeHop(message, mesh)
+			return notificationTable(message) == unix.RT_TABLE_MAIN && oif != 0
 		}
 		return false
 	}
@@ -103,7 +103,7 @@ func (h hostReader) read() (NetworkState, error) {
 		}
 		family.out.Links = upAddresses(addresses, family.af, up)
 		family.out.Addresses = linkAddresses(family.out.Links)
-		family.out.Default = upDefault(routes, family.af, up)
+		family.out.Default = upDefault(routes, family.af, up, h.mesh)
 	}
 	return state, nil
 }
@@ -182,7 +182,7 @@ func upAddresses(replies []netlink.Message, family uint8, up map[uint32]string) 
 }
 
 // upDefault is the default of one family a dump of main holds leaving by a link in up, the one of lowest metric where there are several
-func upDefault(replies []netlink.Message, family uint8, up map[uint32]string) DefaultRoute {
+func upDefault(replies []netlink.Message, family uint8, up map[uint32]string, mesh uint32) DefaultRoute {
 	var best DefaultRoute
 	var bestMetric uint32
 	for _, reply := range replies {
@@ -193,7 +193,7 @@ func upDefault(replies []netlink.Message, family uint8, up map[uint32]string) De
 		if dstLen != 0 || srcLen != 0 || kind != unix.RTN_UNICAST || notificationTable(reply) != unix.RT_TABLE_MAIN {
 			continue
 		}
-		oif, gateway := routeHop(reply)
+		oif, gateway := routeHop(reply, mesh)
 		name, ok := up[oif]
 		if !ok {
 			continue
@@ -211,14 +211,14 @@ func upDefault(replies []netlink.Message, family uint8, up map[uint32]string) De
 	return best
 }
 
-// routeHop is the device and gateway of one route, the first live hop of a multipath one
-// a hop the kernel marks dead or without carrier answers device 0, and so does a malformed one
-func routeHop(message netlink.Message) (uint32, netip.Addr) {
+// routeHop is the first live hop outside the mesh
+// a hop the kernel marks dead or without carrier, or a malformed route, yields no device
+func routeHop(message netlink.Message, mesh uint32) (uint32, netip.Addr) {
 	for hop, err := range routeNextHops(message) {
 		if err != nil {
 			break
 		}
-		if hop.flags&(unix.RTNH_F_DEAD|unix.RTNH_F_LINKDOWN) == 0 {
+		if hop.index != 0 && outsideMesh(hop.index, mesh) && hop.flags&(unix.RTNH_F_DEAD|unix.RTNH_F_LINKDOWN) == 0 {
 			return hop.index, hop.gateway
 		}
 	}
