@@ -46,16 +46,14 @@ type quotedError struct {
 // unreachable, time exceeded or parameter problem, or an ICMPv6 one of types 1
 // to 4, quoting a UDP or TCP datagram's addresses and ports whole, "" for one.
 //
-// It never reads the quoted IPv4 total length, which XNU hands in the host's
-// byte order (23552 for a 92 byte datagram), and checks the quoted IPv4
-// header's checksum with that field written back in network order (RFC 5508
-// REQ-3 (a)), the one field XNU turns. A too big's MTU is the message's, else
-// routeMTU of the quoted destination, the MTU of the exit's own route, where
-// the message carries none, as a router older than RFC 1191 sends it (its
-// section 4): RFC 1191 gives no such figure, and the next hop past the exit's
-// link may be narrower. Where an RFC 4884 extension follows the quote, the
+// It uses the quoted IPv4 total length only for the legacy too-big plateau:
+// XNU hands it in host byte order. It checks the quoted IPv4 header checksum
+// with that field written back in network order (RFC 5508
+// REQ-3 (a)), the one field XNU turns. A too big carries its next-hop MTU,
+// or the RFC 1191 section 5 plateau below the quoted IPv4 packet length where
+// an older router sent zero. Where an RFC 4884 extension follows the quote, the
 // quote ends where the message's length attribute says (original).
-func readQuotedError(message []byte, ipv6 bool, offender netip.Addr, routeMTU func(netip.Addr) int) (quotedError, string) {
+func readQuotedError(message []byte, ipv6 bool, offender netip.Addr, _ func(netip.Addr) int) (quotedError, string) {
 	var q quotedError
 	if len(message) < 8 {
 		return q, reasonNotOurs
@@ -103,8 +101,14 @@ func readQuotedError(message []byte, ipv6 bool, offender netip.Addr, routeMTU fu
 		switch {
 		case q.kind == 3 && q.code == 4:
 			q.info = uint32(binary.BigEndian.Uint16(message[6:8]))
-			if q.info == 0 && routeMTU != nil {
-				q.info = uint32(routeMTU(q.to.Addr()))
+			if q.info == 0 {
+				length := int(binary.NativeEndian.Uint16(quote[2:4]))
+				for _, plateau := range [...]int{65535, 32000, 17914, 8166, 4352, 2002, 1492, 1006, 508, 296, 68} {
+					if plateau < length {
+						q.info = uint32(plateau)
+						break
+					}
+				}
 			}
 		case q.kind == 12:
 			q.info = uint32(message[4])

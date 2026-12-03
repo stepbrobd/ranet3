@@ -29,16 +29,15 @@ func quotedMessage(kind, code byte, rest uint32, datagram []byte, quoted int) []
 }
 
 // An error an ICMP socket reads is matched by the protocol, the addresses and
-// the ports of the datagram it quotes, whatever the quoted IPv4 total length
-// claims: XNU hands it in the host's order, and a claim past the quote is not
-// read either. The quoted IPv4 header's checksum is checked with that field
-// written back in network order, and a damaged one is counted. A too big
-// carries the message's MTU, or the route's where the message carries none,
-// a parameter problem its pointer, and a quoted UDP header its length. Where
-// an RFC 4884 extension follows the quote, the quote ends where the
-// message's length attribute says. Any other
-// message, a quote of a fragment past the first or of another protocol, is no
-// error of the exit's.
+// the ports of the datagram it quotes. XNU hands the quoted IPv4 total length
+// in host order, and a claim past the quote is not read except for a legacy
+// too-big plateau. The quoted IPv4 header's checksum is checked with that
+// field written back in network order, and a damaged one is counted. A too
+// big carries the message's MTU, or the next lower plateau when it carries
+// none, a parameter problem its pointer, and a quoted UDP header its length.
+// Where an RFC 4884 extension follows the quote, the quote ends where the
+// message's length attribute says. Any other message, a quote of a fragment
+// past the first or of another protocol, is no error of the exit's.
 func TestQuotedErrorIsReadWhateverItsIPv4LengthClaims(t *testing.T) {
 	outside4, server := netip.MustParseAddrPort("198.51.100.17:40000"), netip.MustParseAddrPort("203.0.113.9:4000")
 	outside6, server6 := netip.MustParseAddrPort("[2001:db8:1::1]:40000"), netip.MustParseAddrPort("[2001:db8::9]:4000")
@@ -82,7 +81,7 @@ func TestQuotedErrorIsReadWhateverItsIPv4LengthClaims(t *testing.T) {
 		want    want
 	}{
 		{"ipv4 too big with its mtu", quotedMessage(3, 4, 1400, datagram4, 20+8+16), false, want{"", outside4, server, 3, 4, 1400, 16, protoUDP, udp4}},
-		{"ipv4 too big with no mtu", quotedMessage(3, 4, 0, datagram4, 20+8), false, want{"", outside4, server, 3, 4, 1280, 0, protoUDP, udp4}},
+		{"ipv4 too big with no mtu", quotedMessage(3, 4, 0, datagram4, 20+8), false, want{"", outside4, server, 3, 4, 68, 0, protoUDP, udp4}},
 		{"ipv4 length claiming past the quote", quotedMessage(11, 0, 0, claiming, 20+8), false, want{"", outside4, server, 11, 0, 0, 0, protoUDP, udp4}},
 		{"ipv4 parameter problem", quotedMessage(12, 0, 9<<24, datagram4, 20+8), false, want{"", outside4, server, 12, 0, 9, 0, protoUDP, udp4}},
 		{"ipv4 tcp", quotedMessage(3, 1, 0, segment, 20+8), false, want{"", outside4, server, 3, 1, 0, 0, protoTCP, 0}},
@@ -121,6 +120,25 @@ func TestQuotedErrorIsReadWhateverItsIPv4LengthClaims(t *testing.T) {
 				t.Errorf("read %+v from %s, want %+v from %s", got, q.offender, c.want, router)
 			}
 		})
+	}
+}
+
+func TestQuotedIPv4LegacyTooBigUsesPlateauBelowPacket(t *testing.T) {
+	from := netip.MustParseAddrPort("198.51.100.17:40000")
+	to := netip.MustParseAddrPort("203.0.113.9:4000")
+	for _, c := range []struct {
+		length, plateau int
+	}{
+		{1500, 1492},
+		{1492, 1006},
+		{1280, 1006},
+		{1007, 1006},
+	} {
+		datagram := udpDatagram(from, to, bytes.Repeat([]byte{0x41}, c.length-28))
+		q, reason := readQuotedError(quotedMessage(3, 4, 0, datagram, 28), false, netip.MustParseAddr("198.51.100.1"), func(netip.Addr) int { return 1500 })
+		if reason != "" || q.info != uint32(c.plateau) {
+			t.Errorf("packet length %d: MTU %d, reason %q, want plateau %d", c.length, q.info, reason, c.plateau)
+		}
 	}
 }
 
