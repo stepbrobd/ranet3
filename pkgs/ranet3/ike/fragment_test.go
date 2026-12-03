@@ -544,7 +544,7 @@ func testIKEAuthAnswerKeepsTheRequestsThresholdOnceThePathFalls(t *testing.T) {
 	}
 }
 
-// the IKE_AUTH answer grows with the responder's identity, which nothing bounds, so with an identity text of 316 octets it passes the request's largest datagram of 661 octets
+// the IKE_AUTH answer grows with three identity attributes at the 64-character DN bound, so it passes the request's largest datagram
 // over a path of 9000 it goes in fragments within that datagram
 // RFC 7383 section 2.5.1: "The responder in the exchange may use the maximum size of the received IKE Fragment message IP datagrams as a threshold when constructing a fragmented response."
 func TestIKEAuthAnswerOfALongIdentityGoesWithinTheRequestsDatagrams(t *testing.T) {
@@ -552,7 +552,7 @@ func TestIKEAuthAnswerOfALongIdentityGoesWithinTheRequestsDatagrams(t *testing.T
 }
 
 func testIKEAuthAnswerOfALongIdentityGoesWithinTheRequestsDatagrams(t *testing.T) {
-	local := identity.MustParse("testorg/server" + strings.Repeat("x", 300) + ":1")
+	local := identity.MustParse(strings.Repeat("o", 64) + "/" + strings.Repeat("%C3%A9", 64) + ":" + strings.Repeat("1", 64))
 	h := newConfiguredResponderHarness(t, map[identity.Identity]Family{local: IPv4}, nil, func(cfg *ResponderConfig) { cfg.pathMTU = pathMTUOf(9000) })
 	h.lists.Store(&Suites{kex: []kexEntry{entry768}})
 	s, refused := openScriptedWith(t, h, ikeOffer(addkeOf(TransADDKE1, ML_KEM_768)), []RawPayload{fragmentationSupported}, true)
@@ -562,15 +562,15 @@ func testIKEAuthAnswerOfALongIdentityGoesWithinTheRequestsDatagrams(t *testing.T
 	s.intermediate(1, ML_KEM_768)
 	payloads := s.authPayloads(s.model.signed(s.message1, s.model.nr, s.model.keys[3], scriptedIDi, 2))
 	payloads[1].Body = idBody(local.String())
-	s.cut = 600
+	s.cut = 500
 	s.send(IKE_AUTH, 2, payloads)
 	header, inner, _ := s.receive()
 	if header.ExchangeType != IKE_AUTH || findType(inner, PayloadAUTH) == nil {
 		t.Fatalf("the responder answered exchange %d with payload types %v", header.ExchangeType, payloadTypes(inner))
 	}
 	// the answer whole carries the IKE header, the Encrypted payload's header, an IV of 8 octets, the Pad Length and an ICV of 16 past its plaintext
-	if whole := len(encodePayloadChain(inner)) + HeaderLen + genericPayloadHeaderLen + 8 + 1 + 16; len(local.String()) != 316 || largest(s.sent) != 661 || whole <= largest(s.sent) {
-		t.Fatalf("an identity text of %d octets and a request in datagrams of at most %d drew an answer of %d octets whole, want 316, 661 and an answer past the request's datagrams", len(local.String()), largest(s.sent), whole)
+	if whole := len(encodePayloadChain(inner)) + HeaderLen + genericPayloadHeaderLen + 8 + 1 + 16; len(local.String()) != 514 || largest(s.sent) != 561 || whole <= largest(s.sent) {
+		t.Fatalf("an identity text of %d octets and a request in datagrams of at most %d octets drew an answer of %d octets whole, want 514, 561 and an answer past the request's datagrams", len(local.String()), largest(s.sent), whole)
 	}
 	if len(s.got) < 2 || largest(s.got) > largest(s.sent) {
 		t.Errorf("the IKE_AUTH answer went in %d datagrams of at most %d octets, over a path of 9000, want fragments within the request's %d", len(s.got), largest(s.got), largest(s.sent))

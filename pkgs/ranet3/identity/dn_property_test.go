@@ -14,14 +14,26 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/pbt"
 )
 
-// drawWirePart draws a part of any bytes, its length drawn outright where a DER length moves to the long form and to a second length octet
-func drawWirePart(tc hegel.TestCase) string {
-	size := hegel.Draw(tc, hegel.OneOf(pbt.Spanning(1, 300), hegel.SampledFrom([]int{127, 128, 255, 256})))
-	return string(hegel.Draw(tc, hegel.Binary(size, size)))
+// drawDNPart draws valid characters at lengths across the 64-character bound
+func drawDNPart(tc hegel.TestCase, alphabet string, size int) string {
+	part := hegel.Draw(tc, hegel.Binary(size, size))
+	for i := range part {
+		part[i] = alphabet[int(part[i])%len(alphabet)]
+	}
+	return string(part)
 }
 
-func drawEndpoint(tc hegel.TestCase) Identity {
-	id, err := From(drawWirePart(tc), drawWirePart(tc), drawWirePart(tc))
+func drawEndpoint(tc hegel.TestCase, printable bool) Identity {
+	alphabet := "azAZ09-/@?"
+	if printable {
+		alphabet = "azAZ09-/?"
+	}
+	size := func() int { return hegel.Draw(tc, pbt.Spanning(1, 64)) }
+	id, err := From(
+		drawDNPart(tc, alphabet, size()),
+		drawDNPart(tc, alphabet, size()),
+		drawDNPart(tc, "azAZ09-/?:= '()+,", size()),
+	)
 	if err != nil {
 		panic(err)
 	}
@@ -30,7 +42,7 @@ func drawEndpoint(tc hegel.TestCase) Identity {
 
 func TestEndpointReadsBackFromItsDN(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
-		id := drawEndpoint(ht)
+		id := drawEndpoint(ht, false)
 		der, err := id.DN()
 		if err != nil {
 			ht.Fatalf("DN refused %#v: %v", id, err)
@@ -44,20 +56,20 @@ func TestEndpointReadsBackFromItsDN(t *testing.T) {
 	})
 }
 
-// strongSwan picks each attribute's string type from its characters and may order the RDNs its own way, and every such spelling names one endpoint
+// strongSwan may write valid PrintableString values for O and CN in any order
 func TestEachStringTypeAndOrderOfTheRDNsReadsAsOneEndpoint(t *testing.T) {
 	orders := [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}}
 	oids := [3][]byte{oidOrganizationName, oidCommonName, oidSerialNumber}
 	pbt.Check(t, func(ht *hegel.T) {
-		id := drawEndpoint(ht)
+		id := drawEndpoint(ht, true)
 		values := [3]string{id.organization, id.name, id.serial}
-		for printable := range 8 {
+		for printable := range 4 {
 			for _, order := range orders {
 				var rdns [][]byte
 				for _, i := range order {
-					value := derUTF8String(values[i])
-					if printable>>i&1 == 1 {
-						value = derPrintableString(values[i])
+					value := derPrintableString(values[i])
+					if i != 2 && printable>>i&1 == 0 {
+						value = derUTF8String(values[i])
 					}
 					rdns = append(rdns, derSet(derSequence(oids[i], value)))
 				}
@@ -69,13 +81,39 @@ func TestEachStringTypeAndOrderOfTheRDNsReadsAsOneEndpoint(t *testing.T) {
 	})
 }
 
+func TestDNRefusesPartsBeyondTheBound(t *testing.T) {
+	pbt.Check(t, func(ht *hegel.T) {
+		size := hegel.Draw(ht, pbt.Spanning(65, 80))
+		part := drawDNPart(ht, "azAZ09", size)
+		for i := range 3 {
+			values := [3]string{"example", "node", "1"}
+			values[i] = part
+			id, err := From(values[0], values[1], values[2])
+			if err != nil {
+				panic(err)
+			}
+			if der, err := id.DN(); err == nil {
+				ht.Fatalf("%#v was written as %x", id, der)
+			}
+			wire := derSequence(
+				derSet(derSequence(oidOrganizationName, derUTF8String(values[0]))),
+				derSet(derSequence(oidCommonName, derUTF8String(values[1]))),
+				derSet(derSequence(oidSerialNumber, derPrintableString(values[2]))),
+			)
+			if got, err := FromDN(wire); err == nil {
+				ht.Fatalf("overbound %d read as %#v", i, got)
+			}
+		}
+	})
+}
+
 // the decoders return on any bytes a peer sends, a damaged name and every cut of one included, and a name cut short is refused
 func TestDNDecodersReturnOnArbitraryBytes(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		arbitrary := hegel.Draw(ht, hegel.Binary(0, 600))
 		_, _ = FromDN(arbitrary)
 		_, _, _ = derAttribute(arbitrary)
-		der, err := drawEndpoint(ht).DN()
+		der, err := drawEndpoint(ht, false).DN()
 		if err != nil {
 			panic(err)
 		}

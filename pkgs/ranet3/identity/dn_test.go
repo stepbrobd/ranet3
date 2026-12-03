@@ -64,7 +64,7 @@ func TestDERLengthBeyondTheBufferIsRefusedNotSliced(t *testing.T) {
 func TestEndpointRoundTripsThroughItsDN(t *testing.T) {
 	for _, id := range []Identity{
 		MustParse("testorg/server:1"),
-		{"an organization long enough to need a two octet DER length, padded out to be sure", "node", "42"},
+		{strings.Repeat("o", 64), "node", "42"},
 	} {
 		der, err := id.DN()
 		if err != nil {

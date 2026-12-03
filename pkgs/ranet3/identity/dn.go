@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"unicode/utf8"
 )
 
 // X.501 attribute types, RFC 4519, each as its whole DER element
@@ -23,6 +25,15 @@ var (
 func (id Identity) DN() ([]byte, error) {
 	if id.serial == "" {
 		return nil, fmt.Errorf("identity: %q names no endpoint, and only an endpoint goes on the wire", id.String())
+	}
+	if err := checkDNValue(id.organization, 0x0c); err != nil {
+		return nil, err
+	}
+	if err := checkDNValue(id.name, 0x0c); err != nil {
+		return nil, err
+	}
+	if err := checkDNValue(id.serial, 0x13); err != nil {
+		return nil, err
 	}
 	atv := func(oid, value []byte) []byte { return derSequence(oid, value) }
 	rdn := func(a []byte) []byte { return derSet(a) }
@@ -83,10 +94,25 @@ func FromDN(der []byte) (Identity, error) {
 	if count != len(targets) {
 		return Identity{}, fmt.Errorf("identity: the name has %d attributes, want %d", count, len(targets))
 	}
-	if serialNumber == "" {
-		return Identity{}, errors.New("identity: the serial is empty")
-	}
 	return From(organization, commonName, serialNumber)
+}
+
+func checkDNValue(value string, tag byte) error {
+	if !utf8.ValidString(value) {
+		return errors.New("identity: DN value is not UTF-8")
+	}
+	if n := utf8.RuneCountInString(value); n == 0 || n > 64 {
+		return fmt.Errorf("identity: DN value has %d characters, want 1..64", n)
+	}
+	if tag == 0x13 {
+		for _, c := range value {
+			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune(" '()+,-./:=?", c) {
+				continue
+			}
+			return errors.New("identity: DN PrintableString contains a non-printable character")
+		}
+	}
+	return nil
 }
 
 func derLen(n int) []byte {
@@ -153,8 +179,7 @@ func derElement(b []byte) (tag byte, content, rest []byte, err error) {
 }
 
 // derAttribute reads one single-valued RDN, SET{SEQUENCE{OID, value}}, and returns the attribute's whole OID element and its string
-// UTF8String and PrintableString are both read for any attribute, since strongSwan picks the type from the value's characters
-// AUTH signs the bytes received, so a name read from either spelling still needs that peer's key
+// O and CN may be UTF8String or PrintableString, but serialNumber must be PrintableString
 func derAttribute(rdn []byte) (oid []byte, value string, err error) {
 	setTag, set, rest, err := derElement(rdn)
 	if err != nil {
@@ -182,10 +207,15 @@ func derAttribute(rdn []byte) (oid []byte, value string, err error) {
 	if len(rest) != 0 {
 		return nil, "", errors.New("identity: an attribute has trailing data")
 	}
-	switch valueTag {
-	case 0x0c, 0x13:
-		return oid, string(content), nil
-	default:
+	if valueTag != 0x0c && valueTag != 0x13 {
 		return nil, "", fmt.Errorf("identity: an attribute has string type %#x", valueTag)
 	}
+	if bytes.Equal(oid, oidSerialNumber) && valueTag != 0x13 {
+		return nil, "", errors.New("identity: serialNumber is not PrintableString")
+	}
+	value = string(content)
+	if err := checkDNValue(value, valueTag); err != nil {
+		return nil, "", err
+	}
+	return oid, value, nil
 }

@@ -76,17 +76,6 @@ func TestIdentityAndAuthPayloadsKeepTheirBytes(t *testing.T) {
 			initiatorResolved: "type=dn sent=dn",
 			responderResolved: "type=dn sent=dn",
 		},
-		"a non-ASCII organization with a 130 octet common name": {
-			initiator: client,
-			responder: identity.MustParse("r%C3%A9seau/" + strings.Repeat("node", 32) + "-1:13001"),
-			idi:       "09000000302f3110300e060355040a0c07746573746f7267310f300d06035504030c06636c69656e74310a30080603550405130132",
-			idr: "090000003081b23110300e060355040a0c0772c3a97365617531818d30818a06035504030c8182" +
-				strings.Repeat("6e6f6465", 32) + "2d31310e300c060355040513053133303031",
-			initiatorAuth:     "0e00000007300506032b6570414fe458e1f05bcd413a5f8d44612a1ce4bc89e8ca64e1aa27ae262e88deebd288e862bf1447095e4640f06cb1848fbe19be0f382129705cd45c402423c3c106",
-			responderAuth:     "0e00000007300506032b65702d26b1c575218e3bbdec04977abc1c39bf2cf44a7a23e528ac134a09c79ce0896c4a7318a76cd37e38ba59845dbe1b75216408beeeb4bdbb5b26719d2fb4020b",
-			initiatorResolved: "type=dn sent=dn",
-			responderResolved: "type=dn sent=dn",
-		},
 		// strongSwan writes O and CN as PrintableString when the value allows it
 		"IDr in PrintableString naming one of two local endpoints": {
 			initiator:         client,
@@ -213,6 +202,18 @@ func TestIdentityAndAuthPayloadsKeepTheirBytes(t *testing.T) {
 			t.Run("initiator", bubble.Run(func(t *testing.T) { checkInitiatorPayloads(t, x) }))
 			t.Run("responder", bubble.Run(func(t *testing.T) { checkResponderPayloads(t, x) }))
 		})
+	}
+}
+
+func TestIdentityRefusesOverlongCommonName(t *testing.T) {
+	id := identity.MustParse("r%C3%A9seau/" + strings.Repeat("node", 32) + "-1:13001")
+	if body, err := encodeID(id); err == nil {
+		t.Fatalf("overlong common name was written as %x", body)
+	}
+	body := "090000003081b23110300e060355040a0c0772c3a97365617531818d30818a06035504030c8182" +
+		strings.Repeat("6e6f6465", 32) + "2d31310e300c060355040513053133303031"
+	if got, err := (Aliases{}).resolve(goldenBytes(body)); err == nil {
+		t.Fatalf("overlong common name was read as %#v", got)
 	}
 }
 

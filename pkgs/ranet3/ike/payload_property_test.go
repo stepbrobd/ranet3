@@ -445,12 +445,15 @@ func TestNonceRoundTrips(t *testing.T) {
 	})
 }
 
-// drawName draws one part of an endpoint's name, with the lengths where a DER
-// length moves from one octet to the long form and from one length octet to
-// two among the edges
+// drawName draws a valid DN part, including the 1 and 64 character bounds
 func drawName(tc hegel.TestCase) string {
-	size := hegel.Draw(tc, withEdges(hegel.Integers(1, 300), 1, 127, 128, 255, 256, 300))
-	return string(hegel.Draw(tc, hegel.Binary(size, size)))
+	size := hegel.Draw(tc, withEdges(hegel.Integers(1, 64), 1, 64))
+	part := hegel.Draw(tc, hegel.Binary(size, size))
+	const alphabet = "azAZ09"
+	for i := range part {
+		part[i] = alphabet[int(part[i])%len(alphabet)]
+	}
+	return string(part)
 }
 
 // an ID payload reads back as its type and data whatever its RESERVED octets hold, which EncodeID writes as zero
