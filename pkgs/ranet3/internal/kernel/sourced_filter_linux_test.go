@@ -13,6 +13,8 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ranet3.com/pkgs/ranet3/internal/netlink"
+	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/nftables"
 	"ranet3.com/pkgs/ranet3/schema"
 )
@@ -25,6 +27,38 @@ func TestSourcedFilterFailurePreventsPolicyAdmission(t *testing.T) {
 	}
 	if conn.writes.Load() != 0 {
 		t.Fatal("sourced or ordinary rules were admitted without the forward refusal")
+	}
+}
+
+func TestAbsentSourcedKeyLeavesNoNftObjects(t *testing.T) {
+	lab := openSourcedPMTULab(t)
+	r := newReconciler(lab.p.table, Runtime{Interface: "mesh0"}, nil, netstack.NewRouteTable(), lab.p)
+	reads := 0
+	lab.p.sourcedFilterRead = func() SourcedFilter {
+		reads++
+		return SourcedFilter{State: "absent"}
+	}
+	if err := lab.p.standSourced(r, passNetwork{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.observeSourced(nil); err != nil {
+		t.Fatal(err)
+	}
+	if reads != 0 {
+		t.Fatalf("keyless observation made %d sourced nft reads", reads)
+	}
+	conn, err := nftables.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	tables, err := nftables.Tables(conn, nftables.Table)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := tables[unix.NFPROTO_INET]; exists {
+		chains, err := nftables.TableChains(conn, unix.NFPROTO_INET, nftables.Table)
+		t.Fatalf("keyless pass created an nft table with chains %v: %v", chains, err)
 	}
 }
 
@@ -61,6 +95,54 @@ func TestSourcedFilterStaysUntilSourcedPolicyIsDisarmed(t *testing.T) {
 		if err != nil || slices.Contains(chains, chain.Name) {
 			t.Fatalf("forward refusal's chain %s survived complete disarm: %v, %v", chain.Name, chains, err)
 		}
+	}
+}
+
+func TestSourcedOutputLeavesAfterRules(t *testing.T) {
+	lab := openSourcedPMTULab(t)
+	protected := schema.MustPrefix("2001:db8:ffff::/96")
+	target := addr("2001:db8:ffff::10")
+	lab.protect(t, protected, prefix("2001:db8:2::/64"))
+	if err := lab.p.AddRule(Rule{Family: FamilyIPv6, Priority: 5000, To: protected, Table: schema.TableMain}); err != nil {
+		t.Fatal(err)
+	}
+	lab.p.sourcedFilterClear = func() error {
+		rules, err := lab.p.SourcedRules()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(rules, func(rule DumpedRule) bool {
+			return rule.Protocol == lab.p.table.Proto && sourcedPriority(rule.Priority)
+		}) {
+			t.Fatal("host output chain cleared while sourced rules remain")
+		}
+		conn, err := nftables.Dial()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		chains, err := nftables.TableChains(conn, unix.NFPROTO_INET, nftables.Table)
+		if err != nil || !slices.Contains(chains, sourcedOutput.Name) {
+			t.Fatalf("host output chain left before policy rules: %v, %v", chains, err)
+		}
+		before := sourcedCheckCount(t, sourcedDrop)
+		hostSend(t, netip.Addr{}, 0, target)
+		if capturedTo(t, lab.fd, target) || sourcedCheckCount(t, sourcedDrop) != before+1 {
+			t.Fatal("host output escaped before its last chain left")
+		}
+		return lab.p.clearSourcedFilter()
+	}
+	if err := lab.p.clearSourcedStanding(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := nftables.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	chains, err := nftables.TableChains(conn, unix.NFPROTO_INET, nftables.Table)
+	if err != nil || slices.Contains(chains, sourcedOutput.Name) {
+		t.Fatalf("host output chain survived complete disarm: %v, %v", chains, err)
 	}
 }
 
@@ -351,6 +433,140 @@ func TestSourcedCheckSetRefusesElementChangesWhileBound(t *testing.T) {
 		if fault, err := held.ElementFault(conn, unix.NFPROTO_INET, direct.sets[j].keys); fault != "" || err != nil {
 			t.Errorf("the bound set %s changed: %s, %v", name, fault, err)
 		}
+	}
+}
+
+func TestSourcedFilterSurvivesFailedPasses(t *testing.T) {
+	for _, failure := range []struct {
+		name string
+		conn func(netlinkConn) netlinkConn
+	}{
+		{"rule read", func(conn netlinkConn) netlinkConn { return failingSourcedRuleReads{conn} }},
+		{"route read", func(conn netlinkConn) netlinkConn { return failingRouteReads{conn} }},
+	} {
+		t.Run(failure.name, func(t *testing.T) {
+			lab := openRoutedLab(t)
+			destination := schema.MustPrefix("2001:db8:ffff::/96")
+			r := newReconciler(Table{Proto: 99, Sourced: &Sourced{To: []schema.Prefix{destination}},
+				ownAnnounced: lab.sources}, Runtime{Interface: "mesh0"}, nil, netstack.NewRouteTable(), lab.p)
+			for _, target := range []schema.Prefix{destination, schema.MustPrefix("2001:db8:5::/64")} {
+				if err := lab.p.AddRule(Rule{Family: FamilyIPv6, Priority: 5000, To: target, Table: schema.TableMain}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			original := lab.p.conn
+			lab.p.conn = failure.conn(original)
+			err := lab.p.standSourced(r, passNetwork{})
+			lab.p.conn = original
+			if !errors.Is(err, unix.EIO) {
+				t.Fatalf("failed pass returned %v", err)
+			}
+			r.sourcedFailure(err)
+			target, reply := addr("2001:db8:ffff::1000:5"), addr("2001:db8:5::5")
+			from := addr("2001:db8:3::5")
+			before := sourcedCheckCount(t, sourcedDrop)
+			if _, err := unix.Write(lab.ingress, routedDatagram(from, target)); err != nil {
+				t.Fatal(err)
+			}
+			hostSend(t, netip.Addr{}, 0, target)
+			if _, err := unix.Write(lab.mesh, routedDatagram(addr("2001:db8:ffff::10"), reply)); err != nil {
+				t.Fatal(err)
+			}
+			if capturedTo(t, lab.lan, target) || capturedTo(t, lab.lan, reply) {
+				t.Error("failed pass exposed protected delivery")
+			}
+			if got := sourcedCheckCount(t, sourcedDrop); got != before+3 {
+				t.Errorf("failed pass dropped %d packets, want %d", got-before, 3)
+			}
+			status, ok := r.SourcedStatus()
+			if !ok || status.State != "failing" || status.Filter.State != "held" ||
+				len(status.Answers) != 1 || status.Answers[0].Kind != "unknown" {
+				t.Errorf("failed pass claimed settled policy: %+v", status)
+			}
+		})
+	}
+}
+
+type failingSourcedRuleReads struct{ netlinkConn }
+
+func (c failingSourcedRuleReads) execute(kind, flags uint16, body []byte) ([]netlink.Message, error) {
+	if kind == unix.RTM_GETRULE {
+		return nil, unix.EIO
+	}
+	return c.netlinkConn.execute(kind, flags, body)
+}
+
+func TestSourcedFilterSurvivesRestart(t *testing.T) {
+	lab := openRoutedLab(t)
+	target := addr("2001:db8:ffff::1000:5")
+	hostSend(t, netip.Addr{}, 0, target)
+	before := sourcedCheckCount(t, sourcedDrop)
+	if before != 1 {
+		t.Fatalf("initial protection counted %d packets, want 1", before)
+	}
+	if err := lab.p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := dialNetlink()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	p := &netlinkPlatform{conn: conn, table: Table{Proto: 99}, rt: Runtime{Interface: "mesh0"}, index: lab.index["mesh0"]}
+	destination := schema.MustPrefix("2001:db8:ffff::/96")
+	r := newReconciler(Table{Proto: 99, Sourced: &Sourced{To: []schema.Prefix{destination}},
+		ownAnnounced: lab.sources}, Runtime{Interface: "mesh0"}, nil, netstack.NewRouteTable(), p)
+	network := passNetwork{network: NetworkState{IPv6: NetworkFamily{
+		Default: DefaultRoute{Interface: "up0"},
+		Links:   []Link{{Name: "lan0", Prefixes: []netip.Prefix{prefix("2001:db8:2::1/64")}}},
+	}}}
+	if err := p.standSourced(r, network); err != nil {
+		t.Fatal(err)
+	}
+	if state := p.readSourcedFilter(); state.State != "held" || state.Refused != before {
+		t.Fatalf("restart did not adopt the existing filter and counters: %+v", state)
+	}
+	hostSend(t, netip.Addr{}, 0, target)
+	if capturedTo(t, lab.lan, target) || sourcedCheckCount(t, sourcedDrop) != before+1 {
+		t.Fatal("host output escaped the adopted filter")
+	}
+}
+
+func TestSourcedFilterLeavesKernelExitEgressOrdinary(t *testing.T) {
+	lab := openSourcedPMTULab(t)
+	lab.protect(t, schema.MustPrefix("2001:db8:ffff::/96"), prefix("2001:db8:2::/64"))
+	from, target := addr("3fff::5"), addr("2001:db8:aaaa::5")
+	if route, err := RouteGet(from, target, "mesh0"); err != nil ||
+		len(route.NextHops) != 1 || route.NextHops[0].Device != "up0" {
+		t.Fatalf("kernel exit packet did not select the uplink: %+v, %v", route, err)
+	}
+	const table = "exitnat"
+	post := nftables.Chain{Table: table, Name: "post", Type: "nat", Hook: unix.NF_INET_POST_ROUTING, Priority: 99}
+	rule, err := post.Rule(unix.NFPROTO_INET, "mesh exit masquerade",
+		slices.Concat(nftables.NFProto(unix.NFPROTO_IPV6),
+			nftables.MetaCompare(unix.NFT_META_IIFNAME, unix.NFT_CMP_EQ, "mesh0"),
+			nftables.MetaCompare(unix.NFT_META_OIFNAME, unix.NFT_CMP_EQ, "up0"),
+			[][]byte{nftables.Expression("masq", nil)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := nftables.Dial()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.Batch([]nftables.Request{nftables.NewTable(unix.NFPROTO_INET, table), post.Create(unix.NFPROTO_INET), rule}); err != nil {
+		t.Fatal(err)
+	}
+	before := sourcedCheckCount(t, sourcedDrop)
+	if _, err := unix.Write(lab.mesh, routedDatagram(from, target)); err != nil {
+		t.Fatal(err)
+	}
+	if !routedCaptured(t, lab.fd, lab.local, target) {
+		t.Error("keyed sourced filter blocked translated kernel exit egress")
+	}
+	if got := sourcedCheckCount(t, sourcedDrop); got != before {
+		t.Errorf("kernel exit packet counted as a sourced refusal: %d to %d", before, got)
 	}
 }
 
