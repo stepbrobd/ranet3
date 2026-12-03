@@ -309,3 +309,30 @@ func TestNativeReenableRefusesExpandedSourceTopology(t *testing.T) {
 		t.Fatal("re-enable admitted native sources beyond the initial standing limit")
 	}
 }
+
+func TestNativeExclusiveCaptureCollisionDoesNotReportPassing(t *testing.T) {
+	p, r, sets := holdingSwitch(t)
+	setLinkFlags(t, p.conn.(*nlConn), p.index, syscall.IFF_UP)
+	capture := Route{Destination: netip.MustParsePrefix("::/0"), Metric: defaultIPv6Metric}
+	foreign := p.sourcedRouteView(r.table.ID)
+	foreign.table.Proto++
+	if err := foreign.AddRoute(capture); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = foreign.DelRoute(capture) })
+	r.capture = true
+	if err := r.applyRoutes([]Route{capture}, nil, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	installed, err := p.Routes()
+	if err != nil || slices.Contains(installed, capture) {
+		t.Fatalf("exclusive collision installed an owned capture: %v, %v", installed, err)
+	}
+	status, err := r.applyFallback(sets, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != nil && status.State == FallbackPassing {
+		t.Fatal("switch reported passing without installed capture")
+	}
+}
