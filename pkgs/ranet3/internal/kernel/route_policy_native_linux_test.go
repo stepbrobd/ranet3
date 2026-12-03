@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/schema"
 )
@@ -42,6 +43,8 @@ func nativePolicy(t *testing.T, keyed bool) (*Reconciler, *netlinkPlatform) {
 	return r, p
 }
 
+// Run's goroutine opens nftables in the process's network namespace rather than
+// the test thread's, so a test that calls this runs through netnstest.RunIsolated
 func runNativePolicy(t *testing.T, r *Reconciler) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -59,26 +62,28 @@ func runNativePolicy(t *testing.T, r *Reconciler) {
 }
 
 func TestNativeAcceptedTableDoesNotFollowWorkingAdoption(t *testing.T) {
-	r, p := nativePolicy(t, true)
-	r.use(&nativeSourcedFault{netlinkPlatform: p})
-	r.table = r.table.Normalized()
-	runNativePolicy(t, r)
-	first := r.Table()
-	candidate := first
-	candidate.Reconcile *= 2
-	if err := r.SetTable(candidate, nil, nil); err != nil {
-		t.Fatal(err)
-	}
-	published := r.Table()
-	later := published
-	later.Reconcile *= 2
-	r.next.Store(&accepted{table: later, done: make(chan error, 1)})
-	if !r.adopt() {
-		t.Fatal("later keyed adoption did not start")
-	}
-	if got := r.Table(); got.Reconcile != published.Reconcile {
-		t.Fatalf("unaccepted working interval reached published table: got %v, accepted %v", got.Reconcile, published.Reconcile)
-	}
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		r, p := nativePolicy(t, true)
+		r.use(&nativeSourcedFault{netlinkPlatform: p})
+		r.table = r.table.Normalized()
+		runNativePolicy(t, r)
+		first := r.Table()
+		candidate := first
+		candidate.Reconcile *= 2
+		if err := r.SetTable(candidate, nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		published := r.Table()
+		later := published
+		later.Reconcile *= 2
+		r.next.Store(&accepted{table: later, done: make(chan error, 1)})
+		if !r.adopt() {
+			t.Fatal("later keyed adoption did not start")
+		}
+		if got := r.Table(); got.Reconcile != published.Reconcile {
+			t.Fatalf("unaccepted working interval reached published table: got %v, accepted %v", got.Reconcile, published.Reconcile)
+		}
+	})
 }
 
 type nativeSourcedFault struct {
@@ -231,35 +236,37 @@ func TestNativeOutstandingRuleWriteSurvivesEarlySourcedFailure(t *testing.T) {
 }
 
 func TestNativeFirstKeyFailedRemovalRetainsCleanupOwner(t *testing.T) {
-	r, p := nativePolicy(t, false)
-	config, _, _ := sourcedMirrorHarness(t)
-	fault := &nativeSourcedFault{netlinkPlatform: p, failAfterStanding: true, failRemoval: true}
-	r.use(fault)
-	r.table = r.table.Normalized()
-	t.Cleanup(func() {
-		p.retable(config.table)
-		_ = p.clearSourcedStanding()
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		r, p := nativePolicy(t, false)
+		config, _, _ := sourcedMirrorHarness(t)
+		fault := &nativeSourcedFault{netlinkPlatform: p, failAfterStanding: true, failRemoval: true}
+		r.use(fault)
+		r.table = r.table.Normalized()
+		t.Cleanup(func() {
+			p.retable(config.table)
+			_ = p.clearSourcedStanding()
+		})
+		runNativePolicy(t, r)
+		keyed := r.Table()
+		keyed.Sourced = config.table.Sourced
+		if err := r.SetTable(keyed, nil, nil); err == nil {
+			t.Fatal("first-key failure injection was not reached")
+		}
+		if r.Table().Sourced != nil {
+			t.Fatal("failed first key did not restore the accepted keyless table")
+		}
+		fault.failRemoval = false
+		before := r.Stats().At
+		r.network <- struct{}{}
+		waitSyntheticSourcedPass(t, r, before)
+		rules, err := p.SourcedRules()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.ContainsFunc(rules, func(rule DumpedRule) bool { return sourcedPriority(rule.Priority) && rule.Protocol == p.table.Proto }) {
+			t.Fatal("recoverable first-key residue has no cleanup owner")
+		}
 	})
-	runNativePolicy(t, r)
-	keyed := r.Table()
-	keyed.Sourced = config.table.Sourced
-	if err := r.SetTable(keyed, nil, nil); err == nil {
-		t.Fatal("first-key failure injection was not reached")
-	}
-	if r.Table().Sourced != nil {
-		t.Fatal("failed first key did not restore the accepted keyless table")
-	}
-	fault.failRemoval = false
-	before := r.Stats().At
-	r.network <- struct{}{}
-	waitSyntheticSourcedPass(t, r, before)
-	rules, err := p.SourcedRules()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if slices.ContainsFunc(rules, func(rule DumpedRule) bool { return sourcedPriority(rule.Priority) && rule.Protocol == p.table.Proto }) {
-		t.Fatal("recoverable first-key residue has no cleanup owner")
-	}
 }
 
 func TestNativeReenableRefusesExpandedSourceTopology(t *testing.T) {
@@ -458,34 +465,36 @@ func TestNativeEarlierEmptyLookupFallsThrough(t *testing.T) {
 }
 
 func TestNativeRefusedReloadRestoresPreviousSweepCadence(t *testing.T) {
-	r, p := nativePolicy(t, true)
-	fault := &nativeSourcedFault{netlinkPlatform: p, failAfterStanding: true, triggers: make(chan string, 8)}
-	r.use(fault)
-	r.table = r.table.Normalized()
-	runNativePolicy(t, r)
-	<-fault.triggers
-	previous := r.Table()
-	candidate := previous
-	candidate.Reconcile = 1e9
-	if err := r.SetTable(candidate, nil, nil); !errors.Is(err, syscall.EIO) {
-		t.Fatalf("tentative native reload was not refused: %v", err)
-	}
-	if r.Table().Reconcile != previous.Reconcile {
-		t.Fatal("refusal did not restore accepted sweep interval")
-	}
-	<-fault.triggers
-	<-fault.triggers
-	select {
-	case trigger := <-fault.triggers:
-		if trigger != "retry" {
-			t.Fatalf("first pass after refusal was %q, want retry", trigger)
+	netnstest.RunIsolated(t, func(t *testing.T) {
+		r, p := nativePolicy(t, true)
+		fault := &nativeSourcedFault{netlinkPlatform: p, failAfterStanding: true, triggers: make(chan string, 8)}
+		r.use(fault)
+		r.table = r.table.Normalized()
+		runNativePolicy(t, r)
+		<-fault.triggers
+		previous := r.Table()
+		candidate := previous
+		candidate.Reconcile = 1e9
+		if err := r.SetTable(candidate, nil, nil); !errors.Is(err, syscall.EIO) {
+			t.Fatalf("tentative native reload was not refused: %v", err)
 		}
-	case <-time.After(2 * minRetryInterval):
-		t.Fatal("prior retry did not run")
-	}
-	select {
-	case trigger := <-fault.triggers:
-		t.Fatalf("refused candidate changed previous sweep cadence: %q", trigger)
-	case <-time.After(minRetryInterval + minRetryInterval/4):
-	}
+		if r.Table().Reconcile != previous.Reconcile {
+			t.Fatal("refusal did not restore accepted sweep interval")
+		}
+		<-fault.triggers
+		<-fault.triggers
+		select {
+		case trigger := <-fault.triggers:
+			if trigger != "retry" {
+				t.Fatalf("first pass after refusal was %q, want retry", trigger)
+			}
+		case <-time.After(2 * minRetryInterval):
+			t.Fatal("prior retry did not run")
+		}
+		select {
+		case trigger := <-fault.triggers:
+			t.Fatalf("refused candidate changed previous sweep cadence: %q", trigger)
+		case <-time.After(minRetryInterval + minRetryInterval/4):
+		}
+	})
 }

@@ -134,6 +134,7 @@ func sourcedMirrorHarness(t *testing.T) (*Reconciler, *netlinkPlatform, *sourced
 	table.Sourced = &Sourced{To: []schema.Prefix{schema.MustPrefix("fd5e:db8:10:2::/96")}, ID: 201}
 	plat.retable(table)
 	conn.view = plat.sourcedRouteView(201)
+	plat.sourcedFilterClear = func() error { return nil }
 	return newReconciler(table, Runtime{Interface: "tun7"}, nil, netstack.NewRouteTable(), plat), plat, conn
 }
 

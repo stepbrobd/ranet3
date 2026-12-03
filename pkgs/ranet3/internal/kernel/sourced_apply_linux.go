@@ -8,6 +8,7 @@ package kernel
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 
 	"golang.org/x/sys/unix"
@@ -99,6 +100,15 @@ func (p *netlinkPlatform) standSourced(r *Reconciler, network passNetwork) error
 	pairs := len(key.To) * len(sources)
 	if (r.trigger == "enable" || !p.sourcedStarted) && (len(key.To) > sourcedPairLimit || pairs > sourcedPairLimit) {
 		return sourcedCapacityError(len(key.To), pairs)
+	}
+	from := slices.Collect(maps.Keys(sources))
+	slices.SortFunc(from, comparePrefixes)
+	apply := p.standSourcedFilter
+	if p.sourcedFilterApply != nil {
+		apply = p.sourcedFilterApply
+	}
+	if err := apply(r.rt.Interface, SchemaPrefixes(key.To), from); err != nil {
+		return fmt.Errorf("install sourced forward refusal: %w", err)
 	}
 	v := sourcedRuleView{p: p}
 	if err := v.read(); err != nil {
@@ -645,7 +655,10 @@ func (p *netlinkPlatform) clearSourcedStanding() error {
 			}
 		}
 	}
-	return nil
+	if p.sourcedFilterClear != nil {
+		return p.sourcedFilterClear()
+	}
+	return p.clearSourcedFilter()
 }
 
 func (p *netlinkPlatform) preflightSourcedRemoval() error {

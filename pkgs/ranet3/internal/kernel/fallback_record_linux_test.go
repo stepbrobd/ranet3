@@ -46,6 +46,26 @@ func TestFallbackWatchMarksItsRecordMovedBeforeItWakes(t *testing.T) {
 	}
 }
 
+// A change the switch's monitor reports marks the watch's record and wakes
+// the route monitor's signal, the channel Notify hands the reconcile loop,
+// where the route monitor itself wakes on nothing
+func TestFallbackWatchChangeWakesRouteMonitorSignal(t *testing.T) {
+	plat := &netlinkPlatform{monitor: startMonitor("scripted", newScriptedSource(nil), func(netlink.Message) bool { return false })}
+	t.Cleanup(func() { _ = plat.monitor.Close() })
+	changed := make(chan struct{}, 1)
+	w := &fallbackWatch{stop: make(chan struct{}), done: make(chan struct{})}
+	go w.forward(changed, nil, plat.monitor.wake)
+	t.Cleanup(func() {
+		close(w.stop)
+		<-w.done
+	})
+	changed <- struct{}{}
+	awaitWake(t, plat.Notify(), "a change the switch's monitor reported")
+	if !w.rec.moved.Load() {
+		t.Error("a change the switch's monitor reported woke the route monitor with the record unmoved")
+	}
+}
+
 // An overflow the switch's monitor reports, each datagram it reads before its
 // queue is empty, while the kernel may still be dropping, and the read that
 // finds it empty each have the next pass a route change alone wakes read the

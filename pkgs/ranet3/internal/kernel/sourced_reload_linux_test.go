@@ -147,6 +147,8 @@ func sourcedTransactionHarness(t *testing.T, buses ...*events.Bus) (*Reconciler,
 	source, raw := writePlatform(t)
 	conn := &sourcedMirrorConn{fakeNetlink: raw}
 	source.conn = conn
+	source.sourcedFilterApply = func(string, []netip.Prefix, []netip.Prefix) error { return nil }
+	source.sourcedFilterClear = func() error { return nil }
 	old := netip.MustParsePrefix("2001:db8:aa::1/128")
 	table := (Table{ID: 200, Proto: DefaultProtocol, Sourced: &Sourced{To: []schema.Prefix{schema.MustPrefix("fd5e:db8:10:2::/96")}, ID: 201},
 		Addresses: []schema.Prefix{schema.PrefixFrom(old)}, Reconcile: schema.Duration(time.Minute)}).Normalized()

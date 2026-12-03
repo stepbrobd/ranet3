@@ -63,6 +63,8 @@ func sourcedStandingHarness(t *testing.T) (*Reconciler, *netlinkPlatform, *sourc
 	plat, fake := writePlatform(t)
 	conn := &sourcedStandingConn{fakeNetlink: fake}
 	plat.conn = conn
+	plat.sourcedFilterApply = func(string, []netip.Prefix, []netip.Prefix) error { return nil }
+	plat.sourcedFilterClear = func() error { return nil }
 	key := &Sourced{To: []schema.Prefix{schema.MustPrefix("fd5e:db8:10:2::/96")}, ID: 201}
 	table := plat.table
 	table.Sourced = key

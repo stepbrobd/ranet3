@@ -49,6 +49,12 @@ type netlinkPlatform struct {
 	// sourcedPeers journals unguarded owned admissions and writes whose
 	// acknowledgement or readback may be lost. Only the reconcile loop uses it.
 	sourcedPeers []Rule
+	// Refusal stays across failed passes and reload restoration until the key is disarmed.
+	sourcedFilterHeld  nftables.Hold
+	sourcedFilterTo    []netip.Prefix
+	sourcedFilterFrom  []netip.Prefix
+	sourcedFilterApply func(string, []netip.Prefix, []netip.Prefix) error
+	sourcedFilterClear func() error
 
 	table   Table
 	rt      Runtime
@@ -143,6 +149,7 @@ func (p *netlinkPlatform) Notify() <-chan struct{} { return p.monitor.signal }
 
 func (p *netlinkPlatform) Close() error {
 	p.fallbackHeld.Release()
+	p.sourcedFilterHeld.Release()
 	return errors.Join(p.unwatchFallback(), p.monitor.Close(), p.conn.Close())
 }
 
@@ -546,7 +553,9 @@ func reconcilerWakes(table uint32, proto uint8, tun, ownPort uint32, sourced *at
 				return false
 			}
 			if key := sourced.Load(); key != nil {
-				return id == uint32(key.ID) || id == unix.RT_TABLE_MAIN && sourcedMainNotification(message, key.To)
+				return id == uint32(key.ID) || id == unix.RT_TABLE_MAIN &&
+					(len(message.Data) < unix.SizeofRtMsg || message.Data[1] == 0 ||
+						sourcedMainNotification(message, key.To))
 			}
 		case unix.RTM_NEWRULE, unix.RTM_DELRULE:
 			if message.Pid == ownPort {
