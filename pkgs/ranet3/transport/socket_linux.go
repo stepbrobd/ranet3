@@ -163,8 +163,7 @@ func listenPacketBind(port uint16, prepare underlay.Prepare, events func(string,
 			if errors.Is(err, unix.EAFNOSUPPORT) || errors.Is(err, unix.EPROTONOSUPPORT) {
 				continue
 			}
-			_ = b.Close()
-			return nil, nil, 0, err
+			return nil, nil, 0, closeFailedBind(b, nil, err)
 		}
 		socket, err := newUDPSocket(pc.(*net.UDPConn), i == 1)
 		if err == nil {
@@ -178,9 +177,7 @@ func listenPacketBind(port uint16, prepare underlay.Prepare, events func(string,
 			}
 		}
 		if err != nil {
-			_ = pc.Close()
-			_ = b.Close()
-			return nil, nil, 0, err
+			return nil, nil, 0, closeFailedBind(b, pc.(*net.UDPConn), err)
 		}
 		if socket.ipv6 {
 			b.v6 = socket

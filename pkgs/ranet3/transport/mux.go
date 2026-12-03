@@ -282,6 +282,14 @@ type packetBind interface {
 	dontFragment(ep Endpoint) bool
 }
 
+// closeFailedBind preserves the opening error and any failures releasing sockets it opened
+func closeFailedBind(bind packetBind, opened *net.UDPConn, cause error) error {
+	if opened != nil {
+		cause = errors.Join(cause, opened.Close())
+	}
+	return errors.Join(cause, bind.Close())
+}
+
 // receiveFunc fills the vectors and reports how many datagrams it produced.
 // It adds those it read and could not use to refused, and returns an error
 // before it adds any, so an operator can tell a receive path that is

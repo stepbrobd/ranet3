@@ -954,14 +954,11 @@ func listenPacketBind(port uint16, prepare underlay.Prepare, selection Selection
 			if errors.Is(err, unix.EAFNOSUPPORT) || errors.Is(err, unix.EPROTONOSUPPORT) {
 				continue
 			}
-			_ = b.Close()
-			return nil, nil, 0, err
+			return nil, nil, 0, closeFailedBind(b, nil, err)
 		}
 		socket, err := newDarwinSocket(pc.(*net.UDPConn), ipv6)
 		if err != nil {
-			_ = pc.Close()
-			_ = b.Close()
-			return nil, nil, 0, err
+			return nil, nil, 0, closeFailedBind(b, pc.(*net.UDPConn), err)
 		}
 		if ipv6 {
 			b.v6 = socket
