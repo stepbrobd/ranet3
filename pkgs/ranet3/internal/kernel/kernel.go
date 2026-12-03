@@ -1499,7 +1499,8 @@ func (r *Reconciler) Run(ctx context.Context) error {
 			} else {
 				r.reloadPrevious = nil
 				r.reloadState = nil
-				r.inForce.Store(&r.table)
+				confirmed := r.table
+				r.inForce.Store(&confirmed)
 				if r.table.Sourced == nil {
 					r.withdrawSourcedStatus()
 				} else if r.sourcedTentative != nil {
