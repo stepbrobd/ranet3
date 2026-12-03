@@ -25,6 +25,7 @@ import (
 	"github.com/a-h/templ"
 	"github.com/tdewolff/parse/v2"
 	htmlparse "github.com/tdewolff/parse/v2/html"
+	xmlparse "github.com/tdewolff/parse/v2/xml"
 	"go.yaml.in/yaml/v3"
 
 	"ranet3.com/pkgs/raweb3/internal/pages"
@@ -288,6 +289,7 @@ func (s *Site) Render(ctx context.Context) (map[string][]byte, error) {
 	}
 	var errs []error
 	images := s.Images()
+nextFile:
 	for _, file := range slices.Sorted(maps.Keys(out)) {
 		if path.Ext(file) != ".html" {
 			continue
@@ -295,35 +297,57 @@ func (s *Site) Render(ctx context.Context) (map[string][]byte, error) {
 		// the lexer normalizes attribute names in its input
 		lexer := htmlparse.NewLexer(parse.NewInputBytes(bytes.Clone(out[file])))
 		for {
-			kind, _ := lexer.Next()
-			if kind == htmlparse.ErrorToken {
+			kind, data := lexer.Next()
+			switch kind {
+			case htmlparse.ErrorToken:
 				if err := lexer.Err(); !errors.Is(err, io.EOF) {
 					errs = append(errs, fmt.Errorf("%s: %w", file, err))
 				}
-				break
-			}
-			if kind != htmlparse.AttributeToken {
-				continue
-			}
-			switch string(lexer.AttrKey()) {
-			case "href", "src":
-			default:
-				continue
-			}
-			value := lexer.AttrVal()
-			if len(value) != 0 && (value[0] == '"' || value[0] == '\'') {
-				if len(value) < 2 || value[len(value)-1] != value[0] {
-					errs = append(errs, fmt.Errorf("%s: link %q has no closing quote", file, value))
-					continue
+				continue nextFile
+			case htmlparse.AttributeToken:
+				switch string(lexer.AttrKey()) {
+				case "href", "src":
+					if err := s.checkRenderedLink(out, images, file, lexer.AttrVal()); err != nil {
+						errs = append(errs, err)
+					}
 				}
-				value = value[1 : len(value)-1]
-			}
-			if err := s.check(out, images, file, html.UnescapeString(string(value))); err != nil {
-				errs = append(errs, fmt.Errorf("%s: link %q %w", file, value, err))
+			case htmlparse.SVGToken, htmlparse.MathToken, htmlparse.XMLToken:
+				// the HTML lexer treats foreign markup as one token
+				input := parse.NewInputBytes(data)
+				foreign := xmlparse.NewLexer(input)
+				for {
+					foreignKind, _ := foreign.Next()
+					if foreignKind == xmlparse.ErrorToken {
+						if err := foreign.Err(); !errors.Is(err, io.EOF) {
+							errs = append(errs, fmt.Errorf("%s: %w", file, err))
+						}
+						break
+					}
+					if foreignKind == xmlparse.AttributeToken &&
+						(bytes.EqualFold(foreign.Text(), []byte("href")) || bytes.EqualFold(foreign.Text(), []byte("src"))) {
+						if err := s.checkRenderedLink(out, images, file, foreign.AttrVal()); err != nil {
+							errs = append(errs, err)
+						}
+					}
+				}
+				input.Restore()
 			}
 		}
 	}
 	return out, errors.Join(errs...)
+}
+
+func (s *Site) checkRenderedLink(rendered map[string][]byte, images map[string]templ.Component, file string, value []byte) error {
+	if len(value) != 0 && (value[0] == '"' || value[0] == '\'') {
+		if len(value) < 2 || value[len(value)-1] != value[0] {
+			return fmt.Errorf("%s: link %q has no closing quote", file, value)
+		}
+		value = value[1 : len(value)-1]
+	}
+	if err := s.check(rendered, images, file, html.UnescapeString(string(value))); err != nil {
+		return fmt.Errorf("%s: link %q %w", file, value, err)
+	}
+	return nil
 }
 
 // check says why a link in the rendered file from leads nowhere: to a path
