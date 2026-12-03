@@ -112,16 +112,53 @@ func (v *ruleView) del(rule Rule) bool {
 }
 
 // prune deletes every rule of the view but the down rules and those keep holds, in withdrawOrder, so as a withdrawal the
-// catch-alls and the mesh's lookups go ahead of the lookups of main and each goto ahead of its nop, reporting whether the view holds
-// none of them after
+// catch-alls and the mesh's lookups go ahead of the lookups of main and each goto ahead of its nop. After each successful
+// delete it rereads the rules before deciding what else to delete or add, since a kernel delete may match another rule.
+// A delete that changes no rule is tried only once per pass, then reported as an error.
 func (v *ruleView) prune(keep func(Rule) bool) bool {
-	pruned := true
-	for _, rule := range withdrawOrder(v.rules) {
-		if !isDownRule(rule) && !keep(rule) && !v.del(rule) {
-			pruned = false
+	var tried map[Rule]bool
+	for !v.broken {
+		var next Rule
+		found := false
+		for _, rule := range withdrawOrder(v.rules) {
+			if !isDownRule(rule) && !keep(rule) && !tried[rule] {
+				next, found = rule, true
+				break
+			}
+		}
+		if !found {
+			if !v.broken {
+				for _, rule := range v.rules {
+					if !isDownRule(rule) && !keep(rule) {
+						v.errs = append(v.errs, fmt.Errorf("prune rule %s: still present after delete attempts", rule))
+						v.failed = true
+						break
+					}
+				}
+			}
+			break
+		}
+		before := slices.Clone(v.rules)
+		removed, errs := v.removed, len(v.errs)
+		v.del(next)
+		if v.removed != removed && len(v.errs) == errs {
+			v.reread()
+		}
+		if slices.Equal(before, v.rules) {
+			if len(v.errs) == errs {
+				v.removed = removed
+			}
+			if tried == nil {
+				tried = make(map[Rule]bool)
+			}
+			tried[next] = true
+		} else {
+			tried = nil
 		}
 	}
-	return pruned
+	return !v.broken && !slices.ContainsFunc(v.rules, func(rule Rule) bool {
+		return !isDownRule(rule) && !keep(rule)
+	})
 }
 
 // down is the down rules the view holds, each family's refusals ahead of its lookups of main, the order a release deletes them in

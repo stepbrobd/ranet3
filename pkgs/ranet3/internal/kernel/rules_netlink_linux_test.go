@@ -482,6 +482,33 @@ func TestNetlinkSourcedEffectiveMainRouteReportsKernelProtocol(t *testing.T) {
 	}
 }
 
+func TestNetlinkConvergesAfterWildcardRuleDelete(t *testing.T) {
+	const device = "ranetprune0"
+	plat := rootRulePlatform(t, device)
+	wanted := Rule{Family: FamilyIPv4, Table: DefaultTable, Priority: 5500, IIF: device}
+	unwanted := wanted
+	unwanted.IIF = ""
+	for _, rule := range []Rule{wanted, unwanted} {
+		if err := plat.AddRule(rule); err != nil {
+			t.Fatalf("seed %s: %v", rule, err)
+		}
+	}
+	r := &Reconciler{rules: plat}
+	v := &ruleView{r: r}
+	v.list()
+	if v.broken || !slices.Equal(v.rules, []Rule{wanted, unwanted}) {
+		t.Fatalf("initial rules are %v, want the IIF rule first and the broad rule second", v.rules)
+	}
+	r.converge(v, []Rule{wanted})
+	got, err := plat.Rules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []Rule{wanted}) {
+		t.Errorf("the kernel holds %v after convergence, want only %v", got, wanted)
+	}
+}
+
 // countingRules is a netlink platform that counts the rules written through it
 type countingRules struct {
 	*netlinkPlatform
