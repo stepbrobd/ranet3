@@ -51,8 +51,6 @@ type netlinkPlatform struct {
 	sourcedPeers []Rule
 	// Refusal stays across failed passes and reload restoration until the key is disarmed.
 	sourcedFilterHeld  nftables.Hold
-	sourcedFilterTo    []netip.Prefix
-	sourcedFilterFrom  []netip.Prefix
 	sourcedFilterApply func(string, []netip.Prefix, []netip.Prefix) error
 	sourcedFilterClear func() error
 

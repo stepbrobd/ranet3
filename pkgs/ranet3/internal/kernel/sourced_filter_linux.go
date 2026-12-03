@@ -227,18 +227,10 @@ func sourcedRequests(requests []nftables.Request, chains []nftables.Chain, lines
 	return requests, nil
 }
 
+// standSourcedFilter writes the filter for to and from where it does not
+// read back as written, and leaves it as it stands on any failure
 func (p *netlinkPlatform) standSourcedFilter(tun string, to, from []netip.Prefix) error {
-	for _, prefix := range to {
-		if !slices.Contains(p.sourcedFilterTo, prefix) {
-			p.sourcedFilterTo = append(p.sourcedFilterTo, prefix)
-		}
-	}
-	for _, prefix := range from {
-		if !slices.Contains(p.sourcedFilterFrom, prefix) {
-			p.sourcedFilterFrom = append(p.sourcedFilterFrom, prefix)
-		}
-	}
-	s := sourcedFilter{to: p.sourcedFilterTo, from: p.sourcedFilterFrom, tun: tun}
+	s := sourcedFilter{to: to, from: from, tun: tun}
 	if err := nftables.DeviceName(tun); err != nil {
 		return err
 	}
@@ -287,9 +279,6 @@ func (p *netlinkPlatform) clearSourcedFilter() error {
 		return err
 	}
 	defer conn.Close()
-	if _, err := p.sourcedFilterHeld.Withdraw(conn, sourcedScope); err != nil {
-		return err
-	}
-	p.sourcedFilterTo, p.sourcedFilterFrom = nil, nil
-	return nil
+	_, err = p.sourcedFilterHeld.Withdraw(conn, sourcedScope)
+	return err
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 
 	"golang.org/x/sys/unix"
@@ -101,18 +102,12 @@ func (p *netlinkPlatform) standSourced(r *Reconciler, network passNetwork) error
 	if (r.trigger == "enable" || !p.sourcedStarted) && (len(key.To) > sourcedPairLimit || pairs > sourcedPairLimit) {
 		return sourcedCapacityError(len(key.To), pairs)
 	}
-	from := slices.Collect(maps.Keys(sources))
-	slices.SortFunc(from, comparePrefixes)
-	apply := p.standSourcedFilter
-	if p.sourcedFilterApply != nil {
-		apply = p.sourcedFilterApply
-	}
-	if err := apply(r.rt.Interface, SchemaPrefixes(key.To), from); err != nil {
-		return fmt.Errorf("install sourced forward refusal: %w", err)
-	}
 	v := sourcedRuleView{p: p}
 	if err := v.read(); err != nil {
 		return err
+	}
+	if err := p.applySourcedFilter(r.rt.Interface, key.To, sources, v.rules); err != nil {
+		return fmt.Errorf("install sourced forward refusal: %w", err)
 	}
 	wanted := sourcedStandingRules(key.To, sources)
 	for _, rule := range wanted {
@@ -624,7 +619,45 @@ func (p *netlinkPlatform) retireSourcedStanding(r *Reconciler) error {
 			}
 		}
 	}
+	// each removal read the rules back, so v.rules holds what remains
+	if err := p.applySourcedFilter(r.rt.Interface, r.table.Sourced.To, r.sourcedSources, v.rules); err != nil {
+		return fmt.Errorf("retire sourced forward refusal: %w", err)
+	}
 	return nil
+}
+
+// applySourcedFilter stands the filter for the key's destinations and the
+// pass's sources, and for the destination and source of each refusal and
+// guard of the reconciler's that held reads, so a destination or source the
+// key or the network dropped keeps its lines until those rules read back gone
+func (p *netlinkPlatform) applySourcedFilter(tun string, destinations []schema.Prefix, sources map[netip.Prefix]struct{}, held []DumpedRule) error {
+	to := SchemaPrefixes(destinations)
+	from := slices.Collect(maps.Keys(sources))
+	for _, rule := range held {
+		var owned bool
+		switch rule.Priority {
+		case prioritySourcedRefused:
+			_, owned = sourcedStandingOwnedRule(rule, p.table.Proto)
+		case prioritySourcedGuard:
+			owned = rule.Family == FamilyIPv6 && rule.To.IsValid() && rule.From.IsValid() &&
+				sourcedExactShape(rule, sourcedGuardRule(schema.PrefixFrom(rule.To), rule.From), p.table.Proto)
+		}
+		if !owned {
+			continue
+		}
+		if !slices.Contains(to, rule.To) {
+			to = append(to, rule.To)
+		}
+		if rule.From.IsValid() && !slices.Contains(from, rule.From) {
+			from = append(from, rule.From)
+		}
+	}
+	slices.SortFunc(to, comparePrefixes)
+	slices.SortFunc(from, comparePrefixes)
+	if p.sourcedFilterApply != nil {
+		return p.sourcedFilterApply(tun, to, from)
+	}
+	return p.standSourcedFilter(tun, to, from)
 }
 
 // clearSourcedStanding is only called after the ordinary down set has left.

@@ -130,6 +130,7 @@ func sourcedMirrorHarness(t *testing.T) (*Reconciler, *netlinkPlatform, *sourced
 	plat, fake := writePlatform(t)
 	conn := &sourcedMirrorConn{fakeNetlink: fake}
 	plat.conn = conn
+	plat.sourcedFilterApply = func(string, []netip.Prefix, []netip.Prefix) error { return nil }
 	table := plat.table
 	table.Sourced = &Sourced{To: []schema.Prefix{schema.MustPrefix("fd5e:db8:10:2::/96")}, ID: 201}
 	plat.retable(table)
