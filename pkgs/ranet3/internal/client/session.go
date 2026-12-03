@@ -200,10 +200,10 @@ func (c *Client) tellDropped(ctx context.Context, path string, sess *ike.Session
 // preferred is that rule. Both nodes compare the same two names with
 // identity.Compare and so agree on which of them should be the initiator. The
 // SA opened in that direction is the one both keep, whichever order the two
-// handshakes finish in. The newer session wins only when the two are equally
-// preferred, which is a genuine reconnect rather than a collision, or when its
-// IKE_AUTH carried the peer's INITIAL_CONTACT and the session it meets was
-// adopted before it started, which the peer no longer holds.
+// handshakes finish in. The newer session wins when the incumbent has ended,
+// when the two are equally preferred, which is a genuine reconnect rather
+// than a collision, or when its IKE_AUTH carried the peer's INITIAL_CONTACT
+// and the session it meets was adopted before it started, which the peer no longer holds.
 type sessionSet struct {
 	mu   sync.Mutex
 	live map[string]*liveSession
@@ -362,7 +362,7 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 	// sess started here before the peer could decide the notice, and the peer decided it before any SA it still holds to this node passed its own IKE_AUTH, so such an SA was adopted here after sess started
 	// so previous is one the peer no longer holds, while a session adopted since comes from a dial that crossed the notice's and goes to the rule below
 	contacted := previous != nil && previous.session != sess && !contact.IsZero() && previous.adopted.Before(contact)
-	if previous != nil && previous.session != sess && !contacted && previous.keptAgainst(preferred) {
+	if previous != nil && previous.session != sess && !contacted && previous.keptAgainst(preferred) && !s.ended(previous.session) {
 		s.mu.Unlock()
 		slog.Info(fmt.Sprintf("peer %s: keeping the session the other end also prefers", path))
 		s.events.Emit("ike.session.resolved", path, slog.String("kept", "the session already held"))
@@ -447,17 +447,17 @@ func (s *sessionSet) snapshot() []liveSessionView {
 // of opening it. dialPreferred is whether adopt would prefer that dial. A
 // session that has recently proved the peer is there counts, and so does a
 // session both ends prefer while the dial would not be preferred, which adopt
-// keeps against the dial whether or not it still proves the peer. Behind that
-// one a dialer waits out its dead peer detection, the preferred end's dial
-// replacing it, or the other end's INITIAL_CONTACT ending it, by the rule
-// sessionSet states. Any other session that has stopped proving the peer does not
-// count, so a dialer takes over from a dead one instead of waiting out dead
-// peer detection behind it.
+// keeps against the dial while its mux is open, whether or not it still proves
+// the peer. Behind that one a dialer waits out its dead peer detection, the
+// preferred end's dial replacing it, or the other end's INITIAL_CONTACT ending
+// it, by the rule sessionSet states. An ended session cannot stand down a dialer.
+// Any other session that has stopped proving the peer does not count, so a dialer
+// takes over from a dead one instead of waiting out dead peer detection behind it.
 func (s *sessionSet) holds(path string, dialPreferred bool) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	live := s.live[path]
-	return live != nil && (s.active(live.session) || live.keptAgainst(dialPreferred))
+	return live != nil && !s.ended(live.session) && (s.active(live.session) || live.keptAgainst(dialPreferred))
 }
 
 // relink hands every live session's search the link.mtu a reload stored and the steering table in force after the reload

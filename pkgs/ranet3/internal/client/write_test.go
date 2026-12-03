@@ -200,6 +200,7 @@ func TestStoppedResponderKeepsTheSessionsItHolds(t *testing.T) {
 	}
 	c.sessions.close = func(*ike.Session) { t.Error("stopping the responder closed a live session") }
 	c.sessions.active = func(*ike.Session) bool { return true }
+	c.sessions.ended = func(*ike.Session) bool { return false }
 	c.sessions.adoptPreferred(t, "example/gateway:1@0", &ike.Session{}, true, nil)
 
 	if _, err := c.SetSubsystem(context.Background(), control.SubsystemResponder, false); err != nil {

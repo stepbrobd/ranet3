@@ -1060,6 +1060,7 @@ func TestSimultaneousOpenConvergesOnSameSession(t *testing.T) {
 		set := newSessionSet()
 		set.close = func(*ike.Session) {}
 		set.active = alive
+		set.ended = func(*ike.Session) bool { return false }
 		set.trust = admitting(remote)
 		sessions := map[string]*ike.Session{dialedByA: {}, dialedByB: {}}
 		for _, which := range order {
@@ -1107,6 +1108,7 @@ func TestSessionSetReportsEstablishedPath(t *testing.T) {
 	set := newSessionSet()
 	set.close = func(*ike.Session) {}
 	set.active = func(*ike.Session) bool { return true }
+	set.ended = func(*ike.Session) bool { return false }
 	if set.holds("path", false) {
 		t.Fatal("an empty set reports a session, so neither end would ever dial")
 	}
@@ -1171,6 +1173,7 @@ func TestStaleIncumbentDoesNotStandDialerDown(t *testing.T) {
 	set.close = func(*ike.Session) {}
 	stale, fresh := &ike.Session{}, &ike.Session{}
 	set.active = func(sess *ike.Session) bool { return sess != stale }
+	set.ended = func(*ike.Session) bool { return false }
 
 	if _, adopted := set.adoptPreferred(t, "path", stale, true, nil); !adopted {
 		t.Fatal("the first session was not adopted")
@@ -1205,6 +1208,7 @@ func TestSessionSetKeepsActivePreferredSession(t *testing.T) {
 	set := newSessionSet()
 	set.close = func(*ike.Session) {}
 	set.active = func(*ike.Session) bool { return true }
+	set.ended = func(*ike.Session) bool { return false }
 	winner, loser := &ike.Session{}, &ike.Session{}
 	set.adoptPreferred(t, "path", winner, true, nil)
 	if _, adopted := set.adoptPreferred(t, "path", loser, false, nil); adopted {
@@ -1750,6 +1754,7 @@ func TestDialerStandsDownForSessionPeerOpened(t *testing.T) {
 	defer cancel()
 	c.sessions.close = func(*ike.Session) {}
 	c.sessions.active = func(*ike.Session) bool { return true }
+	c.sessions.ended = func(*ike.Session) bool { return false }
 
 	name := "example/gateway:1@0"
 	if _, adopted := c.sessions.adoptPreferred(t, name, &ike.Session{}, false, nil); !adopted {
@@ -1783,6 +1788,7 @@ func TestDialerStandsDownBehindAPreferredSessionUntilItEnds(t *testing.T) {
 	c.sessions.close = func(*ike.Session) {}
 	// the session the gateway dialed has stopped proving the gateway is there, as after the gateway restarted
 	c.sessions.active = func(*ike.Session) bool { return false }
+	c.sessions.ended = func(*ike.Session) bool { return false }
 	d := dialTo(t, cfg, c.index(), cfg.Dial.To[0])
 	if preferInitiator(d.localID, identity.MustParse("example/gateway:1")) {
 		t.Fatal("the fixture's own name comes first, so its dial is the preferred one and this proves nothing")
@@ -2339,6 +2345,7 @@ func dialedClient(t *testing.T, address string) (*Client, *config.Config, *atomi
 	c.dialRetry = dialedPoll
 	c.sessions.close = func(*ike.Session) {}
 	c.sessions.active = func(*ike.Session) bool { return true }
+	c.sessions.ended = func(*ike.Session) bool { return false }
 	if _, adopted := c.sessions.adoptPreferred(t, "example/gateway:1@0", &ike.Session{}, false, nil); !adopted {
 		t.Fatal("the session the peer opened was not adopted")
 	}
