@@ -4,6 +4,7 @@
 package pf
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,7 +58,11 @@ func take(ctl Ctl, path string, start func() (uint64, error)) (*Reference, error
 		return nil, err
 	}
 	r := &Reference{ctl: ctl, path: path, lock: lock, start: start, pid: os.Getpid()}
-	if r.inherited, err = r.renew(loadEarlier(path)); err != nil {
+	earlier, err := loadReference(path)
+	if err != nil {
+		return nil, errors.Join(err, lock.Close())
+	}
+	if r.inherited, err = r.renew(earlier); err != nil {
 		return nil, errors.Join(err, lock.Close())
 	}
 	return r, nil
@@ -131,7 +136,10 @@ func Clear(ctl Ctl, path, anchor string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	earlier := loadEarlier(path)
+	earlier, err := loadReference(path)
+	if err != nil {
+		return false, errors.Join(err, lock.Close())
+	}
 	if len(earlier) == 0 {
 		return false, lock.Close()
 	}
@@ -209,21 +217,8 @@ func (r *Reference) lists(h held) (bool, error) {
 	return slices.ContainsFunc(enablers, func(e Enabler) bool { return e.Token == h.Token && e.PID == h.PID }), nil
 }
 
-// loadEarlier reads the references an earlier run recorded at path, and warns
-// of a record it cannot read, which then holds none
-func loadEarlier(path string) []held {
-	earlier, err := loadReference(path)
-	if err != nil {
-		slog.Warn("pf could not read the reference an earlier run recorded",
-			"path", path, "err", err,
-			"detail", "a reference that run left stays held until a reboot")
-	}
-	return earlier
-}
-
-// loadReference reads the references an earlier run recorded. A file that is
-// absent holds none, and one that will not parse holds none and an error the
-// caller reports.
+// loadReference reads the references an earlier run recorded. An absent file
+// holds none, but an unreadable record is not evidence that pf holds none
 func loadReference(path string) ([]held, error) {
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -232,11 +227,69 @@ func loadReference(path string) ([]held, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pf: read %s: %w", path, err)
 	}
-	var record referenceRecord
-	if err := json.Unmarshal(raw, &record); err != nil {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
 		return nil, fmt.Errorf("pf: parse %s: %w", path, err)
 	}
-	return record.Held, nil
+	if err := checkReferenceKeys(json.NewDecoder(bytes.NewReader(raw))); err != nil {
+		return nil, fmt.Errorf("pf: parse %s: %w", path, err)
+	}
+	data, found := fields["held"]
+	if fields == nil || len(fields) > 1 || len(fields) == 1 && !found {
+		return nil, fmt.Errorf("pf: unreadable reference record %s", path)
+	}
+	if !found {
+		return nil, nil
+	}
+	if trimmed := bytes.TrimSpace(data); len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, fmt.Errorf("pf: unreadable reference record %s", path)
+	}
+	var references []held
+	if err := json.Unmarshal(data, &references); err != nil {
+		return nil, fmt.Errorf("pf: parse %s: %w", path, err)
+	}
+	for _, h := range references {
+		if h.Token == 0 || h.PID <= 0 {
+			return nil, fmt.Errorf("pf: invalid reference in %s", path)
+		}
+	}
+	return references, nil
+}
+
+func checkReferenceKeys(dec *json.Decoder) error {
+	token, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch token {
+	case json.Delim('{'):
+		seen := make(map[string]struct{})
+		for dec.More() {
+			keyToken, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key := keyToken.(string)
+			if _, found := seen[key]; found {
+				return fmt.Errorf("duplicate key %q", key)
+			}
+			seen[key] = struct{}{}
+			if err := checkReferenceKeys(dec); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	case json.Delim('['):
+		for dec.More() {
+			if err := checkReferenceKeys(dec); err != nil {
+				return err
+			}
+		}
+		_, err := dec.Token()
+		return err
+	}
+	return nil
 }
 
 // saveReference records references at path, none for an empty list
