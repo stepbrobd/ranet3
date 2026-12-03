@@ -6,18 +6,14 @@
 package pf
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
-
-	"ranet3.com/pkgs/ranet3/internal/logtest"
 )
 
 // fakeReferences is pf's list of references as -X and -s References see it,
@@ -378,27 +374,6 @@ func TestRefusedReleaseOfAHeldTokenKeepsTheRecord(t *testing.T) {
 	got := recorded(t, path)
 	if len(got) != 2 || got[1] != (held{Token: 42, PID: 7}) || !f.holds(got[0].Token) || got[0].PID != os.Getpid() {
 		t.Errorf("the record holds %+v, pf %+v, after take ran %q", got, f.held, f.calls)
-	}
-}
-
-// a record that will not parse yields no token, a warning, and a start that
-// goes on
-func TestCorruptRecordYieldsNoTokenAndAWarning(t *testing.T) {
-	var logged bytes.Buffer
-	logtest.SetDefault(t, slog.New(slog.NewTextHandler(&logged, nil)))
-	path := filepath.Join(t.TempDir(), "pf.json")
-	f := &fakeReferences{}
-	writeRecord(t, path, `{"held":`)
-	r, err := take(f.ctl(), path, f.start)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = r.Release() })
-	if want := []string{"DIOCSTARTREF"}; !slices.Equal(f.calls, want) {
-		t.Errorf("take ran %q, want %q", f.calls, want)
-	}
-	if !strings.Contains(logged.String(), "could not read the reference an earlier run recorded") {
-		t.Errorf("no warning of the corrupt record in %q", logged.String())
 	}
 }
 

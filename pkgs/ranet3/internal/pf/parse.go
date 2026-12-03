@@ -375,26 +375,36 @@ type Enabler struct {
 	Token uint64
 }
 
-// ParseReferences reads pfctl -s References: a header, then per reference its
-// pid, its process's name, its token and when it was taken
+// ParseReferences reads pfctl -s References: a complete empty marker or a
+// header followed by each reference's pid, process name, token and age
 func ParseReferences(out string) ([]Enabler, error) {
-	var enablers []Enabler
-	for line := range strings.SplitSeq(out, "\n") {
+	if out == "No pf starter references held\n" {
+		return nil, nil
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) < 4 || lines[len(lines)-1] != "" || lines[0] != "TOKENS:" ||
+		!slices.Equal(strings.Fields(lines[1]), []string{"PID", "Process", "Name", "TOKEN", "TIMESTAMP"}) {
+		return nil, errors.New("pf: incomplete pfctl -s References listing")
+	}
+	enablers := make([]Enabler, 0, len(lines)-3)
+	for _, line := range lines[2 : len(lines)-1] {
 		fields := strings.Fields(line)
-		switch {
-		case len(fields) == 0, line == "TOKENS:", line == "No pf starter references held", fields[0] == "PID":
-			continue
-		case len(fields) < 6 || fields[len(fields)-2] != "days":
+		if len(fields) < 6 || fields[len(fields)-2] != "days" {
 			return nil, fmt.Errorf("pf: a line pfctl -s References printed that is no reference: %q", line)
 		}
-		pid, err := strconv.Atoi(fields[0])
-		if err != nil {
-			return nil, fmt.Errorf("pf: a reference's pid %q: %w", fields[0], err)
+		pid, pidErr := strconv.Atoi(fields[0])
+		token, tokenErr := strconv.ParseUint(fields[len(fields)-4], 10, 64)
+		days, daysErr := strconv.Atoi(fields[len(fields)-3])
+		time := fields[len(fields)-1]
+		if pidErr != nil || pid <= 0 || tokenErr != nil || token == 0 || daysErr != nil || days < 0 ||
+			len(time) != 8 || time[2] != ':' || time[5] != ':' {
+			return nil, fmt.Errorf("pf: an unreadable reference: %q", line)
 		}
-		// the token, then the age as "<days> days <hh:mm:ss>"
-		token, err := strconv.ParseUint(fields[len(fields)-4], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("pf: a reference's token %q: %w", fields[len(fields)-4], err)
+		hours, hourErr := strconv.Atoi(time[:2])
+		minutes, minuteErr := strconv.Atoi(time[3:5])
+		seconds, secondErr := strconv.Atoi(time[6:])
+		if hourErr != nil || minuteErr != nil || secondErr != nil || hours < 0 || hours > 23 || minutes < 0 || minutes > 59 || seconds < 0 || seconds > 59 {
+			return nil, fmt.Errorf("pf: an unreadable reference age: %q", line)
 		}
 		enablers = append(enablers, Enabler{PID: pid, Name: strings.Join(fields[1:len(fields)-4], " "), Token: token})
 	}
