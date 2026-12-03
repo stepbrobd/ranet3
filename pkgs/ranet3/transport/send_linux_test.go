@@ -325,6 +325,22 @@ func (c kernelConn) WriteBatch(messages []ipv4.Message, _ int) (int, error) {
 	return c.kernel.write(messages)
 }
 
+// partialKernelConn emulates sendmmsg completing one message before a later one fails
+type partialKernelConn struct {
+	kernelConn
+	cause error
+}
+
+func (c partialKernelConn) WriteBatch(messages []ipv4.Message, _ int) (int, error) {
+	if len(messages) < 2 {
+		return c.kernel.write(messages)
+	}
+	if _, err := c.kernel.write(messages[:1]); err != nil {
+		return 0, err
+	}
+	return 1, c.cause
+}
+
 // atOnce runs send twice at once, the first write of each held until both have arrived
 func atOnce(kernel *fakeKernel, send func()) {
 	kernel.together = new(sync.WaitGroup)
@@ -700,6 +716,26 @@ func TestMuxHandsThePathReportOn(t *testing.T) {
 	}
 	if got := numbers(kernel.datagrams()); !slices.Equal(got, within) {
 		t.Errorf("the datagrams went out as %v, want those within the path once in order, %v", got, within)
+	}
+}
+
+func TestMuxPreservesThePrefixOfAPartialNativeBatch(t *testing.T) {
+	kernel := newFakeKernel()
+	kernel.hold("192.0.2.10", 2)
+	hub := kernelHub(kernel, &eventLog{})
+	cause := errors.New("later message failed")
+	hub.bind.(*udpBind).v4.pc = partialKernelConn{kernelConn{kernel}, cause}
+	mux, err := hub.NewMux(net.ParseIP("198.51.100.5"), 4500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = mux.SendESPBatch(sized(4, 5, 6))
+	part, ok := errors.AsType[*SendFailure](err)
+	if !ok || part.Sent != 1 || !errors.Is(err, cause) {
+		t.Fatalf("the partial write answered %v, want one confirmed datagram and the later failure", err)
+	}
+	if got := numbers(kernel.datagrams()); !slices.Equal(got, []uint32{0}) {
+		t.Fatalf("the transport carried %v, want only the first datagram", got)
 	}
 }
 

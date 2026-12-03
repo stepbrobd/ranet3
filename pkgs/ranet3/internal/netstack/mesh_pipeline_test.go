@@ -299,7 +299,7 @@ func TestSenderMergesReadyBatchesAndCompletesEveryPlace(t *testing.T) {
 	var last *peerBatch
 	for i := range 3 {
 		failed := make(chan error, 1)
-		b := &peerBatch{peer: p, done: make(chan struct{}, 1), held: 1, sealed: [][]byte{{byte(i)}}, onFailure: func(err error) { failed <- err }}
+		b := &peerBatch{peer: p, done: make(chan struct{}, 1), held: 1, raw: [][]byte{{byte(i)}}, sealed: [][]byte{{byte(i)}}, onFailure: func(err error) { failed <- err }}
 		if i == 1 {
 			b.sealed, b.err = nil, cryptoErr
 		}

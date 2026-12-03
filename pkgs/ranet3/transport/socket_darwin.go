@@ -495,9 +495,16 @@ func (b *darwinBind) Send(packets [][]byte, endpoint Endpoint) error {
 	for i, packet := range packets {
 		err := b.sendFrom(socket, packet, ep)
 		if errors.Is(err, unix.EMSGSIZE) {
-			return b.sendWithin(socket, packets[i:], ep, err)
+			err = b.sendWithin(socket, packets[i:], ep, err)
+			if _, bare := err.(*PathMTUError); !bare && i != 0 {
+				return &SendFailure{Sent: i, Err: err}
+			}
+			return err
 		}
 		if err != nil {
+			if i != 0 {
+				return &SendFailure{Sent: i, Err: err}
+			}
 			return err
 		}
 	}
