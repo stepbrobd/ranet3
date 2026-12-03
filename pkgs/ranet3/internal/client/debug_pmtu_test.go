@@ -163,7 +163,7 @@ func TestPMTUViewOfStartedUnservedDriver(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = mux.Close() })
 	var probes atomic.Uint64
-	d := newPathDriver(mux, func(*netstack.Peer, int, uint16) error {
+	d := newPathDriver(mux, func(*netstack.Peer, int, uint16, func(error)) error {
 		probes.Add(1)
 		return nil
 	}, events.New(), &probeTotals{}, driverProbeTimeout, confirmInterval)

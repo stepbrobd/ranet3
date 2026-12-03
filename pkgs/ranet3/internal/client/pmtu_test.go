@@ -91,9 +91,13 @@ func probingRig(t *testing.T, hub *transport.Hub, to string, timeout time.Durati
 	}
 	t.Cleanup(func() { _ = mux.Close() })
 	r := &pathRig{mux: mux, bus: events.New()}
-	r.driver = newPathDriver(mux, func(_ *netstack.Peer, size int, nonce uint16) error {
+	r.driver = newPathDriver(mux, func(_ *netstack.Peer, size int, nonce uint16, complete func(error)) error {
 		r.probes.Add(1)
-		return probe(r, size, nonce)
+		err := probe(r, size, nonce)
+		if err == nil {
+			complete(nil)
+		}
+		return err
 	}, r.bus, &r.totals, timeout, confirmInterval)
 	r.driver.peer = sinkPeer(t, "example/peer:0@0")
 	return r
@@ -112,6 +116,56 @@ func (r *pathRig) serve(t *testing.T, link, route int) {
 	t.Cleanup(func() {
 		results <- sessionResult{}
 		<-served
+	})
+}
+
+// A queued probe cannot expire as a path loss before transport acceptance.
+// Late send failure returns its nonce and retries without lowering the budget.
+func TestQueuedProbeFailureDoesNotAdvanceLossSearch(t *testing.T) {
+	hub := loopbackHub(t)
+	r := probingRig(t, hub, "127.0.0.1:4500", driverProbeTimeout, carrying(math.MaxInt))
+	type queuedProbe struct {
+		nonce    uint16
+		complete func(error)
+	}
+	queued := make(chan queuedProbe, 2)
+	r.driver.probe = func(_ *netstack.Peer, _ int, nonce uint16, complete func(error)) error {
+		queued <- queuedProbe{nonce: nonce, complete: complete}
+		return nil
+	}
+	r.serve(t, 1402, math.MaxInt)
+	var first queuedProbe
+	select {
+	case first = <-queued:
+	case <-time.After(heldFor):
+		t.Fatal("the driver never queued its first probe")
+	}
+	time.Sleep(3 * driverProbeTimeout)
+	r.driver.mu.Lock()
+	pending := r.driver.search.probe.pending
+	lost := r.driver.search.tally.lost
+	attempts := r.driver.search.probe.attempts
+	r.driver.mu.Unlock()
+	if !pending || lost != 0 || attempts != 1 || r.totals.lost.Load() != 0 {
+		t.Fatalf("queued probe advanced search: pending=%t lost=%d attempts=%d", pending, lost, attempts)
+	}
+	first.complete(errors.New("transport refused the packet"))
+	var second queuedProbe
+	select {
+	case second = <-queued:
+	case <-time.After(heldFor):
+		t.Fatal("late send failure did not retry the probe")
+	}
+	if second.nonce != first.nonce || r.totals.lost.Load() != 0 {
+		t.Errorf("retry took nonce %d after failed nonce %d and counted %d path losses",
+			second.nonce, first.nonce, r.totals.lost.Load())
+	}
+	second.complete(nil)
+	r.driver.ack(second.nonce)
+	waitFor(t, pathWait, "the accepted probe to be acknowledged", func() bool {
+		r.driver.mu.Lock()
+		defer r.driver.mu.Unlock()
+		return r.driver.search.tally.sent == 1 && r.driver.search.tally.acked == 1
 	})
 }
 

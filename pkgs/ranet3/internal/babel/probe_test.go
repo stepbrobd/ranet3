@@ -40,7 +40,7 @@ func TestProbeLeavesAsOnePacketOfItsSize(t *testing.T) {
 	for _, size := range []int{smallestProbe, srv6.MinimumIPv6MTU - 1, srv6.MinimumIPv6MTU, srv6.MinimumIPv6MTU + 1, 9000, math.MaxUint16} {
 		nonce := uint16(size)
 		packets.reset()
-		if err := speaker.Probe(neighbor.peer, size, nonce); err != nil {
+		if err := speaker.Probe(neighbor.peer, size, nonce, nil); err != nil {
 			t.Fatalf("a probe of %d bytes: %v", size, err)
 		}
 		sent := packets.sent()
@@ -75,7 +75,7 @@ func TestProbeRefusesASizeOutsideItsBounds(t *testing.T) {
 	speaker, neighbor, packets := captureSpeaker(t, Config{})
 	packets.reset()
 	for _, size := range []int{smallestProbe - 1, math.MaxUint16 + 1} {
-		if err := speaker.Probe(neighbor.peer, size, 1); err == nil {
+		if err := speaker.Probe(neighbor.peer, size, 1, nil); err == nil {
 			t.Errorf("a probe of %d bytes was taken", size)
 		}
 	}
@@ -91,7 +91,7 @@ func TestProbeGoesOnlyThroughTheRegisteredSession(t *testing.T) {
 	speaker, neighbor, packets := captureSpeaker(t, Config{})
 	packets.reset()
 	for _, peer := range []*netstack.Peer{{ID: neighbor.peer.ID}, {ID: "unknown"}} {
-		if err := speaker.Probe(peer, srv6.MinimumIPv6MTU, 1); err == nil {
+		if err := speaker.Probe(peer, srv6.MinimumIPv6MTU, 1, nil); err == nil {
 			t.Errorf("a probe through a session %s the speaker does not hold was taken", peer.ID)
 		}
 	}
@@ -110,7 +110,7 @@ func TestRefusedProbeIsAnError(t *testing.T) {
 	closed := netstack.NewPeer("closed", plainSealer, func([][]byte) error { return nil }, nil)
 	closed.Close()
 	speaker.AddPeer(closed, identity.Identity{})
-	if err := speaker.Probe(closed, srv6.MinimumIPv6MTU, 1); err == nil {
+	if err := speaker.Probe(closed, srv6.MinimumIPv6MTU, 1, nil); err == nil {
 		t.Error("a probe the session refused was taken")
 	}
 }
@@ -143,7 +143,7 @@ func TestProbeRefusedPastThePathIsNoFailedSend(t *testing.T) {
 		return nil
 	}, nil)
 	speaker.AddPeer(peer, identity.Identity{})
-	if err := speaker.Probe(peer, srv6.MinimumIPv6MTU+100, 1); err != nil {
+	if err := speaker.Probe(peer, srv6.MinimumIPv6MTU+100, 1, nil); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -178,7 +178,7 @@ func TestEveryAckIsReportedWithItsSession(t *testing.T) {
 		return buildPacket(neighbor.addr, speaker.linkLocal, EncodePacket(tlvs))
 	}
 
-	if err := speaker.Probe(neighbor.peer, srv6.MinimumIPv6MTU, 7); err != nil {
+	if err := speaker.Probe(neighbor.peer, srv6.MinimumIPv6MTU, 7, nil); err != nil {
 		t.Fatal(err)
 	}
 	speaker.Receive(neighbor.peer, acks(7, 7, 9))
@@ -231,7 +231,7 @@ func TestProbeIsAnsweredByTheNeighbor(t *testing.T) {
 	peerB := speakerA.neighbors["b"].peer
 	for _, size := range []int{smallestProbe, srv6.MinimumIPv6MTU, 9000, largestProbe} {
 		nonce := uint16(size)
-		if err := speakerA.Probe(peerB, size, nonce); err != nil {
+		if err := speakerA.Probe(peerB, size, nonce, nil); err != nil {
 			t.Fatal(err)
 		}
 		select {

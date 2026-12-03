@@ -422,15 +422,10 @@ func (s *Speaker) receive(peer *netstack.Peer, src netip.Addr, payload []byte, n
 	}
 }
 
-// Probe sends the neighbor registered for peer one Ack Request carrying nonce, padded with PadN to size octets
-// size counts the whole inner IPv6 packet with its IPv6 and UDP headers, from smallestProbe to largestProbe
-// RFC 8966 section 4 has the caller keep it within the link's MTU
-// the probe leaves through peer like the speaker's other packets, crossing the path the session's data takes
-// the speaker keeps no record of it
-// Runtime.ProbeAcked hears its Ack, possibly before Probe returns
-// Probe refuses any peer but the session registered under its ID
-// Receive ignores the others too
-func (s *Speaker) Probe(peer *netstack.Peer, size int, nonce uint16) error {
+// Probe sends a padded Ack Request through the registered session. Completion
+// reports transport acceptance or failure, possibly before Probe returns.
+// The path search starts its loss deadline only after acceptance.
+func (s *Speaker) Probe(peer *netstack.Peer, size int, nonce uint16, complete func(error)) error {
 	if size < smallestProbe || size > largestProbe {
 		return fmt.Errorf("babel: a probe of %d bytes is outside %d to %d", size, smallestProbe, largestProbe)
 	}
@@ -446,6 +441,7 @@ func (s *Speaker) Probe(peer *netstack.Peer, size int, nonce uint16) error {
 		return fmt.Errorf("babel: peer %s refused a probe", peer.ID)
 	}
 	place.MarkProbe()
+	place.OnResult(complete)
 	return place.Send()
 }
 

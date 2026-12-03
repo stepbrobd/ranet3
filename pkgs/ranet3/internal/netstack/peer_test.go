@@ -178,6 +178,40 @@ func TestProbeRefusedPastThePathIsNoFailure(t *testing.T) {
 	}
 }
 
+// A probe refused past the path has a report, not transport acceptance or a
+// failed send. Its caller must not start a loss deadline for the refused probe.
+func TestPathRefusedProbeReportsTransportRefusal(t *testing.T) {
+	report := &transport.PathMTUError{Endpoint: endpointTo(t, "198.51.100.1:4500"), MTU: 1280}
+	peer := NewPeer("peer", func(int) (BatchSealer, error) { return passThrough, nil },
+		func([][]byte) error { return report }, nil)
+	t.Cleanup(peer.Close)
+	place, err := peer.ReserveRawOrDrop(make([]byte, 1253), 41)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := make(chan error, 1)
+	failed := make(chan error, 1)
+	place.MarkProbe()
+	place.OnResult(func(err error) { result <- err })
+	place.OnFailure(func(err error) { failed <- err })
+	if err := place.Send(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-result:
+		if got != report {
+			t.Errorf("probe completion was %v, want the path refusal", got)
+		}
+		select {
+		case err := <-failed:
+			t.Errorf("path refusal reported a failed send: %v", err)
+		default:
+		}
+	case <-time.After(deliveryTimeout):
+		t.Fatal("path-refused probe had no transport completion")
+	}
+}
+
 // a send at a closed mux and a bare path report are said at debug, and their lost packets still count
 // any other error warns, naming the count of packets the transport was handed and lost, which counts it
 func TestSendAtAClosedMuxOrPastThePathWarnsNothing(t *testing.T) {

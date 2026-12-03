@@ -186,6 +186,10 @@ func (p *Place) Send() error { return p.batch.finish() }
 // with the batch, so it must not block.
 func (p *Place) OnFailure(f func(error)) { p.batch.onFailure = f }
 
+// OnResult reports the transport outcome, including successful sends. It must
+// be set before Send and must not block the sender.
+func (p *Place) OnResult(f func(error)) { p.batch.onResult = f }
+
 // MarkProbe marks the packet as a probe of the path's MTU, which the host
 // refusing as past the path answers rather than fails. It must be called
 // before Send, as OnFailure must.
@@ -239,10 +243,10 @@ type peerBatch struct {
 	// batch that failed to seal, say) as counted too, and lose those
 	// packets from the counter entirely.
 	counted bool
-	// onFailure is the caller's completion signal, set through Place. failed
-	// keeps it to one call: a batch reaches exactly one terminal state, but
-	// several sites decide it.
+	// onFailure runs only when a packet is lost. onResult also reports
+	// successful transport completion. Neither callback may block the sender.
 	onFailure func(error)
+	onResult  func(error)
 	failed    bool
 	// size picks the batch's sealed storage, a data batch's charge or a control place's packet length
 	// keyed by the control budget's one packet, every babel place would take storage a path MTU probe grew
@@ -493,14 +497,18 @@ func (b *peerBatch) abandon() error {
 	return err
 }
 
-// fail tells whoever reserved the place that this packet will not reach the
-// wire, once.
+// fail tells the caller that this packet did not reach the wire, once.
 func (b *peerBatch) fail(err error) {
-	if b.onFailure == nil || b.failed {
+	if b.failed {
 		return
 	}
 	b.failed = true
-	b.onFailure(err)
+	if b.onFailure != nil {
+		b.onFailure(err)
+	}
+	if b.onResult != nil {
+		b.onResult(err)
+	}
 }
 
 // takeQueue takes every batch reserved since the last take, the first of them linked to the rest in reservation order
@@ -695,6 +703,13 @@ func (p *Peer) senderLoop() {
 			if b.err != nil {
 				b.fail(b.err)
 				p.noteSendError(b.err, sealed)
+			}
+			if b.err == nil && b.onResult != nil {
+				if report != nil && b.probe && lost != 0 {
+					b.onResult(report)
+				} else {
+					b.onResult(nil)
+				}
 			}
 			b.recycle()
 		}

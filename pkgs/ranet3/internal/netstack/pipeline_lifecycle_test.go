@@ -43,22 +43,29 @@ func TestOnFailureReportsAPacketLostAfterItWasQueued(t *testing.T) {
 				t.Fatal(err)
 			}
 			lost := make(chan error, 1)
+			result := make(chan error, 1)
 			place.OnFailure(func(err error) { lost <- err })
+			place.OnResult(func(err error) { result <- err })
 			if err := place.Send(); err != nil {
 				t.Fatalf("send: %v", err)
 			}
 			select {
-			case err := <-lost:
-				if !fails {
-					t.Errorf("a packet that reached the wire was reported lost: %v", err)
+			case err := <-result:
+				if (err != nil) != fails {
+					t.Errorf("transport outcome %v, failure expected %t", err, fails)
 				}
-				if err == nil {
-					t.Error("the callback ran with no error")
+				select {
+				case reported := <-lost:
+					if !fails || reported == nil {
+						t.Errorf("failure callback reported %v with failure expected %t", reported, fails)
+					}
+				default:
+					if fails {
+						t.Error("transport failure was not reported")
+					}
 				}
 			case <-time.After(500 * time.Millisecond):
-				if fails {
-					t.Error("a packet lost in the transport was never reported back")
-				}
+				t.Error("transport completion was not reported")
 			}
 		})
 	}
