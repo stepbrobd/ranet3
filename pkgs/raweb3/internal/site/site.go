@@ -12,17 +12,19 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"io/fs"
 	"maps"
 	"net/url"
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/a-h/templ"
+	"github.com/tdewolff/parse/v2"
+	htmlparse "github.com/tdewolff/parse/v2/html"
 	"go.yaml.in/yaml/v3"
 
 	"ranet3.com/pkgs/raweb3/internal/pages"
@@ -243,10 +245,6 @@ func (s *Site) Images() map[string]templ.Component {
 	return out
 }
 
-// attrLink finds href and src attributes in rendered HTML, including
-// single quoted, unquoted and differently cased spellings.
-var attrLink = regexp.MustCompile("(?i)\\s(?:href|src)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'=<>`]+))")
-
 // Render renders every page of the site, the Markdown file of every docs page,
 // their list and their search index, the sitemap, robots.txt and the news feed
 // to the file each is served from. It fails where a link of the layouts, of
@@ -294,13 +292,31 @@ func (s *Site) Render(ctx context.Context) (map[string][]byte, error) {
 		if path.Ext(file) != ".html" {
 			continue
 		}
-		for _, m := range attrLink.FindAllSubmatch(out[file], -1) {
-			value := m[1]
-			if value == nil {
-				value = m[2]
+		// the lexer normalizes attribute names in its input
+		lexer := htmlparse.NewLexer(parse.NewInputBytes(bytes.Clone(out[file])))
+		for {
+			kind, _ := lexer.Next()
+			if kind == htmlparse.ErrorToken {
+				if err := lexer.Err(); !errors.Is(err, io.EOF) {
+					errs = append(errs, fmt.Errorf("%s: %w", file, err))
+				}
+				break
 			}
-			if value == nil {
-				value = m[3]
+			if kind != htmlparse.AttributeToken {
+				continue
+			}
+			switch string(lexer.AttrKey()) {
+			case "href", "src":
+			default:
+				continue
+			}
+			value := lexer.AttrVal()
+			if len(value) != 0 && (value[0] == '"' || value[0] == '\'') {
+				if len(value) < 2 || value[len(value)-1] != value[0] {
+					errs = append(errs, fmt.Errorf("%s: link %q has no closing quote", file, value))
+					continue
+				}
+				value = value[1 : len(value)-1]
 			}
 			if err := s.check(out, images, file, html.UnescapeString(string(value))); err != nil {
 				errs = append(errs, fmt.Errorf("%s: link %q %w", file, value, err))

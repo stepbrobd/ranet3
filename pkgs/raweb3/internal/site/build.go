@@ -150,6 +150,9 @@ func Build(ctx context.Context, root, out string, tools Tools) (retErr error) {
 			return err
 		}
 	}
+	if err := os.Chmod(tmp, dirMode); err != nil {
+		return err
+	}
 	if _, err := os.Lstat(out); err == nil {
 		return fmt.Errorf("%s: %w", out, fs.ErrExist)
 	} else if !errors.Is(err, fs.ErrNotExist) {

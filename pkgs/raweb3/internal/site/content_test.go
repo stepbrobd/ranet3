@@ -434,6 +434,7 @@ func TestBuildPublishesCompleteSiteAndRefusesExistingOutput(t *testing.T) {
 		"pages/index.md":      landing,
 		"pages/docs/index.md": front + "## Local\n",
 		"static/favicon.svg":  "<svg/>",
+		"static/.keep":        "",
 	})
 	tool, err := exec.LookPath("echo")
 	if err != nil {
@@ -447,6 +448,13 @@ func TestBuildPublishesCompleteSiteAndRefusesExistingOutput(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(out, indexFile)); err != nil {
 		t.Fatal(err)
+	}
+	info, err := os.Stat(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != dirMode {
+		t.Errorf("published directory mode = %04o, want %04o", got, dirMode)
 	}
 	entries, err := os.ReadDir(parent)
 	if err != nil {
@@ -503,6 +511,20 @@ func TestRenderRefusesAlternateHTMLLinkAttributes(t *testing.T) {
 func TestRenderAcceptsAlternateHTMLLocalLinks(t *testing.T) {
 	ps, err := loadPages(os.DirFS(writePages(t, map[string]string{
 		"index.md":      landing + "## Local\n\n<a HREF='#local'>one</a>\n<a href=#local>two</a>\n<a hReF = \"#local\">three</a>\n",
+		"docs/index.md": front + "## Local\n",
+	})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Site{pages: ps, static: fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}}, files: fstest.MapFS{}}
+	if _, err := s.Render(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRenderIgnoresLinkShapedProse(t *testing.T) {
+	ps, err := loadPages(os.DirFS(writePages(t, map[string]string{
+		"index.md":      landing + "The words href=/missing are not a link.\n\n<aside title='href=/missing'>visible</aside>\n\n<!-- <a href=/missing> -->\n\n<script>const text = 'href=/missing';</script>\n",
 		"docs/index.md": front + "## Local\n",
 	})))
 	if err != nil {
