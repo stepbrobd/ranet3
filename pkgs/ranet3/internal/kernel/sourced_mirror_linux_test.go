@@ -136,6 +136,7 @@ func sourcedMirrorHarness(t *testing.T) (*Reconciler, *netlinkPlatform, *sourced
 	plat.retable(table)
 	conn.view = plat.sourcedRouteView(201)
 	plat.sourcedFilterClear = func() error { return nil }
+	plat.sourcedFilterRead = func() SourcedFilter { return SourcedFilter{State: "held"} }
 	return newReconciler(table, Runtime{Interface: "tun7"}, nil, netstack.NewRouteTable(), plat), plat, conn
 }
 
@@ -189,6 +190,32 @@ func TestSourcedReadbackCachesOnlyTheLastVerifiedRuleCount(t *testing.T) {
 	if err == nil || !ok || zero.Rules != 0 || zero.State != "failing" ||
 		zero.Error != err.Error() || len(zero.Answers) == 0 || zero.Answers[0].Kind != "unknown" {
 		t.Fatalf("first failed readback claimed a current count: %v, %+v", err, zero)
+	}
+}
+
+// A filter read that fails or finds no chains leaves the policy failing with
+// every answer unknown, and a held read gives the answers back
+func TestSourcedFilterReadFailureReportsUnknownAnswers(t *testing.T) {
+	r, read := SourcedReadbackForTest(t)
+	plat := r.plat.(*netlinkPlatform)
+	for _, filter := range []SourcedFilter{{State: "unknown", Error: "read sourced chains: input/output error"}, {State: "absent"}} {
+		plat.sourcedFilterRead = func() SourcedFilter { return filter }
+		if err := read(false, false); err != nil {
+			t.Fatal(err)
+		}
+		status, ok := r.SourcedStatus()
+		if !ok || status.State != "failing" || status.Filter != filter || len(status.Answers) == 0 ||
+			slices.ContainsFunc(status.Answers, func(answer SourcedAnswer) bool { return answer.Kind != "unknown" || answer.MainPrefix.IsValid() }) {
+			t.Fatalf("a filter read %s reported known answers: %+v", filter.State, status)
+		}
+	}
+	held := SourcedFilter{State: "held", Lines: 4, Refused: 2}
+	plat.sourcedFilterRead = func() SourcedFilter { return held }
+	if err := read(false, false); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := r.SourcedStatus(); status.State == "failing" || status.Filter != held || status.Answers[0].Kind == "unknown" {
+		t.Fatalf("a held filter read did not give the answers back: %+v", status)
 	}
 }
 

@@ -29,6 +29,23 @@ type SourcedStatus struct {
 	Limited                        bool
 	State, Error                   string
 	Answers                        []SourcedAnswer
+	Filter                         SourcedFilter
+}
+
+// SourcedFilter is the packet-time refusal as a read of its chains found it,
+// observed apart from the answers, which are routes and rules read. State is
+// held, absent or unknown, with Error naming the failed read or the line that
+// differs, Lines is its line count and Refused the packets its last line
+// dropped since its chains were written.
+type SourcedFilter struct {
+	State, Error string
+	Lines        int
+	Refused      uint64
+}
+
+// sourcedFilterObserver reads the filter where the platform writes one
+type sourcedFilterObserver interface {
+	sourcedFilterObserved() SourcedFilter
 }
 
 // SourcedStatus returns a detached copy so a status reader cannot mutate a
@@ -52,18 +69,24 @@ func (r *Reconciler) SourcedChanges() <-chan struct{} {
 	return nil
 }
 
+// publishSourced stores next, and signals and emits it only where more than
+// the filter's count of refused packets changed
 func (r *Reconciler) publishSourced(next SourcedStatus) {
 	previous := r.sourcedStatus.Load()
 	if previous != nil && previous.Named == next.Named && previous.Supported == next.Supported &&
 		previous.Pairs == next.Pairs && previous.Rules == next.Rules && previous.Limited == next.Limited &&
-		previous.State == next.State && previous.Error == next.Error && slices.Equal(previous.Answers, next.Answers) {
+		previous.State == next.State && previous.Error == next.Error && slices.Equal(previous.Answers, next.Answers) &&
+		previous.Filter.State == next.Filter.State && previous.Filter.Error == next.Filter.Error && previous.Filter.Lines == next.Filter.Lines {
+		if previous.Filter.Refused != next.Filter.Refused {
+			r.sourcedStatus.Store(&next)
+		}
 		return
 	}
 	r.sourcedStatus.Store(&next)
 	r.rt.Events.Emit("kernel.sourced", "",
 		slog.String("state", next.State), slog.Int("named", next.Named),
 		slog.Int("supported", next.Supported), slog.Int("pairs", next.Pairs),
-		slog.Int("rules", next.Rules), slog.Bool("limited", next.Limited))
+		slog.Int("rules", next.Rules), slog.Bool("limited", next.Limited), slog.String("filter", next.Filter.State))
 	if channel := r.sourcedChanged.Load(); channel != nil {
 		select {
 		case *channel <- struct{}{}:
@@ -98,6 +121,9 @@ func (r *Reconciler) sourcedFailure(err error) {
 		State: "failing", Error: err.Error()}
 	if previous != nil {
 		status.Rules = previous.Rules
+	}
+	if observer, ok := r.plat.(sourcedFilterObserver); ok {
+		status.Filter = observer.sourcedFilterObserved()
 	}
 	for _, destination := range r.table.Sourced.To {
 		status.Answers = append(status.Answers, SourcedAnswer{To: destination.Prefix, Kind: "unknown"})

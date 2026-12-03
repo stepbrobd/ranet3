@@ -406,5 +406,13 @@ func (p *netlinkPlatform) sourcedObserved(r *Reconciler, desired []Route) (statu
 		status.State = "failing"
 		status.Error = "effective kernel winner could not be verified"
 	}
+	status.Filter = p.sourcedFilterObserved()
+	if status.Filter.State != "held" {
+		status.State = "failing"
+		status.Error = "sourced forward refusal reads " + status.Filter.State
+		for i, answer := range status.Answers {
+			status.Answers[i] = SourcedAnswer{To: answer.To, From: answer.From, Kind: "unknown"}
+		}
+	}
 	return status, nil
 }

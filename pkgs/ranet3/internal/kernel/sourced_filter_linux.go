@@ -270,7 +270,56 @@ func (p *netlinkPlatform) standSourcedFilter(tun string, to, from []netip.Prefix
 	if fault != "" {
 		return fmt.Errorf("sourced forward refusal did not read back: %s", fault)
 	}
+	p.sourcedFilterStood = s
 	return p.sourcedFilterHeld.Found(conn)
+}
+
+// sourcedFilterObserved is the filter as sourcedFilterRead or a read finds it
+func (p *netlinkPlatform) sourcedFilterObserved() SourcedFilter {
+	if p.sourcedFilterRead != nil {
+		return p.sourcedFilterRead()
+	}
+	return p.readSourcedFilter()
+}
+
+// readSourcedFilter reads the filter's chains: held where they read back
+// as the last filter stood wrote them, absent where none of them is there, and
+// unknown where the read fails or they differ, a filter not stood since the
+// process started among them
+func (p *netlinkPlatform) readSourcedFilter() SourcedFilter {
+	unknown := func(err error) SourcedFilter { return SourcedFilter{State: "unknown", Error: err.Error()} }
+	conn, err := nftables.Dial()
+	if err != nil {
+		return unknown(err)
+	}
+	defer conn.Close()
+	tables, err := nftables.Tables(conn, nftables.Table)
+	if err != nil {
+		return unknown(err)
+	}
+	read, err := sourcedContents.Read(conn, tables, unix.NFPROTO_INET, sourcedScope)
+	if err != nil {
+		return unknown(err)
+	}
+	if !read.Held {
+		return SourcedFilter{State: "absent"}
+	}
+	out := SourcedFilter{State: "held", Lines: len(read.Rules)}
+	for _, rule := range read.Rules {
+		if rule.Chain == sourcedCheck.Name && rule.Spec == sourcedDrop {
+			out.Refused += rule.Packets
+		}
+	}
+	fault := "no filter stood since the start"
+	if p.sourcedFilterStood.tun != "" {
+		if fault, err = p.sourcedFilterStood.fault(conn, read); err != nil {
+			fault = err.Error()
+		}
+	}
+	if fault != "" {
+		out.State, out.Error = "unknown", fault
+	}
+	return out
 }
 
 func (p *netlinkPlatform) clearSourcedFilter() error {
@@ -279,6 +328,9 @@ func (p *netlinkPlatform) clearSourcedFilter() error {
 		return err
 	}
 	defer conn.Close()
-	_, err = p.sourcedFilterHeld.Withdraw(conn, sourcedScope)
-	return err
+	if _, err := p.sourcedFilterHeld.Withdraw(conn, sourcedScope); err != nil {
+		return err
+	}
+	p.sourcedFilterStood = sourcedFilter{}
+	return nil
 }

@@ -159,6 +159,10 @@ func TestStatusHandlerSerializesSourcedStates(t *testing.T) {
 			State: "active", Rules: 8, Answers: []kernel.SourcedAnswer{{To: destination, Kind: "main",
 				MainPrefix: netip.MustParsePrefix("2001:db8:1::/112"), MainProtocol: 9}}},
 			rules: 8, long: "R 8,"},
+		{name: "filter read", status: &kernel.SourcedStatus{
+			State: "active", Rules: 8, Answers: []kernel.SourcedAnswer{{To: destination, Kind: "refused", Protection: true}},
+			Filter: kernel.SourcedFilter{State: "held", Lines: 5, Refused: 2}},
+			rules: 8, long: "forward refusal held, 5 lines, 2 packets refused"},
 	} {
 		t.Run(phase.name, func(t *testing.T) {
 			observed = phase.status

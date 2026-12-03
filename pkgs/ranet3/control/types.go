@@ -486,6 +486,19 @@ type KernelSourced struct {
 	State     string                `json:"state"`
 	Error     string                `json:"error"`
 	Answers   []KernelSourcedAnswer `json:"answers"`
+	// Filter is the packet-time refusal as its chains read back, which a
+	// route read does not establish
+	Filter *KernelSourcedFilter `json:"filter,omitempty"`
+}
+
+// KernelSourcedFilter is the packet-time refusal's chains as the last read
+// found them: State held, absent or unknown, Error why it is not held, Lines
+// their line count and Refused the packets their last line dropped
+type KernelSourcedFilter struct {
+	State   string `json:"state"`
+	Error   string `json:"error,omitempty"`
+	Lines   int    `json:"lines"`
+	Refused uint64 `json:"refused"`
 }
 
 type KernelSourcedAnswer struct {

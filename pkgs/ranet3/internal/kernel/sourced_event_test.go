@@ -41,12 +41,19 @@ func TestSourcedEventsFollowCommittedChanges(t *testing.T) {
 	r.publishSourced(status)
 	status.Limited, status.State = true, "limited"
 	r.publishSourced(status)
+	status.Filter = SourcedFilter{State: "held", Lines: 4}
+	r.publishSourced(status)
+	status.Filter.Refused = 3
+	r.publishSourced(status)
+	if stored, _ := r.SourcedStatus(); stored.Filter.Refused != 3 {
+		t.Fatalf("a changed refused count was not stored: %+v", stored)
+	}
 	r.withdrawSourcedStatus()
 	r.withdrawSourcedStatus()
 	got := eventsOf()
-	if len(got) != 6 || got[0]["state"] != "active" || got[0]["rules"] != "5" ||
+	if len(got) != 7 || got[0]["state"] != "active" || got[0]["rules"] != "5" ||
 		got[3]["state"] != "active" || got[4]["state"] != "limited" || got[4]["limited"] != "true" ||
-		got[5]["state"] != "off" || got[5]["named"] != "0" {
+		got[5]["filter"] != "held" || got[6]["state"] != "off" || got[6]["named"] != "0" {
 		t.Fatalf("committed, changed and withdrawn events: %v", got)
 	}
 }

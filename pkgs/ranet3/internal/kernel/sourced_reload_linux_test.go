@@ -149,6 +149,7 @@ func sourcedTransactionHarness(t *testing.T, buses ...*events.Bus) (*Reconciler,
 	source.conn = conn
 	source.sourcedFilterApply = func(string, []netip.Prefix, []netip.Prefix) error { return nil }
 	source.sourcedFilterClear = func() error { return nil }
+	source.sourcedFilterRead = func() SourcedFilter { return SourcedFilter{State: "held"} }
 	old := netip.MustParsePrefix("2001:db8:aa::1/128")
 	table := (Table{ID: 200, Proto: DefaultProtocol, Sourced: &Sourced{To: []schema.Prefix{schema.MustPrefix("fd5e:db8:10:2::/96")}, ID: 201},
 		Addresses: []schema.Prefix{schema.PrefixFrom(old)}, Reconcile: schema.Duration(time.Minute)}).Normalized()
@@ -203,7 +204,7 @@ func TestSourcedEventsFollowCommittedReloadAndWithdrawal(t *testing.T) {
 	r, _, _, stop := sourcedTransactionHarness(t, bus)
 	defer stop()
 	wantActive := map[string]string{"state": "active", "named": "1", "supported": "1",
-		"pairs": "1", "rules": "3", "limited": "false"}
+		"pairs": "1", "rules": "3", "limited": "false", "filter": "held"}
 	if got := sourcedEventAttrs(bus); len(got) != 1 || !maps.Equal(got[0], wantActive) {
 		t.Fatalf("first committed answer emitted %v, want %v", got, wantActive)
 	}

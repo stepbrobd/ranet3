@@ -50,8 +50,12 @@ type netlinkPlatform struct {
 	// acknowledgement or readback may be lost. Only the reconcile loop uses it.
 	sourcedPeers []Rule
 	// Refusal stays across failed passes and reload restoration until the key is disarmed.
-	sourcedFilterHeld  nftables.Hold
+	sourcedFilterHeld nftables.Hold
+	// sourcedFilterStood is the filter the last successful stand wrote, which
+	// an observation reads the chains against
+	sourcedFilterStood sourcedFilter
 	sourcedFilterApply func(string, []netip.Prefix, []netip.Prefix) error
+	sourcedFilterRead  func() SourcedFilter
 	sourcedFilterClear func() error
 
 	table   Table

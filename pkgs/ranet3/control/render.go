@@ -189,6 +189,12 @@ func RenderStatusLong(w io.Writer, s Status) {
 	if observed.Error != "" {
 		fmt.Fprintln(w, "Sourced: "+observed.Error)
 	}
+	if filter := observed.Filter; filter != nil {
+		fmt.Fprintf(w, "Sourced: forward refusal %s, %d lines, %d packets refused\n", filter.State, filter.Lines, filter.Refused)
+		if filter.Error != "" {
+			fmt.Fprintln(w, "Sourced: forward refusal "+filter.Error)
+		}
+	}
 	for _, answer := range observed.Answers {
 		source := ""
 		if answer.From != "" {

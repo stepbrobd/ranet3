@@ -137,6 +137,9 @@ func sourcedStatus(observed kernel.SourcedStatus) *control.KernelSourced {
 		}
 		status.Answers = append(status.Answers, item)
 	}
+	if filter := observed.Filter; filter.State != "" {
+		status.Filter = &control.KernelSourcedFilter{State: filter.State, Error: filter.Error, Lines: filter.Lines, Refused: filter.Refused}
+	}
 	return status
 }
 

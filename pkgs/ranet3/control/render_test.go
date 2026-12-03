@@ -829,6 +829,34 @@ func TestSourcedLongFailureDoesNotPresentCachedRulesAsCurrent(t *testing.T) {
 	}
 }
 
+func TestSourcedLongShowsForwardRefusalApartFromAnswers(t *testing.T) {
+	for _, c := range []struct {
+		filter KernelSourcedFilter
+		want   []string
+	}{
+		{KernelSourcedFilter{State: "held", Lines: 7, Refused: 3}, []string{"Sourced: forward refusal held, 7 lines, 3 packets refused"}},
+		{KernelSourcedFilter{State: "unknown", Error: "read sourced chains: input/output error"},
+			[]string{"Sourced: forward refusal unknown, 0 lines, 0 packets refused", "Sourced: forward refusal read sourced chains: input/output error"}},
+	} {
+		filter := c.filter
+		status := Status{Kernel: KernelStatus{Enabled: true, Sourced: &KernelSourced{State: "active", Filter: &filter,
+			Answers: []KernelSourcedAnswer{{To: "2001:db8:1::/96", Kind: "refused", Protection: true}}}}}
+		var short, long strings.Builder
+		RenderStatus(&short, status)
+		RenderStatusLong(&long, status)
+		for _, want := range c.want {
+			if strings.Contains(short.String(), want) || !strings.Contains(long.String(), want) {
+				t.Errorf("forward refusal line %q in the summary or absent from long:\nshort %s\nlong %s", want, short.String(), long.String())
+			}
+		}
+		body, err := json.Marshal(status)
+		if err != nil || !strings.Contains(string(body), fmt.Sprintf(`"filter":{"state":"%s"`, filter.State)) ||
+			!strings.Contains(string(body), fmt.Sprintf(`"refused":%d`, filter.Refused)) {
+			t.Errorf("status JSON lost the forward refusal: %s %v", body, err)
+		}
+	}
+}
+
 // The egress line leads with the prefixes being announced rather than with the
 // ones configured. The two differ exactly when the capability is not working,
 // since a prefix is announced only while its family is ready, and that
