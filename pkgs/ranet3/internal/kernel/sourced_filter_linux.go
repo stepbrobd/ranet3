@@ -6,6 +6,7 @@
 package kernel
 
 import (
+	"encoding/binary"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -13,6 +14,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ranet3.com/pkgs/ranet3/internal/nftables"
+	"ranet3.com/pkgs/ranet3/schema"
 )
 
 var sourcedChain = nftables.Chain{Table: nftables.Table, Name: "sourced", Type: "filter", Hook: unix.NF_INET_FORWARD, Priority: fallbackPriority}
@@ -24,9 +26,14 @@ var sourcedChain = nftables.Chain{Table: nftables.Table, Name: "sourced", Type: 
 // (nft_do_chain in nf_tables_core.c).
 var sourcedCheck = nftables.Chain{Table: nftables.Table, Name: "sourcedcheck", Hook: nftables.NoHook}
 
+// sourcedOutput sends the host's own packets to a protected destination to
+// the check, as rules 5401 and 5404 take them whatever their source, but the
+// underlay's, which rule 5400 sends to main past the sourced rules
+var sourcedOutput = nftables.Chain{Table: nftables.Table, Name: "sourcedoutput", Type: "filter", Hook: unix.NF_INET_LOCAL_OUT, Priority: fallbackPriority}
+
 // sourcedContents is the filter's chains, in the order a readback lists their
 // lines and lines lists them
-var sourcedContents = nftables.Contents{Chains: []nftables.Chain{sourcedChain, sourcedCheck}}
+var sourcedContents = nftables.Contents{Chains: []nftables.Chain{sourcedChain, sourcedCheck, sourcedOutput}}
 var sourcedScope = sourcedContents.Scope()
 
 // sourcedDrop is the check's last line, whose counter is the packets refused
@@ -52,7 +59,8 @@ type sourcedSet struct {
 
 // lines is the lines of each chain of sourcedContents, in its order, written
 // in table. A protected pair goes to the check both ways, so a reply from a
-// destination meets it as the packet toward it does.
+// destination meets it as the packet toward it does, and so does the host's
+// own packet to a destination.
 func (s sourcedFilter) lines(table string) [][]sourcedLine {
 	var pairs []sourcedLine
 	for _, to := range s.to {
@@ -60,7 +68,16 @@ func (s sourcedFilter) lines(table string) [][]sourcedLine {
 			pairs = append(pairs, sourcedPair(from, to), sourcedPair(to, from))
 		}
 	}
-	return [][]sourcedLine{pairs, s.check(table)}
+	var output []sourcedLine
+	for _, to := range s.to {
+		output = append(output, sourcedLine{Line: nftables.Line{
+			Spec: fmt.Sprintf("ip6 daddr %s meta mark != %#08x goto %s", to, schema.UnderlayMark, sourcedCheck.Name),
+			Expressions: slices.Concat(nftables.NFProto(unix.NFPROTO_IPV6), nftables.DestinationPrefix(to),
+				nftables.MetaCompareValue(unix.NFT_META_MARK, unix.NFT_CMP_NEQ, binary.NativeEndian.AppendUint32(nil, schema.UnderlayMark)),
+				[][]byte{nftables.Goto(sourcedCheck.Name)}),
+		}})
+	}
+	return [][]sourcedLine{pairs, s.check(table), output}
 }
 
 func sourcedPair(from, to netip.Prefix) sourcedLine {

@@ -18,6 +18,7 @@ import (
 
 	"ranet3.com/pkgs/ranet3/internal/nftables"
 	"ranet3.com/pkgs/ranet3/internal/pbt"
+	"ranet3.com/pkgs/ranet3/schema"
 )
 
 // checkPacket is one packet at a hook as the sourced chains read it. oif is
@@ -33,15 +34,19 @@ func (p checkPacket) String() string {
 	return fmt.Sprintf("from %s to %s next hop %s oif %q mark %#x", p.source, p.destination, p.nexthop, p.oif, p.mark)
 }
 
-// checkModel is the independent policy: a packet of a protected pair, either
-// way, passes only leaving by the tun or lo or to its destination itself, and
-// every other packet passes
-func checkModel(s sourcedFilter, p checkPacket) bool {
+// checkModel is the independent policy at hook: a forwarded packet of a
+// protected pair, either way, and a host's packet to a protected destination
+// not marked as the underlay's, pass only leaving by the tun or lo or to their
+// destination itself, and every other packet passes
+func checkModel(s sourcedFilter, p checkPacket, hook uint32) bool {
 	pair := p.destination.Is6() && slices.ContainsFunc(s.to, func(to netip.Prefix) bool {
 		return slices.ContainsFunc(s.from, func(from netip.Prefix) bool {
 			return from.Contains(p.source) && to.Contains(p.destination) || to.Contains(p.source) && from.Contains(p.destination)
 		})
 	})
+	if hook == unix.NF_INET_LOCAL_OUT {
+		pair = p.destination.Is6() && p.mark != schema.UnderlayMark && slices.ContainsFunc(s.to, func(to netip.Prefix) bool { return to.Contains(p.destination) })
+	}
 	if !pair {
 		return true
 	}
@@ -339,17 +344,19 @@ func drawCheckFilter(tc hegel.TestCase) sourcedFilter {
 	}
 }
 
-// The forward chain gives every packet the verdict the model gives it, on
-// the 4.20 floor's evaluation and on 7.3's, a packet with no route or no
-// output device among them, which only the last line decides
+// The forward and output chains give every packet the verdict the model
+// gives it, on the 4.20 floor's evaluation and on 7.3's, a packet with no
+// route or no output device among them, which only the last line decides
 func TestSourcedCheckMatchesIndependentModel(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		s := drawCheckFilter(ht)
 		e := newCheckEvaluator(t, s, hegel.Draw(ht, hegel.Booleans()))
 		for range 8 {
 			p := drawCheckPacket(ht, s)
-			if got, want := e.base(sourcedChain.Name, p), checkModel(s, p); got != want {
-				ht.Fatalf("%s: the chain passes it %v, the model %v, for %v to %v through %s", p, got, want, s.from, s.to, s.tun)
+			for _, chain := range []nftables.Chain{sourcedChain, sourcedOutput} {
+				if got, want := e.base(chain.Name, p), checkModel(s, p, chain.Hook); got != want {
+					ht.Fatalf("%s: the chain %s passes it %v, the model %v, for %v to %v through %s", p, chain.Name, got, want, s.from, s.to, s.tun)
+				}
 			}
 		}
 	})
