@@ -147,6 +147,11 @@ func (m *feasibilityNetwork) choose(i int) {
 	if best >= 0 {
 		s.chosen = s.routes[best].adv
 		s.cost = uint16(cost)
+		index := sourceKey{route: modelKey, routerID: s.chosen.routerID}
+		if record, recorded := s.sources[index]; recorded {
+			record.owner = fmt.Sprint(best)
+			s.sources[index] = record
+		}
 		s.held = false
 		s.retractID, s.retractSeqno = s.chosen.routerID, s.chosen.seqno
 	} else {
@@ -420,7 +425,13 @@ func (m *feasibilityNetwork) check(t interface{ Fatalf(string, ...any) }) {
 	}
 	for i := range m.speakers {
 		s := &m.speakers[i]
-		compareDistances(t, s.table, s.sources)
+		var selected sourceKey
+		var selectedPeer string
+		if s.selected >= 0 {
+			selected = sourceKey{route: modelKey, routerID: s.chosen.routerID}
+			selectedPeer = fmt.Sprint(s.selected)
+		}
+		compareDistances(t, s.table, s.sources, selected, selectedPeer)
 		if _, held := s.table.held[modelKey]; held != s.held && !s.local {
 			t.Fatalf("speaker %d hold = %v, want %v: %v", i, held, s.held, m.trace)
 		}

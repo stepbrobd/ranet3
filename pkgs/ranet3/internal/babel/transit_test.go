@@ -735,19 +735,19 @@ func TestSourceTableGarbageCollection(t *testing.T) {
 	if len(rt.sources) != 1 {
 		t.Fatal("a feasibility distance was dropped before its timer expired")
 	}
-	// And goes when it expires, whether or not a route still references it.
-	// RFC 8966 section 3.7.3 makes the removal unconditional, and Appendix B
-	// sets the source GC time longer than the route expiry time so that it is
-	// safe. Keeping a referenced entry instead makes a prefix whose only path
-	// worsened unreachable for the life of the process: the route stays
-	// unfeasible, so it stays referenced, so the distance that refuses it is
-	// never collected.
+	// The feasibility distance expires even while a selected route refers
+	// to it. That route must still reserve its source share until it leaves.
 	n := &neighborState{peer: &netstack.Peer{ID: "peer"}}
 	makeNeighborReachable(n)
 	rt.update(n, key, advertisement{routerID: adv.routerID, seqno: 2, metric: 1}, time.Hour, now)
 	rt.sweepSources(now.Add(2 * sourceGCTime))
-	if len(rt.sources) != 0 {
-		t.Fatal("a feasibility distance outlived its garbage-collection timer")
+	index := sourceKey{route: key, routerID: adv.routerID}
+	if source := rt.sources[index]; source == nil || !source.reserved || rt.sourcesByPeer[n.peer.ID] != 1 {
+		t.Fatal("an expired distance lost the selected route's source reservation")
+	}
+	rt.expireNeighbor(n, now)
+	if rt.sources[index] != nil || rt.sourcesByPeer[n.peer.ID] != 0 {
+		t.Fatal("the withdrawn route kept its source reservation")
 	}
 }
 

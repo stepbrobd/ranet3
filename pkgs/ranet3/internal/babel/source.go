@@ -15,19 +15,16 @@ type sourceKey struct {
 	routerID [8]byte
 }
 
-// sourceEntry holds one feasibility distance, RFC 8966 section 3.5.1: the best
-// (seqno, metric) this node has ever advertised for that source, plus the
-// garbage-collection timer of section 3.2.5.
+// sourceEntry holds one feasibility distance of RFC 8966 section 3.5.1, or
+// a reservation for a selected route not yet advertised.
 type sourceEntry struct {
-	seqno  uint16
-	metric uint16
-	gcAt   time.Time
-	// owner is the neighbor whose route last caused this node to advertise
-	// the distance, or empty for a prefix this node originates. The
-	// per-neighbor shares are charged to it. It follows the latest
-	// advertisement rather than the first, because the latest also keeps
-	// refreshing gcAt. It is the peer's name rather than its state, so
-	// an entry cannot pin a retired neighbor.
+	seqno    uint16
+	metric   uint16
+	gcAt     time.Time
+	reserved bool
+	// owner is the neighbor whose route reserves this origin or last kept
+	// its advertised distance alive. Charges follow that neighbor when another
+	// one takes over.
 	owner string
 }
 
@@ -52,13 +49,15 @@ func (rt *routeTable) feasible(key routeKey, adv advertisement, from string) boo
 	}
 	entry := rt.sources[sourceKey{route: key, routerID: adv.routerID}]
 	if entry == nil {
-		// A distance we have never recorded is feasible by definition, and
-		// recording it is the cost of selecting the route, so this is also
-		// where the table is bounded. See maxSources.
+		// Selection reserves a source before the next key is considered.
 		why, _ := rt.originRefusal(key, from)
 		return why == ""
 	}
-	return entry.better(adv.seqno, adv.metric)
+	if entry.owner != from && (rt.sourcesByPeer[from] >= maxSourcesPerNeighbor ||
+		rt.originsBy[originShare{route: key, peer: from}] >= maxOriginsPerPrefixPerNeighbor) {
+		return false
+	}
+	return entry.reserved || entry.better(adv.seqno, adv.metric)
 }
 
 // originRefusal names the bound a new origin for key from the neighbor from would pass, with its limit, and is empty where none would
@@ -74,6 +73,40 @@ func (rt *routeTable) originRefusal(key routeKey, from string) (why string, limi
 		return "this neighbor has spent its share of this prefix", maxOriginsPerPrefixPerNeighbor
 	}
 	return "", 0
+}
+
+// reserveSource charges a selected origin without inventing a feasibility
+// distance that was never advertised.
+func (rt *routeTable) reserveSource(key routeKey, routerID [8]byte, from string) {
+	index := sourceKey{route: key, routerID: routerID}
+	entry := rt.sources[index]
+	if entry != nil {
+		if entry.owner == from {
+			return
+		}
+		rt.releaseOrigin(key, entry.owner)
+	} else {
+		entry = &sourceEntry{reserved: true}
+		rt.sources[index] = entry
+		rt.originsPerKey[key]++
+	}
+	entry.owner = from
+	rt.originsBy[originShare{route: key, peer: from}]++
+	rt.sourcesByPeer[from]++
+}
+
+func (rt *routeTable) releaseReservation(index sourceKey) {
+	entry := rt.sources[index]
+	if entry == nil || !entry.reserved {
+		return
+	}
+	delete(rt.sources, index)
+	if rt.originsPerKey[index.route] <= 1 {
+		delete(rt.originsPerKey, index.route)
+	} else {
+		rt.originsPerKey[index.route]--
+	}
+	rt.releaseOrigin(index.route, entry.owner)
 }
 
 // observe records a feasibility distance before an update leaves this node,
@@ -94,7 +127,10 @@ func (rt *routeTable) observe(key routeKey, adv advertisement, from string, now 
 		rt.originsBy[originShare{route: key, peer: from}]++
 		rt.sourcesByPeer[from]++
 	} else {
-		if entry.better(adv.seqno, adv.metric) {
+		if entry.reserved {
+			entry.seqno, entry.metric = adv.seqno, adv.metric
+			entry.reserved = false
+		} else if entry.better(adv.seqno, adv.metric) {
 			entry.seqno, entry.metric = adv.seqno, adv.metric
 		}
 		// The charge follows whoever is keeping the entry alive, since every
@@ -117,7 +153,7 @@ func (rt *routeTable) observe(key routeKey, adv advertisement, from string, now 
 // modulo 2^16. The advertised sequence number is the fallback for a source we
 // have never advertised ourselves.
 func (rt *routeTable) requestSeqno(key routeKey, adv advertisement) uint16 {
-	if entry := rt.sources[sourceKey{route: key, routerID: adv.routerID}]; entry != nil {
+	if entry := rt.sources[sourceKey{route: key, routerID: adv.routerID}]; entry != nil && !entry.reserved {
 		return entry.seqno + 1
 	}
 	return adv.seqno + 1
@@ -138,7 +174,16 @@ func (rt *routeTable) requestSeqno(key routeKey, adv advertisement) uint16 {
 // unfeasible for the life of the process. Expiring it lets the path come back.
 func (rt *routeTable) sweepSources(now time.Time) {
 	for index, entry := range rt.sources {
-		if now.Before(entry.gcAt) {
+		if entry.reserved || now.Before(entry.gcAt) {
+			continue
+		}
+		if selected := rt.entries[index.route]; selected != nil && selected.selected.neighbor != nil &&
+			selected.selected.routerID == index.routerID {
+			// the advertised distance expires, but the selected origin still
+			// spends a share until that selection ends
+			entry.seqno, entry.metric = 0, 0
+			entry.gcAt = time.Time{}
+			entry.reserved = true
 			continue
 		}
 		delete(rt.sources, index)

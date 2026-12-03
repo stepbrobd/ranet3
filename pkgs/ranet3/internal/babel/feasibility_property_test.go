@@ -91,14 +91,28 @@ func (records feasibilityReference) request(key routeKey, adv advertisement) uin
 
 func compareDistances(t interface {
 	Fatalf(string, ...any)
-}, rt *routeTable, records feasibilityReference) {
-	if len(rt.sources) != len(records) {
-		t.Fatalf("source count = %d, want %d", len(rt.sources), len(records))
+}, rt *routeTable, records feasibilityReference, selected sourceKey, selectedPeer string) {
+	wantCount := len(records)
+	if selectedPeer != "" {
+		if _, recorded := records[selected]; !recorded {
+			wantCount++
+		}
+	}
+	if len(rt.sources) != wantCount {
+		t.Fatalf("source count = %d, want %d", len(rt.sources), wantCount)
 	}
 	for index, want := range records {
 		got := rt.sources[index]
-		if got == nil || got.seqno != want.seqno || got.metric != want.metric || !got.gcAt.Equal(want.until) || got.owner != want.owner {
+		if got == nil || got.reserved || got.seqno != want.seqno || got.metric != want.metric || !got.gcAt.Equal(want.until) || got.owner != want.owner {
 			t.Fatalf("source %v = %+v, want %+v", index, got, want)
+		}
+	}
+	if selectedPeer != "" {
+		if _, recorded := records[selected]; !recorded {
+			got := rt.sources[selected]
+			if got == nil || !got.reserved || got.owner != selectedPeer {
+				t.Fatalf("selected source %v = %+v, want a reservation for %s", selected, got, selectedPeer)
+			}
 		}
 	}
 	perKey := make(map[routeKey]int)
@@ -108,6 +122,13 @@ func compareDistances(t interface {
 		perKey[index.route]++
 		perPeer[record.owner]++
 		perShare[originShare{route: index.route, peer: record.owner}]++
+	}
+	if selectedPeer != "" {
+		if _, recorded := records[selected]; !recorded {
+			perKey[selected.route]++
+			perPeer[selectedPeer]++
+			perShare[originShare{route: selected.route, peer: selectedPeer}]++
+		}
 	}
 	for key, count := range perKey {
 		if rt.originsPerKey[key] != count {
@@ -192,7 +213,7 @@ func TestFeasibilityDistanceFollowsGeneratedObservations(t *testing.T) {
 				records.sweep(at)
 				rt.sweepSources(at)
 			}
-			compareDistances(ht, rt, records)
+			compareDistances(ht, rt, records, sourceKey{}, "")
 			for _, id := range origins {
 				query := advertisement{routerID: id, seqno: seqno, metric: adv.metric}
 				if got, want := rt.feasible(key, query, peer), records.accepts(key, query, peer); got != want {
@@ -239,12 +260,12 @@ func TestFeasibilityDistanceFollowsGeneratedObservations(t *testing.T) {
 		when := at.Add(time.Duration(emission.tick) * 10 * time.Second)
 		records.observe(keys[0], emission.adv, emission.peer, when)
 		rt.observe(keys[0], emission.adv, emission.peer, when)
-		compareDistances(t, rt, records)
+		compareDistances(t, rt, records, sourceKey{}, "")
 	}
 	at = at.Add(sourceGCTime + 10*time.Second)
 	records.sweep(at)
 	rt.sweepSources(at)
-	compareDistances(t, rt, records)
+	compareDistances(t, rt, records, sourceKey{}, "")
 }
 
 // Filling a peer's real admission budget must not consume a different peer's share.
@@ -264,7 +285,7 @@ func TestFeasibilityDistanceChargesDistinctKeysAtCapacity(t *testing.T) {
 		records.observe(key, adv, "a", at)
 		rt.observe(key, adv, "a", at)
 	}
-	compareDistances(t, rt, records)
+	compareDistances(t, rt, records, sourceKey{}, "")
 	key := routeKey{dest: netip.MustParsePrefix("203.0.113.0/24")}
 	adv := advertisement{routerID: [8]byte{2}, metric: 10}
 	for _, peer := range []string{"a", "b"} {
@@ -277,7 +298,7 @@ func TestFeasibilityDistanceChargesDistinctKeysAtCapacity(t *testing.T) {
 	}
 	records.sweep(at.Add(sourceGCTime))
 	rt.sweepSources(at.Add(sourceGCTime))
-	compareDistances(t, rt, records)
+	compareDistances(t, rt, records, sourceKey{}, "")
 	if !rt.feasible(key, adv, "a") {
 		t.Fatal("an expired charge still prevents admission")
 	}
