@@ -645,9 +645,12 @@ matching destination and source before its 5401 lookup is armed. Its rule covers
 only that installed prefix, so a cached exception under a shorter route alone
 cannot arm a new 5401 rule. The IPv6 forward filter refuses a protected sourced
 pair leaving through any non-tun, non-loopback interface even if a cached
-exception survives withdrawal of its installed main route. Connected `kernel`
-routes and installed `ra` routes still count for host output when present. A
-throw continues to the sourced policy. The status answer names the actual
+exception survives withdrawal of its installed main route, unless the packet
+leaves straight to its own destination. Connected `kernel` routes, the on-link
+routes a router advertisement installs among them, still count for host output
+when present. Routes of protocol `ra` always name a router, so the filter
+refuses the protected packets they carry. A throw continues to the sourced
+policy. The status answer names the actual
 winning prefix and numeric protocol, including a more specific route within D. A
 held child remains held even when another part of its source and destination
 pair has a peer.
@@ -662,10 +665,10 @@ anchors before installing and checking the replacement.
 
 Nondefault sourced IPv6 entries never enter the ordinary mesh table, whether the
 key is on or off. Unsupported forwarded sources and unmarked tun ingress keep
-ordinary Form N route selection without a copied D/S route. The forward filter
-refuses unmarked tun ingress leaving the mesh through an uplink, including
-packets whose cached main default would bypass the 5410 suppressor.
-Default-counting entries keep their existing admission policy.
+ordinary Form N route selection without a copied D/S route. The filter checks a
+packet arriving on the tun only when it belongs to a protected pair, a reply
+from D to a supported source among them, so unprotected tun ingress keeps its
+ordinary outcome. Default-counting entries keep their existing admission policy.
 
 An explicit source `::/0` and an absent source share the kernel's wildcard
 source selector. If both entries produce a route at one destination, the
@@ -696,20 +699,43 @@ protection and each distinct answer. JSON keeps the numeric last stored
 current then: `status --long` prints `R unknown` and the error. The
 `kernel.sourced` event reports committed answer changes, not each packet.
 
-The IPv6 forward filter is installed and read back before positive sourced
-admission. It refuses protected sourced pairs on every non-tun, non-loopback
-egress at packet time, including after an installed main route withdraws or a
-default route moves. An exception for a directly connected destination cannot
-safely depend on a link's default status at the last pass, since a route change
-can precede the next pass. The filter remains across failed passes and restores,
-and leaves only after sourced policy is fully disarmed. A failed installation or
+The IPv6 filter is installed and read back before positive sourced admission.
+A forwarded packet of a protected pair, either way, and the host's own packet to
+D that does not carry the underlay's mark 0x72, go to one check at packet time.
+The check passes a packet leaving by the tun or loopback, or by a route whose
+next hop is the packet's own destination, which only a route without a router
+gives. It drops every other packet, one whose route or output device cannot be
+read among them, and counts the drops. A route read never adds a delivery: a
+default that moves to a link changes nothing until a packet takes it, and then
+that packet is refused, including after an installed main route withdraws. The
+filter remains across failed passes and restores, and leaves only after sourced
+policy is fully disarmed. A destination or source a reload removes keeps its
+lines until its refusal and guard rules read back gone. A failed installation or
 readback does not admit 5401 or 5399. A stopped daemon or reboot before startup
 does not install a new filter. External boot or link isolation is an operator
 option, not a daemon guarantee. A clean stop or `down` leaves read-back held
 protection, while explicit disable and key removal withdraw it. A failing
 withdrawal remains visible as an unverified status instead of claiming that
-protection ended. This policy applies only to the named D and unmarked tun
-ingress, not to arbitrary destinations or non-Linux hosts.
+protection ended. This policy applies only to the named D and the supported
+sources, not to arbitrary destinations or non-Linux hosts.
+
+Routed protected delivery is refused in this release. A main route inside D, or
+a route to a sub-LAN inside a supported source, that names a router meets the
+check's drop for forwarded packets and host output alike, and no route read or
+configuration grants it. This stays until the coordinated managed control-plane
+design, or until a real supported deployment regresses and needs a minimal
+local remedy. `status --long` shows each such answer as
+`Sourced: D from S refused, protection true, main P protocol N`, where P is
+main's winning route through the router, and the line
+`Sourced: forward refusal held, L lines, N packets refused` counts the packets
+the check dropped. JSON carries them as a `sourced.answers` entry of kind
+`refused` with `main_prefix`, and as `sourced.filter`. A filter read that
+fails or finds the check absent reports `failing` with unknown answers.
+
+Direct delivery trusts the router advertisements of the link a packet leaves
+by: an advertisement can install an on-link route, on that link or another,
+that the check then takes as delivery to the destination itself. A binding of
+D to one named link is a later change.
 
 ### Policy rules on Linux
 
