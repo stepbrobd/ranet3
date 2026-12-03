@@ -416,6 +416,49 @@ func TestDarwinFullLengthRouteGoesInAsAHostRouteBesideTheHold(t *testing.T) {
 	}
 }
 
+// Withdrawing the host route must not forget the separate loopback hold after
+// the overlay no longer names their shared destination.
+func TestDarwinHostWithdrawalRetainsCompanionHold(t *testing.T) {
+	key := prefix("2001:db8:ee::9/128")
+	overlay := prefixes(key)
+	plat, sock := testPlatform(t, Table{}, Runtime{Overlay: overlay})
+	plat.loopback = testLoopback
+	plat.cover(overlay, nil, nil, hostTable{})
+	hold := Route{Destination: key, Metric: holdMetric, Unreachable: true}
+	mesh := Route{Destination: key, Metric: routeMetric(key, false)}
+	if err := plat.AddRoute(hold); err != nil {
+		t.Fatal(err)
+	}
+	if err := plat.AddRoute(mesh); err != nil {
+		t.Fatal(err)
+	}
+	plat.cover(nil, nil, nil, hostTable{})
+	host := dumpEntry{index: testIndex, flags: unix.RTF_UP | unix.RTF_STATIC | unix.RTF_HOST | unix.RTF_LLINFO,
+		dst: key, gateway: &route.LinkAddr{Index: testIndex}, hostRoute: true}
+	if routes, err := plat.ownedRoutes(dumpRIB(t, rejectEntry(key), host)); err != nil || !slices.Equal(routes, []Route{hold, mesh}) {
+		t.Fatalf("the old overlay reads back %v, %v, want the hold and host route", routes, err)
+	}
+	if err := plat.DelRoute(mesh); err != nil {
+		t.Fatal(err)
+	}
+	if !plat.holds[key] {
+		t.Fatal("host withdrawal forgot the companion hold")
+	}
+	sock.sent = nil
+	if err := plat.DelRoute(hold); err != nil {
+		t.Fatal(err)
+	}
+	messages := sock.messages(t)
+	kinds, keys := sentKeys(t, messages)
+	if !slices.Equal(kinds, []int{unix.RTM_DELETE}) || !slices.Equal(keys, []netip.Prefix{key}) ||
+		messages[0].Addrs[unix.RTAX_NETMASK] == nil {
+		t.Fatalf("companion withdrawal sent %v at %v, want one masked loopback reject delete at %s", kinds, keys, key)
+	}
+	if routes, err := plat.ownedRoutes(dumpRIB(t, rejectEntry(key))); err != nil || len(routes) != 0 {
+		t.Errorf("the withdrawn hold read back as %v, %v", routes, err)
+	}
+}
+
 // The hold of ours read back at a full-length overlay prefix is no route in
 // the key of the mesh's host route there, so an add of that route refused with
 // EEXIST, another program's host route holding the address, is warned as at
