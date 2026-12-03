@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-11-30
+updated: 2026-12-03
 order: 110
 ---
 
@@ -817,8 +817,10 @@ with no such rule.
 
 ### The nftables table
 
-On Linux every nftables chain, set and object RANet3 writes is in the one table
-`inet ranet3`, which 3 writers share, each owning its own by name:
+On Linux the antispoof filter, kill switch and translator share `inet ranet3`,
+each owning its chains and other objects by name. The translator alone also
+holds [the source guard](exit-nodes.md#the-nftables-chains) in
+`inet ranet3guard`, on a socket of its own:
 
 | Writer                                                                                     | Chains                                                                                                                                                                | Sets and objects                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -31,6 +31,7 @@ type natTables struct {
 	conn     *nftables.Conn
 	monitor  *nftables.Monitor
 	holder   nftables.Hold
+	guard    *sourceGuard
 	families []uint8
 	limit    int
 	// label is the conntrack key the rules of Rule.setsLabel set the exit's
@@ -90,12 +91,17 @@ func newBackend(cfg egress.Egress, rt Runtime) (backend, error) {
 		conn.Close()
 		return nil, err
 	}
+	if be.guard, err = newSourceGuard(be.families); err != nil {
+		be.monitor.Close()
+		conn.Close()
+		return nil, err
+	}
 	return be, nil
 }
 
 func (n *natTables) Close() error {
 	n.holder.Release()
-	return errors.Join(n.monitor.Close(), n.conn.Close())
+	return errors.Join(n.monitor.Close(), n.conn.Close(), n.guard.Close())
 }
 
 func (n *natTables) Changed() <-chan struct{} { return n.monitor.Changed() }
@@ -249,6 +255,10 @@ func (n *natTables) read(conn *nftables.Conn, desired []Rule, lines bool) (map[u
 	if err != nil {
 		return nil, err
 	}
+	guardFault, err := n.guard.Read(conn, desired)
+	if err != nil {
+		return nil, fmt.Errorf("egress: read source guard: %w", err)
+	}
 	families := []uint8{egress.FamilyIPv4, egress.FamilyIPv6}
 	out := make(map[uint8]chainReadback, len(families))
 	for _, family := range families {
@@ -271,7 +281,7 @@ func (n *natTables) read(conn *nftables.Conn, desired []Rule, lines bool) (map[u
 		if lines {
 			misplaced = cmp.Or(shared.Fault, linesFault, chainFault, usedFault(objects, desired, family))
 		}
-		out[family] = chainReadback{rules: placed[family], fault: cmp.Or(fault, objects.Refused, stale, linesFault, chainFault, objects.Fault), flag: flag, dormant: dormant,
+		out[family] = chainReadback{rules: placed[family], fault: cmp.Or(fault, objects.Refused, stale, linesFault, chainFault, objects.Fault, guardFault), flag: flag, dormant: dormant,
 			misplaced: misplaced, refusedOn: objects.Refused, remake: remake || objects.Remake(), held: held || objects.Held}
 	}
 	return out, nil
@@ -504,6 +514,9 @@ func translatorRulesFault(chains []nftables.Chain, desired []Rule, held []nftabl
 // write is never read for the label, so neither a refusal of the write nor an
 // overflow of its answers turns the label off.
 func (n *natTables) Apply(rules []Rule, remake bool) error {
+	if err := n.guard.Apply(rules); err != nil {
+		return err
+	}
 	if err := n.learnLabel(); err != nil {
 		return err
 	}

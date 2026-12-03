@@ -4,7 +4,7 @@
 title: "Exit nodes and subnet routers"
 description: "Translating traffic at an exit node, and routing a subnet behind one."
 created: 2026-09-22
-updated: 2026-11-30
+updated: 2026-12-03
 order: 50
 ---
 
@@ -581,10 +581,11 @@ families, since `forward` holds IPv6's goto ahead of IPv4's lines, with every
 rule in order, each by its comment and by what it does, and no other writer's
 among them, each at its hook, priority and policy, the family's sets, the
 elements of its set of untranslated sources among them, and timeout objects read
-back as written, in a table with no flags, the host forwards the family, the
-host holds every address its classes name, and, where its lookups run, the
-kernel routes a translated packet of the family and its reply the way the
-translation needs. Every node with `cap.egress` judges each family it translates
+back as written, in a table with no flags. Its separate
+[source guard](#the-nftables-chains) must also read back as written. The host
+forwards the family, holds every address its classes name, and, where its
+lookups run, the kernel routes a translated packet of the family and its reply
+the way the translation needs. Every node with `cap.egress` judges each family it translates
 on every pass, and both modes wait for the judgment: a packet through an
 advertised prefix waits for the families ready that the node announces, and an
 egress segment's packet for the families ready, as
@@ -1013,6 +1014,21 @@ What it leaves open:
   userspace exit runs on Linux in tests alone today.
 
 ## The nftables chains
+
+The translator also keeps `inet ranet3guard` on a separate socket for its
+lifetime. Its empty `keep` nat chain at postrouting priority 100 keeps the NAT
+hooks active for established translations after another writer flushes
+`inet ranet3`. Its `guard` filter chain at postrouting priority 101 passes
+sources in a `none` class, then drops untracked or invalid mesh traffic and
+traffic matched by a translating Out or Local rule whose connection lacks
+source NAT. Each family's `untranslated4` or `untranslated6` set in this table
+holds its `none` sources. The guard remains installed when the translator stops,
+and must read back before the family is ready. On kernels that accept the
+owner-table flag, another socket's `flush ruleset` leaves this table in place.
+On kernels that refuse the flag, the table is unowned and a flush can remove
+the protection. The node removes an unowned guard on clean close and replaces
+one left by an earlier crash at start. A crash on such a kernel can leave its
+rules installed.
 
 The translator writes its chains in the nftables table `inet ranet3`, which
 [the antispoof filter](antispoof.md#where-it-runs) and

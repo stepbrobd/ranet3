@@ -199,6 +199,10 @@ func TestNftablesRoundTripInNetworkNamespace(t *testing.T) {
 		t.Errorf("withdrawing an empty host failed: %v", err)
 	}
 
+	if err := be.Close(); err != nil {
+		t.Fatalf("close the first source guard before opening another: %v", err)
+	}
+
 	// an exit advertising nothing still writes the set and timeout objects of each family, for what its egress segment writes to the tun
 	steered, err := newBackend(egress.Egress{}, rt)
 	if err != nil {
