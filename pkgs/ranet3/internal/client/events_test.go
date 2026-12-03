@@ -131,6 +131,7 @@ func TestResolutionIsRecorded(t *testing.T) {
 	set := newSessionSet()
 	set.events = events.New()
 	set.close = func(*ike.Session) {}
+	set.ended = func(*ike.Session) bool { return false }
 	const path = "example/gateway:1@0"
 	set.adoptPreferred(t, path, &ike.Session{}, true, nil)
 	if _, adopted := set.adoptPreferred(t, path, &ike.Session{}, false, nil); adopted {
@@ -159,6 +160,7 @@ func TestLosingSessionIsNeverRecordedEstablished(t *testing.T) {
 	quiet.Dial.To = nil
 	setServingConfig(alpha.client, &quiet)
 	held := &ike.Session{}
+	alpha.client.sessions.ended = func(sess *ike.Session) bool { return sess != held && sess.Mux().IsClosed() }
 	closeSession := alpha.client.sessions.close
 	alpha.client.sessions.close = func(sess *ike.Session) {
 		if sess != held {

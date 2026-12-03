@@ -1595,6 +1595,7 @@ func TestReloadLeavesTheDialersAFreshStartRuns(t *testing.T) {
 	c.sessions.close = func(*ike.Session) {}
 	c.sessions.endpoint = func(*ike.Session) string { return "192.0.2.250:13000" }
 	c.sessions.active = func(*ike.Session) bool { return true }
+	c.sessions.ended = func(*ike.Session) bool { return false }
 	if _, ok := c.sessions.adoptAt(t, "example/a:2@1", &ike.Session{}, identity.MustParse("example/local:1"), identity.MustParse("example/a:2"), m.public, true); !ok {
 		t.Fatal("the session the dialer stands behind was not adopted")
 	}
