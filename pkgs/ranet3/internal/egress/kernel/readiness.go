@@ -56,7 +56,7 @@ type familyReads struct {
 
 // judge is each family's readiness after a pass. A family this node does not
 // translate has no judgment, so it reads as not ready with no reason
-func (t *Translator) judge(unwritten map[uint8]string, forwards map[uint8]bool) map[uint8]judgment {
+func (t *Translator) judge(unwritten map[uint8]string, forwards map[uint8]*bool) map[uint8]judgment {
 	judged := map[uint8]judgment{}
 	var members []netip.Prefix
 	if t.rt.Members != nil {
@@ -65,14 +65,19 @@ func (t *Translator) judge(unwritten map[uint8]string, forwards map[uint8]bool) 
 	families := map[uint8]familyReads{}
 	var lookups []Lookup
 	for _, family := range t.cfg.Translated(t.rt.Steered) {
-		read := judgment{unwritten: unwritten[family], forwarding: forwards[family]}
+		value := forwards[family]
+		read := judgment{unwritten: unwritten[family], forwarding: value != nil && *value}
 		switch {
 		case read.unwritten != "":
 			read.why = read.unwritten
 			judged[family] = read
 			continue
+		case value == nil:
+			read.why = "forwarding not confirmed for " + egress.FamilyName(family)
+			judged[family] = read
+			continue
 		case !read.forwarding:
-			read.why = "the kernel does not forward " + egress.FamilyName(family)
+			read.why = "forwarding is off for " + egress.FamilyName(family)
 			judged[family] = read
 			continue
 		}

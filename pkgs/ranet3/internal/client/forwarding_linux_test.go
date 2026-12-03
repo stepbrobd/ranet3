@@ -41,7 +41,7 @@ func TestUnreadableForwardingWithholdsExitReady(t *testing.T) {
 	v4, v6 := Forwarding()
 	c := writable(t)
 	exit := &fakeExit{}
-	exit.status.Ready4, exit.status.Ready6 = v4, v6
+	exit.status.Ready4, exit.status.Ready6 = v4 != nil && *v4, v6 != nil && *v6
 	c.SetExit(exit)
 	status := c.Status()
 	if status.ForwardsIPv4 != nil || status.ForwardsIPv6 == nil || !*status.ForwardsIPv6 {

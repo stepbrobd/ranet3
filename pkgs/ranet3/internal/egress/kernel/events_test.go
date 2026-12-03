@@ -36,7 +36,7 @@ func TestTranslatorRecordsThePassesThatDidSomething(t *testing.T) {
 	be := &fakeBackend{}
 	forwards := true
 	tr := translator(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0")},
-		Runtime{Events: bus, Forwarding: func() (bool, bool) { return forwards, true }}, be)
+		Runtime{Events: bus, Forwarding: func() (*bool, *bool) { return &forwards, new(true) }}, be)
 	tr.trigger = "sweep"
 	tr.reconcile()
 	tr.reconcile()

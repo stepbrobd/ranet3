@@ -6,7 +6,7 @@
     "ready": [
       "ipv4"
     ],
-    "unready": "the kernel does not forward ipv6",
+    "unready": "forwarding is off for ipv6",
     "advertise": [
       "203.0.113.0/24",
       "2001:db8::/32"
@@ -118,7 +118,7 @@
     {
       "family": "ipv6",
       "ready": false,
-      "why": "the kernel does not forward ipv6",
+      "why": "forwarding is off for ipv6",
       "forwarding": false
     }
   ],

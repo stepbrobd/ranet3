@@ -221,7 +221,7 @@ func TestNftablesPassesTheUntranslatedSourcesAlonePastTheScreens(t *testing.T) {
 		{From: schema.MustPrefix("3fff::/64"), To: egress.Translation{None: true}},
 		{From: schema.MustPrefix("3fff::1/128"), To: egress.Translation{Auto: true}},
 	}}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(cfg, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -341,7 +341,7 @@ func TestNftablesWritesTheUntranslatedSetsToEachEndOfTheFamily(t *testing.T) {
 	}
 	const last4, last6 = "255.255.255.255", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
 	handles := regexp.MustCompile(`# handle \d+`)
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	var previous backend
 	defer func() {
 		if previous != nil {

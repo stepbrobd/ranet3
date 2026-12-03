@@ -961,7 +961,7 @@ func labTranslator(t *testing.T, ns *netnstest.Thread, client *Client, bus *even
 			Interface:     client.Mesh.Name,
 			MeshAddresses: MeshAddresses(cfg),
 			// the sysctls and the route lookups are read in ns, which the translator's own goroutine is not in
-			Forwarding: func() (v4, v6 bool) { in(func() { v4, v6 = Forwarding() }); return v4, v6 },
+			Forwarding: func() (v4, v6 *bool) { in(func() { v4, v6 = Forwarding() }); return v4, v6 },
 			Lookup: func(lookups []kernelexit.Lookup) (answers []kernelexit.Answer, err error) {
 				in(func() { answers, err = RouteLookups(lookups) })
 				return answers, err

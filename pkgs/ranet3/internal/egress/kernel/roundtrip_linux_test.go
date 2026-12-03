@@ -69,7 +69,7 @@ func TestNftablesRoundTripInNetworkNamespace(t *testing.T) {
 		Interface:     "ranet0",
 		Steered:       true,
 		MeshAddresses: []netip.Addr{netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("3fff::2")},
-		Forwarding:    func() (bool, bool) { return true, true },
+		Forwarding:    func() (*bool, *bool) { return new(true), new(true) },
 	}
 	be, err := newBackend(cfg, rt)
 	if err != nil {
@@ -364,7 +364,7 @@ func TestNftablesRewritesAnotherWritersRuleInItsChain(t *testing.T) {
 	rt := Runtime{
 		Interface:  "ranet0",
 		Steered:    true,
-		Forwarding: func() (bool, bool) { return true, true },
+		Forwarding: func() (*bool, *bool) { return new(true), new(true) },
 		Sysctl:     readsNothing,
 		Hooks:      unheard,
 	}
@@ -463,7 +463,7 @@ func TestNftablesRewritesALineEditedUnderItsComment(t *testing.T) {
 	}
 	netnstest.EnterEmpty(t)
 	run := nftRun(t)
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(egress.Egress{}, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -539,7 +539,7 @@ func TestNftablesReadsForwardAndIPv6sChainBack(t *testing.T) {
 	}
 	netnstest.EnterEmpty(t)
 	run := nftRun(t)
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(egress.Egress{}, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -652,7 +652,7 @@ func TestNftablesRemakesTheTableAnEarlierLayoutWrote(t *testing.T) {
 	}
 	netnstest.EnterEmpty(t)
 	run := nftRun(t)
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(egress.Egress{}, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -739,7 +739,7 @@ func TestNftablesDeletesTheRetiredChainBesideAStrayItGoesTo(t *testing.T) {
 	}
 	netnstest.EnterEmpty(t)
 	run := nftRun(t)
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(egress.Egress{}, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -802,7 +802,7 @@ func TestNftablesHoldsAStoppedTranslatorsChainsUntilTheNextPass(t *testing.T) {
 		{From: schema.MustPrefix("192.0.2.128/25"), To: egress.Translation{Auto: true}},
 		{From: schema.MustPrefix("2001:db8::/32"), To: egress.Translation{None: true}},
 	}}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	// start is a new process's translator over the host's chains as it finds
 	// them, and what ends that process without a withdrawal
 	start := func() (*Translator, func()) {
@@ -936,7 +936,7 @@ func TestNftablesPutsBackAStoppedTranslatorsChainsAnotherWriterDeletes(t *testin
 	run := nftRun(t)
 	// no sweep comes within notificationWait, so only a wake explains a rewrite
 	cfg := egress.Egress{Sweep: schema.Duration(lateSweep)}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(cfg, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -1048,7 +1048,7 @@ func TestNftablesRunsDownAndShutsDownInEffectWhetherOrNotTheKernelTakesTheLabel(
 			cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0"), Translate: manyClasses(c.classes), Return: !refused, Sweep: schema.Duration(lateSweep)}
 			done := make(chan struct{})
 			close(done)
-			rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard,
+			rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard,
 				Done: done, Present: func() (bool, error) { return true, nil }}
 			be, err := newBackend(cfg, rt)
 			if err != nil {
@@ -1166,7 +1166,7 @@ func TestNftablesReadsTheUntranslatedSetsBack(t *testing.T) {
 		{From: schema.MustPrefix("2001:db8::/32"), To: egress.Translation{None: true}},
 		{From: schema.MustPrefix("2001:db8:1::/48"), To: egress.Translation{Auto: true}},
 	}}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(cfg, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -1253,7 +1253,7 @@ func TestNftablesRetiresTheChainsAnEarlierTranslatorWroteForClassesOfNone(t *tes
 		{From: schema.MustPrefix("192.0.2.0/24"), To: egress.Translation{None: true}},
 		{From: schema.MustPrefix("192.0.2.0/25"), To: egress.Translation{None: true}},
 	}}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(cfg, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -1333,7 +1333,7 @@ func TestNftablesNamesTheChainThatKeepsAStrayChainOfNone(t *testing.T) {
 	netnstest.EnterEmpty(t)
 	run := nftRun(t)
 	cfg := egress.Egress{Translate: []egress.Class{{From: schema.MustPrefix("192.0.2.0/24"), To: egress.Translation{None: true}}}}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(cfg, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -1416,7 +1416,7 @@ func TestNftablesRemakesBesideAKilledInstancesChainOfNone(t *testing.T) {
 	}
 	netnstest.EnterEmpty(t)
 	run := nftRun(t)
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	killed := egress.Egress{FlowsPerSource: 64}
 	before, err := newBackend(killed, rt)
 	if err != nil {
@@ -1485,7 +1485,7 @@ func TestNftablesRemakesAStaleTimeoutAlone(t *testing.T) {
 	}
 	netnstest.EnterEmpty(t)
 	run := nftRun(t)
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(egress.Egress{}, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -1599,7 +1599,7 @@ func TestNftablesKeepsTheSetsCountsAcrossARewrite(t *testing.T) {
 		}
 		return string(out)
 	}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(egress.Egress{}, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -1672,7 +1672,7 @@ func TestNftablesRemakesASetThatCountsAnotherLimit(t *testing.T) {
 		}
 		return string(out)
 	}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	earlier, later := egress.Egress{FlowsPerSource: 64}, egress.Egress{}
 	before, err := newBackend(earlier, rt)
 	if err != nil {
@@ -1750,7 +1750,7 @@ func TestNftablesReportsTheNatChainsAtItsPriorityOrBelow(t *testing.T) {
 	if err != nil {
 		t.Fatal("another writer's chains are made through nft, which is not on the path")
 	}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(egress.Egress{}, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -1809,7 +1809,7 @@ func TestNftablesLearnsNothingOfTheLabelFromAProbeRefusedAtItsTable(t *testing.T
 	}
 	netnstest.EnterEmpty(t)
 	cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0")}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(cfg, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -1879,7 +1879,7 @@ func TestNftablesSaysWhereTheChainsItHoldsAre(t *testing.T) {
 			var lines strings.Builder
 			logtest.SetDefault(t, slog.New(slog.NewTextHandler(&lines, nil)))
 			cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0"), Translate: manyClasses(6)}
-			rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+			rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 			be, err := newBackend(cfg, rt)
 			if err != nil {
 				t.Fatalf("open the nftables backend: %v", err)
@@ -2061,7 +2061,7 @@ func TestNftablesPutsBackAnotherWritersChangeToItsTable(t *testing.T) {
 	rt := Runtime{
 		Interface:  "ranet0",
 		Steered:    true,
-		Forwarding: func() (bool, bool) { return true, true },
+		Forwarding: func() (*bool, *bool) { return new(true), new(true) },
 		Sysctl:     readsNothing,
 		Ready: func(v4, v6, _ bool) {
 			mu.Lock()

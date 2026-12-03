@@ -744,7 +744,7 @@ func TestEmptyAdvertiseNeedsAnEgressSegment(t *testing.T) {
 	if err := (egress.Egress{}).Serves(false); err == nil || !strings.Contains(err.Error(), "advertise is empty") {
 		t.Errorf("an exit with nothing to carry was refused with %v", err)
 	}
-	_, err := New(egress.Egress{}, Runtime{Interface: "ranet0", Forwarding: func() (bool, bool) { return true, true }})
+	_, err := New(egress.Egress{}, Runtime{Interface: "ranet0", Forwarding: func() (*bool, *bool) { return new(true), new(true) }})
 	if err == nil || !strings.Contains(err.Error(), "advertise is empty") {
 		t.Fatalf("New returned %v, want the refusal of a capability carrying nothing", err)
 	}
@@ -761,7 +761,7 @@ func TestNewRefusesAnUnresolvableReturnBeforeOpeningTheBackend(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg := egress.Egress{Return: true, Advertise: prefixes(t, "198.51.100.0/24"), Translate: translate}
-			_, err := New(cfg, Runtime{Interface: "ranet0", Forwarding: func() (bool, bool) { return true, true }})
+			_, err := New(cfg, Runtime{Interface: "ranet0", Forwarding: func() (*bool, *bool) { return new(true), new(true) }})
 			if err == nil || !strings.Contains(err.Error(), "in cap.egress translate as the to of the class from 0.0.0.0/0") {
 				t.Fatalf("New returned %v, want a refusal naming the field that settles it", err)
 			}

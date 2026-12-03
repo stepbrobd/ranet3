@@ -47,7 +47,7 @@ func startEarlierTimeouts(t *testing.T, cfg egress.Egress) (*Translator, backend
 	}
 	netnstest.EnterEmpty(t)
 	run := nftRun(t)
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(cfg, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)
@@ -222,7 +222,7 @@ func TestNftablesKeepsAnEarlierTimeoutObjectAnotherWritersRuleAttaches(t *testin
 	}
 	netnstest.EnterEmpty(t)
 	run := nftRun(t)
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(egress.Egress{}, rt)
 	if err != nil {
 		t.Fatalf("open the nftables backend: %v", err)

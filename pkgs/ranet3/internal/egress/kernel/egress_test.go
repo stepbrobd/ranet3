@@ -310,7 +310,7 @@ func dropsRefusesOrPasses(spec string) bool {
 func translator(t *testing.T, cfg egress.Egress, rt Runtime, be backend) *Translator {
 	t.Helper()
 	if rt.Forwarding == nil {
-		rt.Forwarding = func() (bool, bool) { return true, true }
+		rt.Forwarding = func() (*bool, *bool) { return new(true), new(true) }
 	}
 	if rt.Interface == "" {
 		rt.Interface = "ranet0"
@@ -870,14 +870,27 @@ func TestHeldRuleNoDesiredRuleSpellsCountsAsNothing(t *testing.T) {
 // and an exit that withheld both would take away a working half.
 func TestOnlyTheForwardableFamilyIsAnnounced(t *testing.T) {
 	cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0")}
-	rt := Runtime{Forwarding: func() (bool, bool) { return false, true }}
-	tr := translator(t, cfg, rt, &fakeBackend{})
-	if err := tr.reconcile(); err != nil {
-		t.Fatal(err)
-	}
-	want := prefixes(t, "::/0")
-	if got := tr.Announce(); !slices.Equal(got, plain(want)) {
-		t.Errorf("announced %v, want %v", got, want)
+	for _, step := range []struct {
+		name, why string
+		v4        *bool
+	}{
+		{"unread", "forwarding not confirmed for ipv4", nil},
+		{"off", "forwarding is off for ipv4", new(false)},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			rt := Runtime{Forwarding: func() (*bool, *bool) { return step.v4, new(true) }}
+			tr := translator(t, cfg, rt, &fakeBackend{})
+			if err := tr.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			want := prefixes(t, "::/0")
+			if got := tr.Announce(); !slices.Equal(got, plain(want)) {
+				t.Errorf("announced %v, want %v", got, want)
+			}
+			if got := tr.Status().Unready; got != step.why {
+				t.Errorf("unready reason %q, want %q", got, step.why)
+			}
+		})
 	}
 }
 
@@ -989,7 +1002,7 @@ func TestAnotherWritersRuleInAChainHoldsItsFamilyNotReady(t *testing.T) {
 func TestTranslatorRewritesAnObjectReadingBackOtherThanWritten(t *testing.T) {
 	cfg := egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0")}
 	be := &fakeBackend{}
-	tr := translator(t, cfg, Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }}, be)
+	tr := translator(t, cfg, Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }}, be)
 	if err := tr.reconcile(); err != nil {
 		t.Fatal(err)
 	}
@@ -2148,7 +2161,7 @@ func TestChangeWhileStartedDownLeavesTheFirstPassFirst(t *testing.T) {
 	be := &fakeBackend{changed: make(chan struct{}, 1)}
 	// the first pass publishes the empty announcement, which ends the run, so
 	// the log is read once Run has returned
-	rt := Runtime{Events: bus, Forwarding: func() (bool, bool) { return false, false }, Republish: cancel}
+	rt := Runtime{Events: bus, Forwarding: func() (*bool, *bool) { return nil, new(false) }, Republish: cancel}
 	tr := translator(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0"), Sweep: schema.Duration(lateSweep)}, rt, be)
 	tr.Enabled.Store(false)
 	var runErr error
@@ -2179,12 +2192,16 @@ func TestChangeWhileStartedDownLeavesTheFirstPassFirst(t *testing.T) {
 		t.Errorf("the change logged readiness for an exit that is down:\n%s", got)
 	}
 	for _, family := range []string{"ipv4", "ipv6"} {
-		want := `level=WARN msg="egress not ready" family=` + family + ` detail="the kernel does not forward ` + family + `"`
+		reason := "forwarding is off for " + family
+		if family == "ipv4" {
+			reason = "forwarding not confirmed for " + family
+		}
+		want := `level=WARN msg="egress not ready" family=` + family + ` detail="` + reason + `"`
 		if n := strings.Count(got, want); n != 1 {
 			t.Errorf("the first pass logged %s not ready %d times at warn, want once:\n%s", family, n, got)
 		}
 	}
-	want := []string{"false false ipv4 the kernel does not forward ipv4, ipv6 the kernel does not forward ipv6"}
+	want := []string{"false false ipv4 forwarding not confirmed for ipv4, ipv6 forwarding is off for ipv6"}
 	if got := readyRecorded(bus, "the translator is stopping"); !slices.Equal(got, want) {
 		t.Errorf("recorded egress.ready %q, want %q", got, want)
 	}
@@ -2220,7 +2237,7 @@ func TestNarrowerAnnouncementLogsAtWarn(t *testing.T) {
 	var lines strings.Builder
 	logtest.SetDefault(t, slog.New(slog.NewTextHandler(&lines, nil)))
 	forwards6 := true
-	rt := Runtime{Forwarding: func() (bool, bool) { return true, forwards6 }}
+	rt := Runtime{Forwarding: func() (*bool, *bool) { return new(true), &forwards6 }}
 	tr := translator(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0", "::/0")}, rt, &fakeBackend{})
 	if err := tr.reconcile(); err != nil {
 		t.Fatal(err)
@@ -2333,7 +2350,7 @@ func TestMissedNotificationsWakeAPassAndLeaveReadinessAlone(t *testing.T) {
 func TestForwardingMovingAloneHandsReadyTheSIDDecision(t *testing.T) {
 	tr, be := readyLog(t, egress.Egress{}, events.New())
 	forwards4 := true
-	tr.rt.Forwarding = func() (bool, bool) { return forwards4, true }
+	tr.rt.Forwarding = func() (*bool, *bool) { return &forwards4, new(true) }
 	be.faults, be.stuck = map[uint8]string{egress.FamilyIPv4: "its table carries flags 0x1, where none are written and 0x1 is dormant"}, true
 	for _, step := range []struct {
 		forwards4 bool
@@ -2418,7 +2435,7 @@ func TestStatusIsTheLastPassWithTheRulesAsItsDetail(t *testing.T) {
 	settings := map[string]string{"net/netfilter/nf_conntrack_count": "12", "net/netfilter/nf_conntrack_max": "262144"}
 	rt := Runtime{
 		MeshAddresses: []netip.Addr{netip.MustParseAddr("192.0.2.2"), netip.MustParseAddr("3fff::2")},
-		Forwarding:    func() (bool, bool) { return true, false },
+		Forwarding:    func() (*bool, *bool) { return new(true), new(false) },
 		Sysctl:        func(path string) string { return settings[path] },
 	}
 	tr := translator(t, cfg, rt, be)
