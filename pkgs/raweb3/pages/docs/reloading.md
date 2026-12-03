@@ -4,7 +4,7 @@
 title: "Reloading"
 description: "What a reload applies without dropping a session, and what needs a restart."
 created: 2026-09-12
-updated: 2026-12-02
+updated: 2026-12-03
 order: 70
 ---
 
@@ -144,14 +144,17 @@ that moves `overlay` hands the reconciler the new overlay with its block too,
 and its pass judges again which routes
 [count as a default](routing.md#routes-that-count-as-a-default).
 
-A reload also hands the reconciler the prefixes `cap.route` announces, with its
-block, whenever they start or stop making this node an
-[exit](exit-nodes.md#an-exits-own-traffic). On Linux a reload announcing a
-default therefore makes the node an exit from the next pass, which withholds
-every route that counts as a default, a learned one already installed among
-them, and a reload that stops making the node an exit lets the next pass install
-them again while a session is live. Every other platform refuses a reload
-announcing one, as
+A reload also hands the reconciler changed `cap.route` announcements with its
+block when `cap.table.sourced` is set, even when `localize` is off and the
+announcements do not make this node an
+[exit](exit-nodes.md#an-exits-own-traffic). Sourced protection for an announced
+source is read back before the reload applies, or the reload is refused with the
+previous configuration kept. A change that starts or stops making the node an
+exit likewise updates the reconciler. On Linux, announcing a default makes the
+node an exit from the next pass, which withholds every route that counts as a
+default, including a learned one already installed. Once it stops making the
+node an exit, that pass can install them again while a session is live. Every
+other platform refuses a reload announcing a default, as
 [the configuration reference](configuration-reference.md#caproute) gives.
 
 On Linux that first pass derives the policy rules again, as
