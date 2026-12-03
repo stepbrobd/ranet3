@@ -24,7 +24,7 @@ func TestTrustRefusingRowsAreNotPublishedAtClientEntrypoints(t *testing.T) {
 
 			node, err := New(f.cfg, f.dir, events.New())
 			if node != nil {
-				t.Cleanup(node.Close)
+				t.Cleanup(func() { node.Close() })
 			}
 			want := "trust: start refused: " + string(row) + ":"
 			if node != nil || err == nil || !strings.Contains(err.Error(), want) {

@@ -406,9 +406,9 @@ func preferenceOf(node *loopbackNode) (bool, bool) {
 func run(t *testing.T, nodes ...*loopbackNode) (context.Context, func()) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	stopped := make(chan struct{}, len(nodes))
+	stopped := make(chan error, len(nodes))
 	for _, node := range nodes {
-		go func() { node.client.Run(ctx); stopped <- struct{}{} }()
+		go func() { stopped <- node.client.Run(ctx) }()
 	}
 	var once sync.Once
 	stop := func() {
@@ -416,7 +416,10 @@ func run(t *testing.T, nodes ...*loopbackNode) (context.Context, func()) {
 			cancel()
 			for range nodes {
 				select {
-				case <-stopped:
+				case err := <-stopped:
+					if err != nil {
+						t.Errorf("node shutdown: %v", err)
+					}
 				case <-time.After(convergeBudget):
 					t.Error("a node did not stop after its context was canceled")
 				}

@@ -1274,7 +1274,7 @@ func tryListenMesh(t *testing.T, nodes []*listenNode) error {
 		}
 		node.client = client
 		setSignedServing(client, cfg, dir, loaded)
-		t.Cleanup(client.Close)
+		t.Cleanup(func() { client.Close() })
 	}
 	return nil
 }

@@ -88,7 +88,7 @@ func tryDownable(t *testing.T, host *recordedKernel, stateDir string) (*daemon, 
 		return nil, err
 	}
 	setSignedServing(node, cfg, stateDir, loaded)
-	t.Cleanup(node.Close)
+	t.Cleanup(func() { node.Close() })
 	if err := node.SetStateDir(stateDir); err != nil {
 		t.Fatal(err)
 	}

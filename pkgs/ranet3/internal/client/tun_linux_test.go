@@ -325,7 +325,7 @@ func startOnTUN(t *testing.T, change func(*config.Config)) (*Client, string) {
 	if err != nil {
 		t.Fatalf("start the node: %v", err)
 	}
-	t.Cleanup(c.Close)
+	t.Cleanup(func() { c.Close() })
 	return c, path
 }
 
