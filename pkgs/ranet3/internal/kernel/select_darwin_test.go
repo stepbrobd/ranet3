@@ -167,12 +167,8 @@ func signaled(selection *Selection) bool {
 	}
 }
 
-// a change the watcher reports is read after the settle and moves the
-// generation, a change of no candidate route and a dump that fails included,
-// since the wake may be an address that moved between interfaces. A dump that
-// fails keeps the last answers, and the next dump that works is read. A
-// generation whose candidate routes changed signals Changed once, after it is
-// published, and the first and one that changes no route signal nothing
+// A watcher change publishes a generation after settling. A failed read keeps
+// the last dynamic answer but wakes capture repair, and recovery signals again.
 func TestDarwinSelectionFollowsTheWatcher(t *testing.T) {
 	target := netip.MustParseAddr("203.0.113.9")
 	moved := selectionEntry(selectionOther, 0, "203.0.113.0/24")
@@ -206,16 +202,162 @@ func TestDarwinSelectionFollowsTheWatcher(t *testing.T) {
 			got, generation := selection.Interface(target)
 			t.Errorf("after %s, %s selects %d at generation %d, want %d at %d", step.name, target, got, generation, selectionOther, want)
 		}
-		if signaled(selection) {
+		if step.failing != nil {
+			if !waitSelection(func() bool { return signaled(selection) }) {
+				t.Error("the failed read did not wake the reconciler")
+			}
+		} else if signaled(selection) {
 			t.Errorf("after %s the selection signaled a change", step.name)
 		}
 	}
 	host.set(nil, selectionEntry(selectionUplink, 0, "203.0.113.0/24"))
-	if !waitSelection(func() bool { return answers(selectionUplink, 5) }) {
-		t.Errorf("the dump works again with the route back on interface %d, and %s does not select it at generation 5", selectionUplink, target)
+	if !waitSelection(func() bool {
+		index, generation := selection.Interface(target)
+		return index == selectionUplink && generation > 4
+	}) {
+		t.Errorf("the dump works again with the route back on interface %d, and %s does not select it after the failed generation", selectionUplink, target)
 	}
 	if !waitSelection(func() bool { return signaled(selection) }) {
-		t.Error("generation 5 was published and signaled no change")
+		t.Error("the recovered route was published and signaled no change")
+	}
+}
+
+// A transient failed final read cannot leave a previous interface selected
+// indefinitely when the routing table recovers without another event.
+func TestDarwinSelectionRetriesAfterFinalFailedRead(t *testing.T) {
+	target := netip.MustParseAddr("203.0.113.9")
+	moved := selectionEntry(selectionOther, 0, "203.0.113.0/24")
+	host := newSelectionHost(t, selectionEntry(selectionUplink, 0, "203.0.113.0/24"))
+	selection := openTestSelection(t, host, selectionMeshName)
+	host.set(errors.New("the dump failed"), moved)
+	if !waitSelection(func() bool { return selection.Generation() >= 2 }) {
+		t.Fatal("the failed read did not publish its generation")
+	}
+	if index, _ := selection.Interface(target); index != selectionUplink {
+		t.Fatalf("the failed read selected interface %d, want the last known %d", index, selectionUplink)
+	}
+	if !waitSelection(func() bool { return signaled(selection) }) {
+		t.Error("the failed read did not wake the reconciler")
+	}
+	host.mu.Lock()
+	host.failing = nil
+	host.entries = []dumpEntry{moved}
+	host.mu.Unlock()
+	if !waitSelection(func() bool {
+		index, _ := selection.Interface(target)
+		return index == selectionOther
+	}) {
+		t.Fatal("the selection stayed stale after the table recovered without an event")
+	}
+	if !signaled(selection) {
+		t.Error("the recovered route did not signal a changed selection")
+	}
+}
+
+// A failed overlay read also needs a retry when no watcher event follows.
+func TestDarwinSelectionRetriesFailedOverlayRead(t *testing.T) {
+	target := netip.MustParseAddr("203.0.113.9")
+	host := newSelectionHost(t, selectionEntry(selectionUplink, 0, "203.0.113.0/24"))
+	selection := openTestSelection(t, host, selectionMeshName)
+	host.mu.Lock()
+	host.failing = errors.New("the dump failed")
+	host.mu.Unlock()
+	selection.holdOverlay(nil)
+	host.mu.Lock()
+	host.failing = nil
+	host.entries = []dumpEntry{selectionEntry(selectionOther, 0, "203.0.113.0/24")}
+	host.mu.Unlock()
+	if !waitSelection(func() bool {
+		index, _ := selection.Interface(target)
+		return index == selectionOther
+	}) {
+		t.Fatal("the failed overlay read was never retried after recovery")
+	}
+}
+
+func TestDarwinSelectionWithdrawsUnconfirmedCapture(t *testing.T) {
+	target := netip.MustParseAddr("198.51.100.145")
+	covering := selectionEntry(selectionOther, 0, "198.51.100.0/24")
+	host := newSelectionHost(t, selectionEntry(selectionUplink, 0, "0.0.0.0/0"))
+	selection := &Selection{host: host, mesh: selectMesh, changed: make(chan struct{}, 1)}
+	if err := selection.read(); err != nil {
+		t.Fatal(err)
+	}
+	plat, sock := testPlatform(t, Table{}, Runtime{})
+	mesh := Route{Destination: prefix("198.51.100.128/25")}
+	plat.cover(nil, nil, nil, selection.table())
+	if plat.scopeRoute(mesh) {
+		t.Fatal("the mesh route started scoped without a covering host route")
+	}
+	if err := plat.AddRoute(mesh); err != nil {
+		t.Fatal(err)
+	}
+
+	host.set(errors.New("the routing table is unreadable"), selectionEntry(selectionUplink, 0, "0.0.0.0/0"), covering)
+	if err := selection.read(); err == nil {
+		t.Fatal("the first unreadable table returned success")
+	}
+	plat.cover(nil, nil, nil, selection.table())
+	if !plat.scopeRoute(mesh) {
+		t.Fatal("the mesh route remained unscoped after the first failed read")
+	}
+	hold := Route{Destination: mesh.Destination, Unreachable: true}
+	plat.holds[hold.Destination] = true
+	if plat.scopeRoute(hold) {
+		t.Error("the separate loopback hold became scoped after a failed read")
+	}
+	if index, _ := selection.Interface(target); index != selectionUplink {
+		t.Errorf("dynamic selection refused after one failure: interface %d", index)
+	}
+	if !signaled(selection) {
+		t.Fatal("the first failed read did not wake the reconciler")
+	}
+	add, del := diffRoutes([]Route{mesh}, []Route{mesh}, plat.scopes)
+	if len(add) != 1 || len(del) != 1 || del[0].Scoped {
+		t.Fatalf("the old unscoped mesh route was not replaced: add %v, delete %v", add, del)
+	}
+	if err := plat.DelRoute(del[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := plat.AddRoute(add[0]); err != nil {
+		t.Fatal(err)
+	}
+	messages := sock.messages(t)
+	if len(messages) != 3 || messages[1].Type != unix.RTM_DELETE ||
+		messages[1].Flags&unix.RTF_IFSCOPE != 0 || messages[2].Type != unix.RTM_ADD ||
+		messages[2].Flags&unix.RTF_IFSCOPE == 0 {
+		t.Fatalf("the old unscoped route was not replaced by a scoped one: %v", messages)
+	}
+
+	for range selectionFailureLimit - 1 {
+		if err := selection.read(); err == nil {
+			t.Fatal("the unreadable table returned success")
+		}
+	}
+	if index, _ := selection.Interface(target); index != 0 {
+		t.Errorf("the unconfirmed underlay selected interface %d after the failure bound", index)
+	}
+	if _, _, ok := selection.Route(target); ok {
+		t.Error("the unconfirmed underlay reported a route after the failure bound")
+	}
+	if !signaled(selection) {
+		t.Error("exhausted reads did not wake the reconciler")
+	}
+
+	host.set(nil, selectionEntry(selectionUplink, 0, "0.0.0.0/0"), covering)
+	if err := selection.read(); err != nil {
+		t.Fatal(err)
+	}
+	route, _, ok := selection.Route(target)
+	if !ok || route != covering.dst {
+		t.Errorf("recovery selected %v, %v, want the covering route", route, ok)
+	}
+	plat.cover(nil, nil, nil, selection.table())
+	if !plat.scopeRoute(mesh) {
+		t.Error("the recovered covering host route no longer scopes the mesh route")
+	}
+	if !signaled(selection) {
+		t.Error("the recovered route did not wake the reconciler")
 	}
 }
 

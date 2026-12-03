@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
@@ -38,15 +39,17 @@ type Selection struct {
 	current atomic.Pointer[selectionSnapshot]
 	// changed carries each generation whose candidate routes changed to the one reconciler that reads it, coalesced
 	changed   chan struct{}
+	retry     chan struct{}
 	done      chan struct{}
 	stopped   chan struct{}
 	closeOnce sync.Once
 }
 
-// selectionSnapshot is the candidate routes of one dump, never written once published, and the generation that names it
+// selectionSnapshot is published whole so every reader sees one route set and its failure count
 type selectionSnapshot struct {
 	generation uint64
 	routes     []hostRoute
+	failed     uint8
 }
 
 // OpenSelection reads the host's routing table with mesh, ranet3's own interface, left out, and follows it until Close
@@ -62,7 +65,7 @@ func OpenSelection(host Host, mesh string, watcher Watcher) (*Selection, error) 
 		_ = watcher.Close()
 		return nil, err
 	}
-	s := &Selection{host: host, mesh: index, watcher: watcher, changed: make(chan struct{}, 1), done: make(chan struct{}), stopped: make(chan struct{})}
+	s := &Selection{host: host, mesh: index, watcher: watcher, changed: make(chan struct{}, 1), retry: make(chan struct{}, 1), done: make(chan struct{}), stopped: make(chan struct{})}
 	if err := s.read(); err != nil {
 		_ = watcher.Close()
 		return nil, err
@@ -75,6 +78,9 @@ func OpenSelection(host Host, mesh string, watcher Watcher) (*Selection, error) 
 // and the generation of the snapshot that answer comes from
 func (s *Selection) Interface(addr netip.Addr) (int, uint64) {
 	snapshot := s.current.Load()
+	if snapshot.failed >= selectionFailureLimit {
+		return 0, snapshot.generation
+	}
 	r, ok := selectRoute(snapshot.routes, s.mesh, addr, s.zoneIndex(addr.Zone()))
 	if !ok {
 		return 0, snapshot.generation
@@ -85,11 +91,15 @@ func (s *Selection) Interface(addr netip.Addr) (int, uint64) {
 // Generation names the snapshot the answers come from, and moves on at every read of the table after a wake of the watcher or a new overlay
 func (s *Selection) Generation() uint64 { return s.current.Load().generation }
 
-// Changed is signaled once a generation whose candidate routes changed is published, several coalesced into one
+// Changed signals a different route set or a transition into or out of unknown, coalesced
 func (s *Selection) Changed() <-chan struct{} { return s.changed }
 
 func (s *Selection) table() hostTable {
-	return hostTable{routes: s.current.Load().routes, mesh: s.mesh}
+	snapshot := s.current.Load()
+	if snapshot.failed != 0 {
+		return hostTable{mesh: s.mesh, unknown: true}
+	}
+	return hostTable{routes: snapshot.routes, mesh: s.mesh}
 }
 
 // holdOverlay hands the selection the overlay in force and reads the table again under it
@@ -99,12 +109,19 @@ func (s *Selection) holdOverlay(overlay []schema.Prefix) {
 	s.mu.Unlock()
 	if err := s.read(); err != nil {
 		slog.Warn("kernel keeps the underlay's last selection, since it could not read the routing table", "err", err)
+		select {
+		case s.retry <- struct{}{}:
+		default:
+		}
 	}
 }
 
 // Route is the route Interface answers addr from and the name of its interface, or the index where the host names none
 // a link-local destination's zone answers with its interface and no route, and false is no route at all
 func (s *Selection) Route(addr netip.Addr) (netip.Prefix, string, bool) {
+	if s.current.Load().failed >= selectionFailureLimit {
+		return netip.Prefix{}, "", false
+	}
 	r, ok := selectRoute(s.current.Load().routes, s.mesh, addr, s.zoneIndex(addr.Zone()))
 	if !ok {
 		return netip.Prefix{}, "", false
@@ -131,9 +148,8 @@ func (s *Selection) zoneIndex(zone string) int {
 	return index
 }
 
-// read publishes the candidate routes of one dump under the next generation, or the last ones where the dump fails, and signals Changed where they changed
-// every read after the first follows a wake of the watcher, which may be an address moving between interfaces with no candidate route moving,
-// or holdOverlay's new overlay, so the generation moves at each of them for the readers keyed on it
+// read keeps candidate routes for dynamic selection through two failures, but
+// marks them unconfirmed for capture as soon as the first read fails.
 func (s *Selection) read() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -146,11 +162,21 @@ func (s *Selection) read() error {
 		s.current.Store(&selectionSnapshot{generation: 1, routes: routes})
 		return nil
 	}
+	var failed uint8
 	if err != nil {
-		routes = last.routes
+		failed = last.failed
+		if failed < selectionFailureLimit {
+			failed++
+		}
+		if failed < selectionFailureLimit {
+			routes = last.routes
+		}
 	}
-	s.current.Store(&selectionSnapshot{generation: last.generation + 1, routes: routes})
-	if err == nil && !slices.Equal(last.routes, routes) {
+	s.current.Store(&selectionSnapshot{generation: last.generation + 1, routes: routes, failed: failed})
+	if failed == selectionFailureLimit && last.failed != selectionFailureLimit {
+		slog.Warn("kernel still cannot confirm the underlay's routes, refusing dynamic selection", "err", err)
+	}
+	if !slices.Equal(last.routes, routes) || (last.failed == 0) != (failed == 0) {
 		select {
 		case s.changed <- struct{}{}:
 		default:
@@ -172,11 +198,12 @@ func (s *Selection) dump() ([]hostRoute, error) {
 	return slices.DeleteFunc(routes, func(r hostRoute) bool { return !r.candidate(s.mesh) }), nil
 }
 
-// follow reads the table again after each settled run of changes until Close
+// follow reads after a settled wake and retries failed observations without
+// needing another route event. A successful read ends the retry cadence.
 func (s *Selection) follow() {
 	defer close(s.stopped)
 	failing := false
-	for s.settled() {
+	for s.settled(failing) {
 		err := s.read()
 		switch {
 		case err != nil && !failing:
@@ -188,15 +215,25 @@ func (s *Selection) follow() {
 	}
 }
 
-// settled waits for a change and then for selectionSettle, and reports whether the selection is still open
-func (s *Selection) settled() bool {
+// settled waits for a route event or, after a failed read, a retry deadline.
+func (s *Selection) settled(failing bool) bool {
 	changed := s.watcher.Changed()
+	var retry <-chan time.Time
+	if failing {
+		timer := time.NewTimer(selectionRetry)
+		defer timer.Stop()
+		retry = timer.C
+	}
 	select {
 	case <-s.done:
 		return false
+	case <-s.retry:
+		return true
+	case <-retry:
+		return true
 	case <-changed:
+		return settle(changed, s.done, selectionSettle)
 	}
-	return settle(changed, s.done, selectionSettle)
 }
 
 // Close stops following the table and closes its reader of the watcher

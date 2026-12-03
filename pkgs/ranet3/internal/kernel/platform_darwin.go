@@ -714,6 +714,9 @@ func (p *routePlatform) scopeRoute(r Route) bool {
 	if p.heldApart(r) {
 		return false
 	}
+	if p.hosts.unknown {
+		return true
+	}
 	// Row L6: a route of the mesh's outside the overlay beneath an unscoped route
 	// of the host's longer than /0 on another interface goes in scoped, so an
 	// unbound lookup ends by the host's route there as Linux's rule 5410 ends

@@ -11,10 +11,12 @@ import (
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// hostTable is the candidate routes one generation of the underlay's selection read, and the interface it leaves out
+// hostTable holds one selection generation. Unknown means no route may justify
+// an unscoped mesh route until the next successful host read.
 type hostTable struct {
-	routes []hostRoute
-	mesh   int
+	routes  []hostRoute
+	mesh    int
+	unknown bool
 }
 
 // Hole is a route of the mesh's installed as the pieces of it that hold none of Endpoints
