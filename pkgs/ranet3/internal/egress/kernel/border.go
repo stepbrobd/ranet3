@@ -357,6 +357,11 @@ type BorderFilter struct {
 	stats atomic.Pointer[egress.BorderStats]
 	// wake carries a SetConfig to the run goroutine
 	wake chan struct{}
+	// applyMu serializes reload requests, while waitMu protects a pending
+	// request from the run goroutine and from a timed-out caller
+	applyMu sync.Mutex
+	waitMu  sync.Mutex
+	pending *borderApply
 	// finish withdraws what the filter writes and closes the backend once, at
 	// the end of Run or at Close where the first pass made it
 	finish func() error
@@ -426,6 +431,11 @@ type BorderFilter struct {
 	// keptRoutes reports each route whose addresses a pass kept out of the
 	// sets
 	keptRoutes routeReport
+}
+
+type borderApply struct {
+	cfg  *egress.Border
+	done chan error
 }
 
 // NewBorderFilter validates the configuration, nil where overlay is not
@@ -794,24 +804,58 @@ func reportedRoutes(routes map[string]bool) string {
 	return strings.Join(names, ", ")
 }
 
-// SetConfig hands the filter the configuration a reload carries, the overlay,
-// the exemptions and this node's own prefixes, refusing what NewBorderFilter
-// refuses before anything changes, and wakes the run goroutine for a pass
+// SetConfig hands the filter the configuration a reload carries and wakes its
+// run goroutine for a pass.
 func (f *BorderFilter) SetConfig(cfg egress.Border) error {
+	return f.setConfig(&cfg)
+}
+
+func (f *BorderFilter) setConfig(cfg *egress.Border) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	f.reportInside(f.config.Load(), &cfg)
-	f.config.Store(&cfg)
+	f.reportInside(f.config.Load(), cfg)
+	f.config.Store(cfg)
 	select {
 	case f.wake <- struct{}{}:
 	default:
 	}
-	// the source weighs each entry against the overlay, so what it hands may have moved
 	if r := f.source(); r != nil {
 		r.notify()
 	}
 	return nil
+}
+
+// Apply waits for the pass using this configuration to read its host state
+// back. A failed or timed-out pass leaves the requested policy in the filter
+// for retries, never reverting to an older, wider policy.
+func (f *BorderFilter) Apply(ctx context.Context, cfg egress.Border) error {
+	f.applyMu.Lock()
+	defer f.applyMu.Unlock()
+	request := &borderApply{cfg: &cfg, done: make(chan error, 1)}
+	f.waitMu.Lock()
+	f.pending = request
+	err := f.setConfig(&cfg)
+	if err != nil {
+		f.pending = nil
+	}
+	f.waitMu.Unlock()
+	if err != nil {
+		return err
+	}
+	select {
+	case err = <-request.done:
+	case <-f.ended:
+		err = errors.New("the antispoof filter stopped before its readback")
+	case <-ctx.Done():
+		err = fmt.Errorf("antispoof filter readback: %w", ctx.Err())
+	}
+	f.waitMu.Lock()
+	if f.pending == request {
+		f.pending = nil
+	}
+	f.waitMu.Unlock()
+	return err
 }
 
 // Capability is the configuration as the last SetConfig gave it, the zero
@@ -1008,9 +1052,20 @@ func (f *BorderFilter) reportInside(was, cfg *egress.Border) {
 // pass read back reads nothing. One that fills reads only after the fill where
 // no transaction has committed since the last read that found the filter as
 // written.
-func (f *BorderFilter) reconcile() error {
+func (f *BorderFilter) reconcile() (err error) {
 	started := time.Now()
 	before := f.config.Load()
+	defer func() {
+		f.waitMu.Lock()
+		if request := f.pending; request != nil && request.cfg == before && f.config.Load() == before {
+			if err == nil && !f.ready {
+				err = fmt.Errorf("antispoof filter readback: %s", f.unready)
+			}
+			request.done <- err
+			f.pending = nil
+		}
+		f.waitMu.Unlock()
+	}()
 	rules, sets, reported := f.desired()
 	// a reload between the two reads leaves out what either overlay keeps out
 	var overlays [][]schema.Prefix
@@ -1041,7 +1096,6 @@ func (f *BorderFilter) reconcile() error {
 	skipped := generation != 0 && generation == f.cleanGeneration && f.trigger != "sweep" && f.trigger != "changed" &&
 		slices.Equal(rules, f.last) && fill != nil
 	var read chainReadback
-	var err error
 	if !skipped {
 		read, err = f.be.Rules(rules, want)
 	}

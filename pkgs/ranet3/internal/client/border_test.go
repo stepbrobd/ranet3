@@ -58,6 +58,16 @@ func (b *borderRecord) SetConfig(cfg egress.Border) error {
 	return nil
 }
 
+func (b *borderRecord) Apply(ctx context.Context, cfg egress.Border) error {
+	if err := b.SetConfig(cfg); err != nil {
+		return err
+	}
+	if !b.Stats().Ready {
+		return errors.New("the antispoof filter did not read back the new policy")
+	}
+	return ctx.Err()
+}
+
 func (b *borderRecord) Capability() egress.Border {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -113,6 +123,13 @@ func (p *passProbe) SetConfig(cfg egress.Border) error {
 	defer p.mu.Unlock()
 	p.seen = append(p.seen, p.sets(&cfg))
 	return nil
+}
+
+func (p *passProbe) Apply(ctx context.Context, cfg egress.Border) error {
+	if err := p.SetConfig(cfg); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 // passes is the sets each pass a SetConfig woke derived, in order

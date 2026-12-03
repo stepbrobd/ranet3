@@ -293,6 +293,56 @@ func runBorder(t *testing.T, f *BorderFilter) {
 	})
 }
 
+// A reload returns only after the pass using its requested policy reads the
+// host back. A failed readback cannot make the prior policy current again.
+func TestBorderApplyWaitsForHostReadback(t *testing.T) {
+	be := &fakeBorder{}
+	f, err := startBorderFilter(overlay(t, "192.0.2.0/24"), borderRuntime(nil), be)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runBorder(t, f)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	next := overlay(t, "192.0.2.0/24", "198.51.100.0/24")
+	be.mu.Lock()
+	be.unready = "the host did not enable the filter"
+	be.mu.Unlock()
+	if err := f.Apply(ctx, *next); err == nil || !strings.Contains(err.Error(), "the host did not enable the filter") {
+		t.Fatalf("the reload answered %v without the host's readback failure", err)
+	}
+	if f.Stats().Ready || !reflect.DeepEqual(f.Capability(), *next) {
+		t.Fatal("the failed readback restored the prior policy or reported ready")
+	}
+	be.mu.Lock()
+	be.unready = ""
+	be.mu.Unlock()
+	if err := f.Apply(ctx, *next); err != nil {
+		t.Fatalf("the next readback was refused: %v", err)
+	}
+	if !f.Stats().Ready {
+		t.Fatal("the reload returned without a ready host readback")
+	}
+}
+
+func TestBorderApplyStopsWaitingWhenCanceled(t *testing.T) {
+	be := &fakeBorder{}
+	f, err := startBorderFilter(overlay(t, "192.0.2.0/24"), borderRuntime(nil), be)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = f.Close() })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	next := overlay(t, "192.0.2.0/24", "198.51.100.0/24")
+	if err := f.Apply(ctx, *next); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the reload answered %v instead of its canceled wait", err)
+	}
+	if !reflect.DeepEqual(f.Capability(), *next) {
+		t.Fatal("the timed-out reload restored the prior policy")
+	}
+}
+
 // waitForPass waits for an antispoof.pass event woken by trigger
 func waitForPass(t *testing.T, bus *events.Bus, trigger string) {
 	t.Helper()

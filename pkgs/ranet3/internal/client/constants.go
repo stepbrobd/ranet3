@@ -25,6 +25,8 @@ const (
 	// deleteGrace bounds how long a teardown waits for the peer to acknowledge the Delete
 	// the point is to tell the peer, not to be sure it heard
 	deleteGrace = 2 * time.Second
+	// borderReloadTimeout bounds a reload waiting for the filter's pass and host readback
+	borderReloadTimeout = 5 * time.Second
 	// proactiveRekeyJitter bounds the random delay of the first ask for a rekey past esp.ProactiveRekeySequence
 	// it is at most a tenth of the time the sequence margin lasts at the highest packet rate one SA carries, and at least three round trips of an exchange across the mesh
 	proactiveRekeyJitter = time.Second
