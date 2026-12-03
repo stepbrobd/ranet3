@@ -1948,10 +1948,6 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	r.routesListed = true
 	// the listing read whether each add answered with an error landed
 	r.unanswered = nil
-	// Whether this pass leaves the mesh carrying this machine's own traffic,
-	// which desired answers alone: it already holds only the capturing routes
-	// this pass may install.
-	r.capturing = slices.ContainsFunc(desired, r.captures)
 	captured := slices.ContainsFunc(actual, r.captures)
 	covering, scopes := len(families) > 0, r.platformScopes()
 	scoped := func(route Route) bool { return route.Scoped || scopes != nil && scopes(route) }
@@ -2160,6 +2156,7 @@ func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family
 	// Installed is counted rather than re-listed: the kernel held len(actual)
 	// when the pass started and every add and delete above was confirmed, so
 	// the sum is exact and costs no second dump.
+	r.capturing = slices.ContainsFunc(heldRoutes(), r.captures)
 	r.installed = held
 	var members []netip.Prefix
 	for route := range held {
