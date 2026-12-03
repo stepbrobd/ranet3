@@ -8,12 +8,14 @@ package egresstest
 import (
 	"context"
 	"encoding/binary"
+	"net"
 	"net/netip"
 	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
@@ -84,6 +86,35 @@ func TestSourceLimitFailsAFlowCarriedPastTheShareOfAnArmThatCountsExactly(t *tes
 			t.Errorf("the row sent %d flows the fake carried past the share, want the 1 it carries and no other", got)
 		}
 	})
+}
+
+// a late copy of a carried flow is not evidence that the next flow was carried
+func TestSourceLimitIgnoresDelayedCopyFromPreviousFlow(t *testing.T) {
+	server, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	sender, err := net.DialUDP("udp4", nil, server.LocalAddr().(*net.UDPAddr))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sender.Close()
+
+	first := limitFlowData([]byte("past the limit"), spareRefusedPort)
+	next := limitFlowData([]byte("past the limit"), spareCarriedPort)
+	if _, err := sender.Write(first); err != nil {
+		t.Fatal(err)
+	}
+	if _, read := readOnce(server, next, 100*time.Millisecond); read {
+		t.Fatal("the server took a late copy of the previous flow for the next flow")
+	}
+	if _, err := sender.Write(next); err != nil {
+		t.Fatal(err)
+	}
+	if _, read := readOnce(server, next, 100*time.Millisecond); !read {
+		t.Fatal("the server missed the next flow")
+	}
 }
 
 // pastTheShare fills the spare address's share and returns what the next

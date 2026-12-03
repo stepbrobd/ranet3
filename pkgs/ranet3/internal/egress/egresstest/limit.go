@@ -98,24 +98,25 @@ func (r *rows) nextRefused(server *net.UDPConn, to netip.AddrPort, data []byte, 
 		if carried > 0 {
 			port = uint16(spareCarriedPort + carried - 1)
 		}
-		sent := datagram(netip.AddrPortFrom(r.family.Spare, port), to, leafTTL, data)
+		flowData := limitFlowData(data, port)
+		sent := datagram(netip.AddrPortFrom(r.family.Spare, port), to, leafTTL, flowData)
 		err := r.answeredWithin("refusal from the exit", sent, pastTheLimit, r.fromExit, 0)
 		if err == nil || r.exit.misses == nil {
 			return port, err
 		}
-		if _, read := readOnce(server, data, quietPeriod); !read {
+		if _, read := readOnce(server, flowData, quietPeriod); !read {
 			return port, fmt.Errorf("%w, and the server read none of it", err)
 		}
 		if carried == carriedBound {
 			return port, fmt.Errorf("the server read the spare address's %d flows past its share of %d, past the %d the row takes from an arm whose count misses flows%s",
 				carried+1, before.FlowsPerSource, carriedBound, conntrackSince(before, r.exit.Status()))
 		}
-		// a copy the server reads later would be taken for the next flow's or meet
-		// the further flow's quiet read
-		for read := true; read; {
-			_, read = readOnce(server, data, quietPeriod)
-		}
 	}
+}
+
+// limitFlowData distinguishes a late copy of a carried flow from the next flow
+func limitFlowData(data []byte, port uint16) []byte {
+	return fmt.Appendf(nil, "%s from source port %d", data, port)
 }
 
 // conntrackSince names the host's conntrack count at before and at now, empty
