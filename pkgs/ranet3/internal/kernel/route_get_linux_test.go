@@ -14,9 +14,24 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+	"ranet3.com/pkgs/ranet3/internal/netlink"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/schema"
 )
+
+func TestShortOIFFailsClosed(t *testing.T) {
+	for _, value := range [][]byte{nil, {2}, {2, 0}, {2, 0, 0}, {2, 0, 0, 0, 0}} {
+		body := make([]byte, unix.SizeofRtMsg)
+		body[0] = unix.AF_INET
+		body[7] = unix.RTN_UNICAST
+		body = netlink.PutAttr(body, unix.RTA_OIF, value)
+		message := netlink.Message{Kind: unix.RTM_NEWROUTE, Data: body}
+		route, indexes, err := decodeMatchedRoute(message)
+		if err == nil || !strings.Contains(err.Error(), "RTA_OIF") {
+			t.Errorf("RTA_OIF with %d bytes: route %+v, indexes %v, error %v, want a named refusal", len(value), route, indexes, err)
+		}
+	}
+}
 
 // The kernel names the route it took, rather than the host route it would
 // cache for the packet, only under RTM_F_FIB_MATCH. A rule selects the table

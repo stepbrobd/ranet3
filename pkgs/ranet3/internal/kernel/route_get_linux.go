@@ -225,9 +225,11 @@ func routeNextHops(message netlink.Message) iter.Seq2[routeNextHop, error] {
 		for attr, value := range message.Attributes(unix.SizeofRtMsg) {
 			switch attr {
 			case unix.RTA_OIF:
-				if len(value) == 4 {
-					first.index = binary.NativeEndian.Uint32(value)
+				if len(value) != 4 {
+					yield(routeNextHop{}, fmt.Errorf("kernel: malformed RTA_OIF length %d in a route message", len(value)))
+					return
 				}
+				first.index = binary.NativeEndian.Uint32(value)
 			case unix.RTA_MULTIPATH:
 				multipath = value
 			}
