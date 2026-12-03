@@ -6,6 +6,7 @@
 package kernel
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"maps"
@@ -18,9 +19,8 @@ import (
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// sourcedSections partitions one prefix at every finer route boundary.
-// A sample address in each returned section then has the same destination
-// (or source) selectors for all the routes used to build it.
+// sourcedSections partitions one prefix at every finer selector boundary.
+// A sample address in each section has the same membership in every cut.
 func sourcedSections(base netip.Prefix, cuts []netip.Prefix) []netip.Prefix {
 	sections := []netip.Prefix{base}
 	for _, cut := range cuts {
@@ -149,6 +149,95 @@ func sourcedAnswerAt(r *Reconciler, destination schema.Prefix, source, target ne
 	return answer
 }
 
+type sourcedEarlierTable struct {
+	destinations []netip.Prefix
+	known        bool
+}
+
+// Only an empty lookup for the whole section proves the rule falls through.
+func (p *netlinkPlatform) sourcedEarlierTable(id uint32) sourcedEarlierTable {
+	view := p.sourcedRouteView(schema.TableID(id))
+	replies, err := view.dumpTable(unix.AF_INET6, 0)
+	if err != nil {
+		return sourcedEarlierTable{}
+	}
+	table := sourcedEarlierTable{known: true}
+	for _, reply := range replies {
+		if reply.Kind != unix.RTM_NEWROUTE || len(reply.Data) < unix.SizeofRtMsg ||
+			reply.Data[0] != unix.AF_INET6 || reply.Data[1] > 128 {
+			return sourcedEarlierTable{}
+		}
+		heldID := uint32(reply.Data[4])
+		var destination netip.Addr
+		for kind, value := range reply.Attributes(unix.SizeofRtMsg) {
+			switch kind {
+			case unix.RTA_TABLE:
+				if len(value) != 4 {
+					return sourcedEarlierTable{}
+				}
+				heldID = binary.NativeEndian.Uint32(value)
+			case unix.RTA_DST:
+				destination, _ = addressFromBytes(value)
+				if !destination.Is6() {
+					return sourcedEarlierTable{}
+				}
+			}
+		}
+		if heldID != id || reply.Data[7] == unix.RTN_THROW {
+			continue
+		}
+		if reply.Data[1] == 0 {
+			destination = unspecified(unix.AF_INET6)
+		} else if !destination.Is6() {
+			return sourcedEarlierTable{}
+		}
+		table.destinations = append(table.destinations,
+			netip.PrefixFrom(destination, int(reply.Data[1])).Masked())
+	}
+	return table
+}
+
+// An earlier rule may select only part of a route-derived section.
+func (p *netlinkPlatform) confirmSourcedWinner(r *Reconciler, rules []DumpedRule, tables *map[uint32]sourcedEarlierTable, source, target netip.Prefix, answer SourcedAnswer) SourcedAnswer {
+	if answer.Kind != "tunnel" && answer.Kind != "main" {
+		return answer
+	}
+	for _, rule := range rules {
+		if rule.Family != FamilyIPv6 || rule.Priority >= prioritySourcedMain ||
+			rule.Action == actionNop.String() ||
+			!rule.Invert && rule.FWMark != 0 ||
+			rule.Priority == 0 && rule.Table == uint32(schema.TableLocal) &&
+				rule.IIF == "" && rule.OIF == "" && rule.FWMark == 0 && rule.Unread == 0 ||
+			sourcedExactShape(rule, sourcedIngressRule(r.rt.Interface), r.table.Proto) {
+			continue
+		}
+		if !rule.Invert && (rule.To.IsValid() && !rule.To.Overlaps(target) ||
+			rule.From.IsValid() && source.IsValid() && !rule.From.Overlaps(source)) {
+			continue
+		}
+		if rule.Action == actionLookup.String() && rule.Table != 0 && !rule.L3mdev {
+			table, ok := (*tables)[rule.Table]
+			if !ok {
+				table = p.sourcedEarlierTable(rule.Table)
+				if *tables == nil {
+					*tables = make(map[uint32]sourcedEarlierTable)
+				}
+				(*tables)[rule.Table] = table
+			}
+			if table.known && !slices.ContainsFunc(table.destinations, func(route netip.Prefix) bool {
+				return route.Overlaps(target)
+			}) {
+				continue
+			}
+		}
+		answer.Kind = "unknown"
+		answer.MainPrefix = netip.Prefix{}
+		answer.MainProtocol = 0
+		return answer
+	}
+	return answer
+}
+
 func (p *netlinkPlatform) sourcedObserved(r *Reconciler, desired []Route) (status SourcedStatus, err error) {
 	defer func() {
 		if err != nil {
@@ -214,8 +303,21 @@ func (p *netlinkPlatform) sourcedObserved(r *Reconciler, desired []Route) (statu
 		return nil
 	}
 	sources := slices.SortedFunc(maps.Keys(r.sourcedSources), comparePrefixes)
+	var earlier map[uint32]sourcedEarlierTable
 	for _, destination := range r.table.Sourced.To {
 		var destinationCuts, sourceCuts []netip.Prefix
+		for _, rule := range rules {
+			if rule.Family != FamilyIPv6 || rule.Priority >= prioritySourcedMain ||
+				rule.To.IsValid() && !destination.Prefix.Overlaps(rule.To) {
+				continue
+			}
+			if rule.To.IsValid() {
+				destinationCuts = append(destinationCuts, rule.To)
+			}
+			if rule.From.IsValid() {
+				sourceCuts = append(sourceCuts, rule.From)
+			}
+		}
 		for _, route := range main {
 			if destination.Prefix.Overlaps(route.to) {
 				destinationCuts = append(destinationCuts, route.to)
@@ -238,7 +340,8 @@ func (p *netlinkPlatform) sourcedObserved(r *Reconciler, desired []Route) (statu
 		hosts := make([]SourcedAnswer, len(sections))
 		uniform := true
 		for i, section := range sections {
-			host := sourcedAnswerAt(r, destination, netip.Addr{}, section.Addr(), main, mirror, desired, rules, ingress, mainTarget)
+			host := p.confirmSourcedWinner(r, rules, &earlier, netip.Prefix{}, section,
+				sourcedAnswerAt(r, destination, netip.Addr{}, section.Addr(), main, mirror, desired, rules, ingress, mainTarget))
 			host.To = section
 			hosts[i] = host
 			if i > 0 && !sourcedSameAnswer(host, hosts[0]) {
@@ -260,8 +363,9 @@ func (p *netlinkPlatform) sourcedObserved(r *Reconciler, desired []Route) (statu
 			for _, part := range sourcedSections(supported, sourceCuts) {
 				sourceUniform, inherited := true, true
 				for i, section := range sections {
-					answer := sourcedAnswerAt(r, destination, part.Addr(), section.Addr(), main, mirror, desired, rules, ingress, mainTarget)
-					if sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedPeer, destination, part.Addr()) {
+					answer := p.confirmSourcedWinner(r, rules, &earlier, part, section,
+						sourcedAnswerAt(r, destination, part.Addr(), section.Addr(), main, mirror, desired, rules, ingress, mainTarget))
+					if answer.Kind != "unknown" && sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedPeer, destination, part.Addr()) {
 						for _, arrival := range arrivals {
 							if err := probe(RouteRead{Source: part.Addr(), Destination: section.Addr(), IIF: arrival}, answer); err != nil {
 								return status, err
@@ -296,6 +400,10 @@ func (p *netlinkPlatform) sourcedObserved(r *Reconciler, desired []Route) (statu
 	p.sourcedVerified = true
 	if slices.ContainsFunc(status.Answers, func(answer SourcedAnswer) bool { return answer.Kind == "pending" }) {
 		status.State = "pending"
+	}
+	if slices.ContainsFunc(status.Answers, func(answer SourcedAnswer) bool { return answer.Kind == "unknown" }) {
+		status.State = "failing"
+		status.Error = "effective kernel winner could not be verified"
 	}
 	return status, nil
 }

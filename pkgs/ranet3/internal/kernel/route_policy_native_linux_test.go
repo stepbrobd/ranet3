@@ -15,6 +15,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/schema"
 )
 
 // netlink is opened only after the root fixture enters an empty private namespace
@@ -334,5 +337,122 @@ func TestNativeExclusiveCaptureCollisionDoesNotReportPassing(t *testing.T) {
 	}
 	if status != nil && status.State == FallbackPassing {
 		t.Fatal("switch reported passing without installed capture")
+	}
+}
+
+func TestNativeEarlierPolicySelectorsCannotReportPassing(t *testing.T) {
+	destination := netip.MustParsePrefix("fd5e:db8:10:2::/96")
+	from := netip.MustParsePrefix("2001:db8:41::/64")
+	toChild := netip.MustParsePrefix("fd5e:db8:10:2::8000:0/97")
+	fromChild := netip.MustParsePrefix("2001:db8:41:0:8000::/65")
+	for _, tc := range []struct {
+		name   string
+		rule   Rule
+		source netip.Addr
+		target netip.Addr
+	}{
+		{"whole destination", Rule{Family: FamilyIPv6, To: schema.PrefixFrom(destination), Priority: 1000}, from.Addr().Next(), destination.Addr().Next()},
+		{"narrow destination", Rule{Family: FamilyIPv6, To: schema.PrefixFrom(toChild), Priority: 1000}, from.Addr().Next(), toChild.Addr().Next()},
+		{"narrow source", Rule{Family: FamilyIPv6, To: schema.PrefixFrom(destination), From: schema.PrefixFrom(fromChild), Priority: 1000}, fromChild.Addr().Next(), destination.Addr().Next()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, p := nativePolicy(t, true)
+			r.table.ownAnnounced = []netip.Prefix{from}
+			r.src.(*netstack.RouteTable).Set(netip.Prefix{}, destination, &netstack.Peer{ID: "synthetic"})
+			if err := r.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			if held, err := p.Routes(); err != nil || !slices.Contains(held, Route{Destination: destination, Metric: defaultIPv6Metric}) {
+				t.Fatalf("ordinary route for earlier native rule is missing: %v, %v", held, err)
+			}
+			before, ok := r.SourcedStatus()
+			if !ok || !slices.ContainsFunc(before.Answers, func(answer SourcedAnswer) bool {
+				return answer.To.Contains(tc.target) && answer.From.Contains(tc.source) && answer.Kind == "tunnel"
+			}) {
+				t.Fatalf("native fixture never claimed a sourced winner: %+v", before)
+			}
+			foreign := tc.rule
+			foreign.Table = r.table.ID
+			if err := p.AddRule(foreign); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = p.DelRule(foreign) })
+			if err := r.observeSourced(nil); err != nil {
+				t.Fatal(err)
+			}
+			actual, err := RouteGet(tc.source, tc.target, "")
+			if err != nil || actual.Table != uint32(r.table.ID) {
+				t.Fatalf("earlier native rule did not select the ordinary route: %+v, %v", actual, err)
+			}
+			status, ok := r.SourcedStatus()
+			if !ok || status.State != "failing" || status.Error == "" ||
+				slices.ContainsFunc(status.Answers, func(answer SourcedAnswer) bool {
+					return answer.To.Contains(tc.target) && (!answer.From.IsValid() || answer.From.Contains(tc.source)) &&
+						(answer.Kind == "tunnel" || answer.Kind == "main")
+				}) {
+				t.Fatalf("earlier selector still reported a passing route: %+v", status)
+			}
+		})
+	}
+}
+
+func TestNativeEarlierEmptyLookupFallsThrough(t *testing.T) {
+	for _, withUnrelated := range []bool{false, true} {
+		name := "empty"
+		if withUnrelated {
+			name = "disjoint route"
+		}
+		t.Run(name, func(t *testing.T) {
+			r, p := nativePolicy(t, true)
+			destination := r.table.Sourced.To[0].Prefix
+			from := netip.MustParsePrefix("2001:db8:41::/64")
+			source, target := from.Addr().Next(), destination.Addr().Next()
+			r.table.ownAnnounced = []netip.Prefix{from}
+			r.src.(*netstack.RouteTable).Set(netip.Prefix{}, destination, &netstack.Peer{ID: "synthetic"})
+			if err := r.reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			before, ok := r.SourcedStatus()
+			if !ok || !slices.ContainsFunc(before.Answers, func(answer SourcedAnswer) bool {
+				return answer.To.Contains(target) && answer.From.Contains(source) && answer.Kind == "tunnel"
+			}) {
+				t.Fatalf("native fixture never claimed a sourced winner: %+v", before)
+			}
+			const table schema.TableID = 202
+			view := p.sourcedRouteView(table)
+			if withUnrelated {
+				unrelated := Route{Destination: netip.MustParsePrefix("2001:db8:99::/64"), Metric: defaultIPv6Metric}
+				if err := view.AddRoute(unrelated); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() {
+					if err := view.DelRoute(unrelated); err != nil {
+						t.Errorf("withdraw unrelated native route: %v", err)
+					}
+				})
+			}
+			foreign := Rule{Family: FamilyIPv6, To: r.table.Sourced.To[0], Priority: 1000, Table: table}
+			if err := p.AddRule(foreign); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := p.DelRule(foreign); err != nil {
+					t.Errorf("withdraw earlier native rule: %v", err)
+				}
+			})
+			if err := r.observeSourced(nil); err != nil {
+				t.Fatal(err)
+			}
+			actual, err := RouteGet(source, target, "")
+			if err != nil || actual.Table != uint32(r.table.Sourced.ID) {
+				t.Fatalf("route-less earlier lookup did not fall through: %+v, %v", actual, err)
+			}
+			status, ok := r.SourcedStatus()
+			if !ok || status.State != "active" || !slices.ContainsFunc(status.Answers, func(answer SourcedAnswer) bool {
+				return answer.To.Contains(target) && answer.From.Contains(source) && answer.Kind == "tunnel"
+			}) {
+				t.Fatalf("route-less earlier lookup lost the sourced winner: %+v", status)
+			}
+		})
 	}
 }
