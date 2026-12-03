@@ -440,7 +440,7 @@ func restartNode(t *testing.T, node *loopbackNode) *Client {
 	})
 	setSignedServing(restarted, cfg, dir, loaded)
 	node.client = restarted
-	t.Cleanup(restarted.Close)
+	t.Cleanup(func() { restarted.Close() })
 	return restarted
 }
 

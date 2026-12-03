@@ -168,7 +168,7 @@ func tryDaemon(t *testing.T, cfg *config.Config, host *recordedKernel) (*daemon,
 		return nil, err
 	}
 	setSignedServing(node, cfg, dir, loaded)
-	t.Cleanup(node.Close)
+	t.Cleanup(func() { node.Close() })
 	// A session counts as live only when the set says so, and standing up two
 	// real SAs measures something else.
 	node.sessions.active = func(*ike.Session) bool { return true }

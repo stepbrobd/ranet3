@@ -549,7 +549,7 @@ func TestAssignedAddressesAreThisNodesOwnFromTheStart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(c.Close)
+	t.Cleanup(func() { c.Close() })
 	address := netip.MustParseAddr("10.66.0.5")
 	if _, verdict, _ := c.Mesh.Routes.Resolve(address, address); verdict != netstack.RouteLocal {
 		t.Errorf("%s resolves as %v, want this node's own", address, verdict)

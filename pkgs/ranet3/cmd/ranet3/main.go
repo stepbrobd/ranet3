@@ -400,7 +400,7 @@ func (d *daemon) close() (failed bool) {
 		failed = logged("antispoof", d.border.Close()) || failed
 	}
 	if d.node != nil {
-		d.node.Close()
+		failed = logged("client", d.node.Close()) || failed
 	}
 	d.closeListeners()
 	return failed
@@ -439,7 +439,6 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 	stop := stopFor(d.node.MarkStopping, cancelFor)
 	cancel := func() { stop(nil) }
 	defer cancel()
-	defer d.node.Close()
 	mesh := d.node.Mesh
 	go func() {
 		select {
@@ -601,13 +600,19 @@ func (d *daemon) run(asked <-chan struct{}, signals daemonSignals) int {
 		})
 		d.bus.Emit("daemon.started", "", slog.String("version", version.String()), slog.String("config", d.opts.configPath))
 		// Run dials nothing where the stop began since the wait ended
-		d.node.Run(meshCtx)
+		if err := d.node.Run(meshCtx); err != nil {
+			fail("client", err)
+		}
 	}
 	// Whichever side stopped first, stop the other. A start that never dialed
 	// has not run the mesh, so the stop closes it here, for the exit to return.
 	stopInOrder(cancel, func() {
 		withdrawals.Wait()
-		d.node.Close()
+		if !dials {
+			if err := d.node.Close(); err != nil {
+				fail("client", err)
+			}
+		}
 		exits.Wait()
 	}, func() { stopBorder(context.Cause(ctx)) })
 	if failed.Load() {

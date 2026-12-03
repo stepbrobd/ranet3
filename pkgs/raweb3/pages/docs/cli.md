@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-11-30
+updated: 2026-12-03
 order: 75
 ---
 
@@ -351,6 +351,10 @@ command by SIGPIPE, without an error message for that write.
 | `debug socket` | 1 when the answer's status is not 2xx.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `debug wait`   | 0 when the event came and was written. 1 when none came within `--timeout` or its output could not be written. 2 when it could not watch for the event or lost it, or refused an argument or flag.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `rekey`        | 1 when a session did not rekey or the answer could not be written. When the answer is written, it lists each session that did not rekey with the reason.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+
+A failure to close the transport hub, network watcher or underlay during
+shutdown is logged and gives `daemon` status 1. A failure to close the mesh's
+tun is logged but does not by itself change the exit status.
 
 The daemon logs why it exits 1 at the error level, which every `--log-level`
 keeps: why it refuses to start, which part failed while it ran, stopped or undid

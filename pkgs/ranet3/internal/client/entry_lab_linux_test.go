@@ -1028,7 +1028,7 @@ func TestTUNEntryTableOutlivesAKilledNode(t *testing.T) {
 		}
 		t.Fatalf("start the node again: %v", err)
 	}
-	t.Cleanup(node.Close)
+	t.Cleanup(func() { node.Close() })
 	if passes := bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "antispoof.pass" }, 0); len(passes) != 0 {
 		t.Errorf("the start over the table a killed node left wrote it: %v", passes)
 	}

@@ -52,6 +52,11 @@ type Client struct {
 	privateKey ed25519.PrivateKey
 	speaker    *babel.Speaker
 	hub        *transport.Hub
+	closeHub   func(*transport.Hub) error
+	hubOnce    sync.Once
+	hubErr     error
+	closeOnce  sync.Once
+	closeErr   error
 	// closeUnderlay releases whatever the transport's underlay had to open,
 	// which on darwin is the selection and the watcher it shares with the
 	// network watch.
@@ -408,7 +413,7 @@ func newClientWith(cfg *config.Config, privateKey ed25519.PrivateKey, x *trustdo
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &Client{
 		Mesh: mesh, privateKey: privateKey,
-		speaker: speaker, hub: hub, closeUnderlay: closeUnderlay, underlayRoutes: routes, selection: selection, underlaySelection: hubRuntime.Selection, prepare: hubRuntime.Prepare,
+		speaker: speaker, hub: hub, closeHub: closeHub, closeUnderlay: closeUnderlay, underlayRoutes: routes, selection: selection, underlaySelection: hubRuntime.Selection, prepare: hubRuntime.Prepare,
 		host:     host,
 		sessions: sessions,
 		workers:  max(1, runtime.GOMAXPROCS(0)),
@@ -449,8 +454,8 @@ func startDecision(mesh *netstack.Mesh, cfg *config.Config) {
 
 // Run is called once, and runs until ctx ends or Close is called. It returns
 // only after peer handshakes, IKE sessions, ESP workers and Babel timers have
-// stopped, including cancellation during dialing.
-func (c *Client) Run(ctx context.Context) {
+// stopped, including cancellation during dialing, and reports shutdown failures.
+func (c *Client) Run(ctx context.Context) (err error) {
 	// Tell every peer before the sessions go, rather than leaving each of them
 	// sending ESP into an SPI we no longer accept until its own dead peer
 	// detection expires. It runs before c.cancel because a canceled session
@@ -461,7 +466,7 @@ func (c *Client) Run(ctx context.Context) {
 		c.cancel()
 	})
 	defer stop()
-	defer c.Close()
+	defer func() { err = c.Close() }()
 	if ctx.Err() != nil {
 		c.cancel()
 	}
@@ -472,9 +477,10 @@ func (c *Client) Run(ctx context.Context) {
 	<-c.ctx.Done()
 	// Done before the hub closes, so a dialer reads the session ending as
 	// this node stopping. See stopping.
-	_ = c.hub.Close()
+	_ = c.closeHubOnce()
 	c.stopDialers()
 	c.peers.Wait()
+	return nil
 }
 
 // firstDial puts the node on the mesh as up does, under reloadMu, and dials
@@ -565,17 +571,36 @@ func (c *Client) syncSpeaker() {
 	<-run.done
 }
 
+func (c *Client) closeHubOnce() error {
+	c.hubOnce.Do(func() { c.hubErr = c.closeHub(c.hub) })
+	return c.hubErr
+}
+
 // Close is idempotent and can interrupt Run.
 // The network watch closes before the underlay, so on darwin both readers of
 // the shared watcher are gone before the watcher closes.
-func (c *Client) Close() {
-	c.cancel()
-	_ = c.hub.Close()
-	if c.network != nil {
-		_ = c.network.Close()
-	}
-	c.closeUnderlay()
-	c.Mesh.Close()
+func (c *Client) Close() error {
+	c.closeOnce.Do(func() {
+		c.cancel()
+		hubErr := c.closeHubOnce()
+		var watchErr error
+		if c.network != nil {
+			watchErr = c.network.Close()
+		}
+		underlayErr := c.closeUnderlay()
+		c.Mesh.Close()
+		if hubErr != nil {
+			hubErr = fmt.Errorf("transport: close hub: %w", hubErr)
+		}
+		if watchErr != nil {
+			watchErr = fmt.Errorf("network: close watch: %w", watchErr)
+		}
+		if underlayErr != nil {
+			underlayErr = fmt.Errorf("underlay: close: %w", underlayErr)
+		}
+		c.closeErr = errors.Join(hubErr, watchErr, underlayErr)
+	})
+	return c.closeErr
 }
 
 // SetExit hands the node and the mesh the exit the command built, before the
