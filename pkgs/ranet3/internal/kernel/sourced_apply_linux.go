@@ -97,7 +97,7 @@ func (p *netlinkPlatform) standSourced(r *Reconciler, network passNetwork) error
 	}
 	sources := r.table.sourcedSources(func() NetworkState { return network.network }, r.rt.Announced)
 	pairs := len(key.To) * len(sources)
-	if !p.sourcedStarted && (len(key.To) > sourcedPairLimit || pairs > sourcedPairLimit) {
+	if (r.trigger == "enable" || !p.sourcedStarted) && (len(key.To) > sourcedPairLimit || pairs > sourcedPairLimit) {
 		return sourcedCapacityError(len(key.To), pairs)
 	}
 	v := sourcedRuleView{p: p}

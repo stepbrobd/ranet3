@@ -1639,6 +1639,9 @@ func (r *Reconciler) reconcile() (err error) {
 		if err := preflight.preflightSourcedOccupancy(r.table, r.rt.Interface); err != nil {
 			return err
 		}
+		if err := r.table.refuseSourcedCapacity(r.rt.Network, r.rt.Announced); err != nil {
+			return err
+		}
 	}
 	// Sampled once for the whole pass, before any of the steps: a route
 	// installed under one answer and withdrawn under another would leave the
