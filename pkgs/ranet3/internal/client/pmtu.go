@@ -10,6 +10,7 @@ import (
 	"math"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"ranet3.com/pkgs/ranet3/esp"
@@ -98,10 +99,12 @@ type pathProbe struct {
 	// attempts counts its attempts
 	// they hold the search's last attempts nonces
 	attempts int
-	// until is when its last attempt counts as lost
-	until time.Time
-	// out says its last attempt left
-	out bool
+	// until starts when the transport accepts the packet, not when it queues
+	// out says the last attempt was accepted by the transport
+	// pending holds a queued packet awaiting its transport outcome
+	until   time.Time
+	out     bool
+	pending bool
 }
 
 // probeOutcome is how one attempt ended
@@ -175,8 +178,33 @@ func (s *pathSearch) expired(now time.Time) {
 	}
 }
 
+// sent starts the loss clock when the transport accepts the current attempt.
+func (s *pathSearch) sent(nonce uint16, at time.Time) {
+	if !s.probe.pending || s.nonce != nonce {
+		return
+	}
+	s.probe.pending = false
+	s.probe.out = true
+	s.probe.until = at.Add(s.timeout)
+}
+
+// failed returns a queued attempt to the search without counting a path loss.
+func (s *pathSearch) failed(nonce uint16, now time.Time) {
+	if s.probe.pending && s.nonce == nonce {
+		s.unsent(now)
+	}
+}
+
+// tooBig excludes a size the transport refused without a route MTU report
+func (s *pathSearch) tooBig(nonce uint16, now time.Time) {
+	if s.probe.pending && s.nonce == nonce {
+		s.lostProbe(now)
+	}
+}
+
 // unsent takes back an attempt that never left, which goes again a probe timeout later
 func (s *pathSearch) unsent(now time.Time) {
+	s.probe.pending = false
 	s.nonce--
 	s.probe.attempts--
 	s.probe.until = now.Add(s.timeout)
@@ -371,7 +399,7 @@ func (s *pathSearch) relinked(link int, now time.Time) {
 type pathDriver struct {
 	mux    *transport.Mux
 	peer   *netstack.Peer
-	probe  func(peer *netstack.Peer, size int, nonce uint16) error
+	probe  func(peer *netstack.Peer, size int, nonce uint16, complete func(error)) error
 	events *events.Bus
 	totals *probeTotals
 	// steering is the steering table in force at the session's start or the one a reload last handed it, whose longest segment list a steered 1280-byte packet carries
@@ -390,13 +418,25 @@ type pathDriver struct {
 	steeredShort bool
 	// timeout and interval are the search's, how long a probe waits for its Ack and how often a settled search confirms its budget
 	timeout, interval time.Duration
-	acks              chan uint16
-	reports           chan *transport.PathMTUError
-	nudges            chan struct{}
+	// probeResult keeps the newest transport completion without blocking its sender
+	probeMu     sync.Mutex
+	probeResult probeCompletion
+	probeSerial uint64
+	accepted    atomic.Uint64
+	acks        chan uint16
+	reports     chan *transport.PathMTUError
+	nudges      chan struct{}
 	// link holds the link.mtu and the steering table a reload handed the session that the search has not taken yet, nil for none
 	link atomic.Pointer[sessionLink]
 	// moved and reconfirm are an endpoint change and a confirmation the search has not taken yet
 	moved, reconfirm atomic.Bool
+}
+
+type probeCompletion struct {
+	serial uint64
+	nonce  uint16
+	at     time.Time
+	err    error
 }
 
 // sessionLink holds the link.mtu a reload stored and the steering table in force after it, which the reload hands each live session
@@ -421,7 +461,7 @@ type probeTotals struct{ acked, lost atomic.Uint64 }
 // totals counts its attempts with every other session's
 // timeout is how long one waits for its Ack
 // interval is how often a settled search confirms its budget
-func newPathDriver(mux *transport.Mux, probe func(peer *netstack.Peer, size int, nonce uint16) error, bus *events.Bus, totals *probeTotals, timeout, interval time.Duration) *pathDriver {
+func newPathDriver(mux *transport.Mux, probe func(peer *netstack.Peer, size int, nonce uint16, complete func(error)) error, bus *events.Bus, totals *probeTotals, timeout, interval time.Duration) *pathDriver {
 	return &pathDriver{mux: mux, probe: probe, events: bus, totals: totals, timeout: timeout, interval: interval,
 		acks: make(chan uint16, maxProbes), reports: make(chan *transport.PathMTUError, 1), nudges: make(chan struct{}, 1)}
 }
@@ -475,6 +515,10 @@ func (d *pathDriver) serve(results <-chan sessionResult) sessionResult {
 	defer timer.Stop()
 	// the start carries the session's first budget, which no event reports
 	d.apply(pathSearch{phase: confirming, budget: d.search.budget}, now, timer)
+	timerC := (<-chan time.Time)(timer.C)
+	if d.search.probe.pending {
+		timerC = nil
+	}
 	d.mu.Unlock()
 	for {
 		var event func(now time.Time)
@@ -492,13 +536,17 @@ func (d *pathDriver) serve(results <-chan sessionResult) sessionResult {
 			}
 		case <-d.nudges:
 			event = d.nudged
-		case <-timer.C:
+		case <-timerC:
 			event = func(now time.Time) { d.search.timer(now, d.peer.TakeSent(), d.reread) }
 		}
 		d.mu.Lock()
 		before, now := d.search, time.Now()
 		event(now)
 		d.apply(before, now, timer)
+		timerC = timer.C
+		if d.search.probe.pending {
+			timerC = nil
+		}
 		d.mu.Unlock()
 	}
 }
@@ -517,6 +565,20 @@ func (d *pathDriver) nudged(now time.Time) {
 	}
 	if d.reconfirm.Swap(false) {
 		d.search.reconfirm(d.reread(), now)
+	}
+	d.probeMu.Lock()
+	completed := d.probeResult
+	d.probeResult = probeCompletion{}
+	d.probeMu.Unlock()
+	if completed.serial != 0 && completed.serial == d.probeSerial {
+		switch {
+		case errors.Is(completed.err, syscall.EMSGSIZE):
+			d.search.tooBig(completed.nonce, now)
+		case completed.err != nil:
+			d.search.failed(completed.nonce, now)
+		default:
+			d.search.sent(completed.nonce, completed.at)
+		}
 	}
 }
 
@@ -556,17 +618,37 @@ func (d *pathDriver) apply(before pathSearch, now time.Time, timer *time.Timer) 
 	}
 	if s.send {
 		s.send = false
-		// a probe a fragmenting family carries measures nothing, and it waits for the family to send with DF again
-		if !d.mux.DontFragment() || d.probe(d.peer, s.probe.size, s.nonce) != nil {
+		// a fragmenting family cannot prove an unfragmented size
+		if !d.mux.DontFragment() {
 			s.unsent(now)
 		} else {
-			s.probe.out = true
-			s.tally.sent++
+			d.probeSerial++
+			serial, nonce := d.probeSerial, s.nonce
+			if err := d.probe(d.peer, s.probe.size, nonce, func(err error) {
+				d.probeMu.Lock()
+				if serial >= d.probeResult.serial {
+					d.probeResult = probeCompletion{serial: serial, nonce: nonce, at: time.Now(), err: err}
+				}
+				d.probeMu.Unlock()
+				if err == nil {
+					d.accepted.Add(1)
+				}
+				d.nudge()
+			}); err != nil {
+				s.unsent(now)
+			} else {
+				s.probe.pending = true
+			}
 		}
 	}
+	s.tally.sent += d.accepted.Swap(0)
 	d.totals.acked.Add(s.tally.acked - before.tally.acked)
 	d.totals.lost.Add(s.tally.lost - before.tally.lost)
-	timer.Reset(s.deadline().Sub(now))
+	if s.probe.pending {
+		timer.Stop()
+	} else {
+		timer.Reset(s.deadline().Sub(now))
+	}
 }
 
 // ack hands the search an Ack the speaker heard through the session, and drops it while the inbox is full
