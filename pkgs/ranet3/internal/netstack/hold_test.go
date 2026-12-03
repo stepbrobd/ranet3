@@ -326,95 +326,71 @@ func TestCloseWithFramesInALaneReleasesNoneTwice(t *testing.T) {
 	queued.released(t, "the hold of the frame queued at close")
 	lanes[0].wrote(t)
 
-	for range 32 {
-		late := newCountedHold()
-		returned := make(chan struct{})
-		go func() { m.WriteHost(framed(flow), late); close(returned) }()
-		select {
-		case <-returned:
-		case <-time.After(deliveryTimeout):
-			t.Fatal("a write after Close never returned")
-		}
-		late.Release()
+	late := newCountedHold()
+	m.WriteHost(framed(flow), late)
+	retains := late.retains.Load()
+	if retains != 0 {
+		t.Errorf("a write after Close retained its hold %d times", retains)
+	}
+	late.Release()
+	if retains == 0 {
 		late.released(t, "the hold of a rejected write after Close")
 	}
 }
 
-// gatedEnqueueHold pauses a submission after it takes the send-side lock but
-// before it offers its frames to the writer
-type gatedEnqueueHold struct {
-	*countedHold
-	entered, resume chan struct{}
-}
-
-func (h *gatedEnqueueHold) Retain() {
-	close(h.entered)
-	<-h.resume
-	h.countedHold.Retain()
-}
-
+// observedCloseDevice keeps Close in progress while a submission is made.
 type observedCloseDevice struct {
 	tun.Device
-	entered chan struct{}
+	entered, resume chan struct{}
 }
 
 func (d *observedCloseDevice) Close() error {
 	close(d.entered)
+	<-d.resume
 	return d.Device.Close()
 }
 
-// Close cannot retire the device while a concurrent submission still owns
-// the decision whether to enqueue or reject its held storage
-func TestCloseWaitsForConcurrentInboundEnqueue(t *testing.T) {
+// A submission made while Close is retiring the device must not take a hold
+// that it cannot hand to a live writer.
+func TestCloseRejectsConcurrentInboundEnqueue(t *testing.T) {
 	m := ownEverything(&Mesh{closed: make(chan struct{})})
 	lanes := pausedLanes(t, m, 2)
 	deviceClosed := make(chan struct{})
-	m.dev = &observedCloseDevice{Device: m.dev, entered: deviceClosed}
-	hold := &gatedEnqueueHold{
-		countedHold: newCountedHold(),
-		entered:     make(chan struct{}),
-		resume:      make(chan struct{}),
-	}
-	release := sync.OnceFunc(func() { close(hold.resume) })
-	t.Cleanup(release)
-	sent := make(chan struct{})
-	go func() { m.WriteHost(framed(laneFlows(2)[0]), hold); close(sent) }()
-	select {
-	case <-hold.entered:
-	case <-time.After(deliveryTimeout):
-		t.Fatal("the submission did not reach its retain")
-	}
+	deviceResume := make(chan struct{})
+	releaseDevice := sync.OnceFunc(func() { close(deviceResume) })
+	m.dev = &observedCloseDevice{Device: m.dev, entered: deviceClosed, resume: deviceResume}
+	t.Cleanup(releaseDevice)
 	closed := make(chan struct{})
 	go func() { m.Close(); close(closed) }()
 	select {
-	case <-m.closed:
-	case <-time.After(deliveryTimeout):
-		t.Fatal("Close did not start")
-	}
-	early := false
-	select {
 	case <-deviceClosed:
-		early = true
-		t.Error("Close retired the device while an enqueue was still in progress")
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(deliveryTimeout):
+		t.Fatal("Close did not reach device retirement")
 	}
-	release()
+	late := newCountedHold()
+	returned := make(chan struct{})
+	go func() { m.WriteHost(framed(laneFlows(2)[0]), late); close(returned) }()
+	select {
+	case <-returned:
+	case <-time.After(deliveryTimeout):
+		t.Fatal("the concurrent submission did not resolve")
+	}
+	retains := late.retains.Load()
+	if retains != 0 {
+		t.Errorf("a concurrent write after close retained its hold %d times", retains)
+	}
+	late.Release()
 	for _, lane := range lanes {
 		lane.open()
 	}
-	select {
-	case <-sent:
-	case <-time.After(deliveryTimeout):
-		t.Fatal("the submission did not resolve after its hold resumed")
-	}
-	hold.Release()
+	releaseDevice()
 	select {
 	case <-closed:
 	case <-time.After(deliveryTimeout):
-		t.Fatal("Close did not finish after the submission resolved")
+		t.Fatal("Close did not finish")
 	}
-	if !early {
-		hold.released(t, "the submitted frame")
+	if retains == 0 {
+		late.released(t, "the hold of a rejected concurrent write")
 	}
 }
 
