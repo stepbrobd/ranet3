@@ -90,6 +90,9 @@ func (t RekeyTiming) validate() error {
 	if t.RekeyMargin < 0 || t.RekeyJitter < 0 {
 		return fmt.Errorf("ike: rekey margin and jitter must be nonnegative")
 	}
+	if t.RekeyMargin == 0 && (t.ChildRekeyInterval > 0 || t.IKERekeyInterval > 0) {
+		return fmt.Errorf("ike: rekey margin must be positive when an interval is enabled")
+	}
 	if !validRekeyTiming(t.ChildRekeyInterval, t.RekeyMargin, t.RekeyJitter) || !validRekeyTiming(t.IKERekeyInterval, t.RekeyMargin, t.RekeyJitter) {
 		return fmt.Errorf("ike: rekey margin plus jitter must be less than each enabled interval")
 	}
@@ -102,9 +105,9 @@ func (t RekeyTiming) validate() error {
 	return nil
 }
 
-// validRekeyTiming reports whether a rekey of an SA whose lifetime is interval, run margin and up to jitter ahead of it, falls within the lifetime, which an interval of zero, with no scheduled rekey, always does
+// validRekeyTiming reports whether a rekey of an SA whose lifetime is interval, run margin and up to jitter ahead of it, falls before expiry, which an interval of zero, with no scheduled rekey, always does
 func validRekeyTiming(interval, margin, jitter time.Duration) bool {
-	return interval == 0 || (margin < interval && jitter < interval-margin)
+	return interval == 0 || (margin > 0 && margin < interval && jitter < interval-margin)
 }
 
 func interval(configured *schema.Duration, fallback time.Duration) time.Duration {

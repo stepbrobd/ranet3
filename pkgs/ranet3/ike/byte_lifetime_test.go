@@ -92,7 +92,7 @@ func TestTimeAndByteLifetimesUseTheEarlierLimit(t *testing.T) {
 func TestSpentChildSAClosesTheIKESAThoughTheSAItReplacedReportsAfterIt(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		pair := dialRefusing(t, func(cfg *PeerConfig) {
-			cfg.ChildRekeyInterval = time.Hour
+			cfg.ChildRekeyInterval, cfg.RekeyMargin = time.Hour, time.Minute
 			cfg.RekeyRetryInitial, cfg.RekeyRetryMax = time.Hour, time.Hour
 		}, func(*Session, *Session) {})
 		old := pair.initiator.Child()

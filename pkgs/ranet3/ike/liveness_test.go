@@ -3304,6 +3304,24 @@ func testRekeyTimingIsRefusedBeforeAnyPacket(t *testing.T) {
 	}
 }
 
+func TestActiveRekeyRequiresMarginAtConstruction(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		hub := listenHub(t)
+		for _, timing := range []RekeyTiming{
+			{ChildRekeyInterval: time.Hour},
+			{IKERekeyInterval: time.Hour},
+		} {
+			if _, err := InitiateContext(context.Background(), PeerConfig{Hub: hub, RemoteAddr: net.IPv4(127, 0, 0, 1), RemotePort: 500, RekeyTiming: timing}); err == nil {
+				t.Errorf("initiator accepted active timing without a margin: %+v", timing)
+			}
+			if _, err := NewResponder(ResponderConfig{Hub: hub, LocalPrivateKey: make(ed25519.PrivateKey, ed25519.PrivateKeySize), Trust: trustsNobody,
+				Local: map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4}, RekeyTiming: timing}); err == nil {
+				t.Errorf("responder accepted active timing without a margin: %+v", timing)
+			}
+		}
+	})(t)
+}
+
 // Active compares against a window of seconds, so measuring it on the wall
 // clock makes every session on the node flip together on any step larger than
 // that: a laptop waking, an NTP correction at boot, a VM resuming. A wall step

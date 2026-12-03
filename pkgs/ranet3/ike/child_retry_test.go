@@ -131,13 +131,13 @@ func TestFailedChildSAExchangeHoldsTheNextOnEveryPath(t *testing.T) {
 				}
 			}
 		}},
-		{"proactive", time.Hour, 0, refuseEveryRekey, askFailing},
+		{"proactive", time.Hour, time.Minute, refuseEveryRekey, askFailing},
 		{"proactive as the schedule falls due", time.Hour, time.Hour - scheduleDue, func(t *testing.T, _, responder *Session) func() {
 			// the answer comes once the schedule has fallen due behind the rekey asked for, which the schedule then finds running
 			held := time.Now().Add(scheduleDue + quietPeriod)
 			return refuseInstalls(responder, held)
 		}, askFailing},
-		{"replacement", time.Hour, 0, func(t *testing.T, initiator, responder *Session) func() {
+		{"replacement", time.Hour, time.Minute, func(t *testing.T, initiator, responder *Session) func() {
 			// as RFC 7296 section 1.4.1 lets the peer do, it deleted the Child SA and kept the IKE SA, so the next exchange makes a new one
 			for _, end := range []*Session{initiator, responder} {
 				if _, err := end.deleteChildren([]uint32{end.child.RemoteSPI}); err != nil {
@@ -376,7 +376,7 @@ func TestPeerRekeyAtTheInstantOfTheSAItReplacedDropsTheRetry(t *testing.T) {
 func testPeerRekeyAtTheInstantOfTheSAItReplacedDropsTheRetry(t *testing.T) {
 	var allow func()
 	pair := dialRefusing(t, func(cfg *PeerConfig) {
-		cfg.ChildRekeyInterval, cfg.RekeyMargin = time.Hour, 0
+		cfg.ChildRekeyInterval, cfg.RekeyMargin = time.Hour, time.Minute
 		cfg.RekeyRetryInitial, cfg.RekeyRetryMax = retryDelay, retryDelay
 	}, func(initiator, responder *Session) {
 		initiator.rekeyJitterSource = unjittered
@@ -411,7 +411,7 @@ func TestPeerRekeyDropsTheRetryOfTheSAItReplacedWithOrWithoutAnInterval(t *testi
 		t.Run(tc.name, bubble.Run(func(t *testing.T) {
 			var allow func()
 			pair := dialRefusing(t, func(cfg *PeerConfig) {
-				cfg.ChildRekeyInterval, cfg.RekeyMargin = tc.interval, 0
+				cfg.ChildRekeyInterval, cfg.RekeyMargin = tc.interval, time.Minute
 				cfg.RekeyRetryInitial, cfg.RekeyRetryMax = retryDelay, retryDelay
 			}, func(initiator, responder *Session) {
 				initiator.rekeyJitterSource = unjittered
@@ -450,7 +450,7 @@ func TestRefusedRekeyOfThePeersSAIsRetriedWithOrWithoutAnInterval(t *testing.T) 
 	} {
 		t.Run(tc.name, bubble.Run(func(t *testing.T) {
 			pair := dialRefusing(t, func(cfg *PeerConfig) {
-				cfg.ChildRekeyInterval, cfg.RekeyMargin = tc.interval, 0
+				cfg.ChildRekeyInterval, cfg.RekeyMargin = tc.interval, time.Minute
 				cfg.RekeyRetryInitial, cfg.RekeyRetryMax = retryDelay, retryDelay
 			}, func(initiator, responder *Session) {
 				initiator.rekeyJitterSource = unjittered

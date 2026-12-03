@@ -109,7 +109,7 @@ func TestRefusedDrawAfterAChildSARekeyDeletesTheIKESA(t *testing.T) {
 }
 
 func testRefusedDrawAfterAChildSARekeyDeletesTheIKESA(t *testing.T) {
-	pair := dialRefusing(t, func(cfg *PeerConfig) { cfg.ChildRekeyInterval = time.Hour }, func(initiator, _ *Session) {
+	pair := dialRefusing(t, func(cfg *PeerConfig) { cfg.ChildRekeyInterval, cfg.RekeyMargin = time.Hour, time.Minute }, func(initiator, _ *Session) {
 		initiator.rekeyJitterSource = failingDraws(1)
 	})
 	if err := pair.initiator.RekeyChildProactively(); err != nil {
@@ -206,6 +206,7 @@ func TestRefusedDrawForAnUnlistedSADeletesTheIKESA(t *testing.T) {
 			listed.Store(&Suites{})
 			pair := dialRefusing(t, func(cfg *PeerConfig) {
 				cfg.IKERekeyInterval = time.Hour
+				cfg.RekeyMargin = time.Minute
 				cfg.Suites = func() Suites { return *listed.Load() }
 			}, func(initiator, _ *Session) {
 				initiator.rekeyJitterSource = failingDraws(1)
