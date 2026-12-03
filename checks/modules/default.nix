@@ -141,9 +141,21 @@ let
           printf 'firewall entries unavailable\n'
           exit 0
         fi
+        if [ "''${RANET3_LIST_INDENTED:-no}" = yes ]; then
+          printf 'ALF: total number of apps = 0\n  bogus\n'
+          exit 0
+        fi
+        if [ "''${RANET3_LIST_EMPTY:-no}" = yes ]; then
+          printf 'ALF: total number of apps = 0\n\n'
+          exit 0
+        fi
         awk '{ apps[NR] = $0 } END {
           print "ALF: total number of apps = " NR
-          for (i = 1; i <= NR; i++) print i " : " apps[i]
+          for (i = 1; i <= NR; i++) {
+            print i " : " apps[i]
+            if (ENVIRON["RANET3_LIST_NO_STATUS"] != "yes")
+              print "             (Allow incoming connections)"
+          }
         }' "$RANET3_ROOT/apps"
         ;;
       --add)
@@ -409,6 +421,13 @@ runCommand "ranet3-modules"
     activate "the control socket moved" ${activation darwinMoved} B yes no 0 1 config-b
     holds "the reload with the control socket moved" "$(cat root/calls)" "ranet3 reload --control /var/run/ranet3/moved.sock"
 
+    mkdir firewall-empty
+    export RANET3_ROOT=$PWD/firewall-empty
+    : > "$RANET3_ROOT/apps"
+    RANET3_LIST_EMPTY=yes "$firewallOldScript"
+    same "empty firewall listing allows activation" "$(cat "$RANET3_ROOT/apps")" "$firewallOldApp"
+    same "empty firewall listing records custody" "$(cat "$RANET3_ROOT/owned")" "$firewallOldApp"
+
     mkdir firewall-root
     export RANET3_ROOT=$PWD/firewall-root
     printf '%s\n%s\n' "$foreignApp" "$priorApp" > "$RANET3_ROOT/apps"
@@ -443,6 +462,22 @@ runCommand "ranet3-modules"
     same "a malformed successful listing has no writes" "$(cat "$RANET3_ROOT/firewall-calls")" "$(cat "$RANET3_ROOT/before-failure")"
     same "a malformed successful listing keeps custody" "$(cat "$RANET3_ROOT/owned")" "$firewallNextApp"
     same "a malformed successful listing keeps all entries" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s\n%s' "$foreignApp" "$priorApp" "$firewallNextApp")"
+
+    if RANET3_LIST_INDENTED=yes "$firewallOldScript"; then
+      echo "the indented malformed firewall listing let activation continue" >&2
+      failed=1
+    fi
+    same "an indented malformed listing has no writes" "$(cat "$RANET3_ROOT/firewall-calls")" "$(cat "$RANET3_ROOT/before-failure")"
+    same "an indented malformed listing keeps custody" "$(cat "$RANET3_ROOT/owned")" "$firewallNextApp"
+    same "an indented malformed listing keeps all entries" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s\n%s' "$foreignApp" "$priorApp" "$firewallNextApp")"
+
+    if RANET3_LIST_NO_STATUS=yes "$firewallOldScript"; then
+      echo "the status-free firewall listing let activation continue" >&2
+      failed=1
+    fi
+    same "a status-free listing has no writes" "$(cat "$RANET3_ROOT/firewall-calls")" "$(cat "$RANET3_ROOT/before-failure")"
+    same "a status-free listing keeps custody" "$(cat "$RANET3_ROOT/owned")" "$firewallNextApp"
+    same "a status-free listing keeps all entries" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s\n%s' "$foreignApp" "$priorApp" "$firewallNextApp")"
 
     # networkd <case> <settings> <want>
     networkd() {
