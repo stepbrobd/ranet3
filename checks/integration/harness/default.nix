@@ -2188,7 +2188,7 @@ testers.runNixOSTest {
                 assert took, "the gateway dropped no IKE while the transfer was running"
                 at_loss = transfer_bytes()
                 assert at_loss > before_bytes, "the transfer sent no bytes during the IKE drop"
-                deadline = time.monotonic() + 4
+                deadline = time.monotonic() + timeout.total_seconds()
                 after_hold = at_loss
                 while after_hold <= at_loss and time.monotonic() < deadline:
                     client.succeed("systemctl is-active --quiet iperf-under-ike-loss.service")
