@@ -26,13 +26,7 @@ func (id Identity) DN() ([]byte, error) {
 	if id.serial == "" {
 		return nil, fmt.Errorf("identity: %q names no endpoint, and only an endpoint goes on the wire", id.String())
 	}
-	if err := checkDNValue(id.organization, 0x0c); err != nil {
-		return nil, err
-	}
-	if err := checkDNValue(id.name, 0x0c); err != nil {
-		return nil, err
-	}
-	if err := checkDNValue(id.serial, 0x13); err != nil {
+	if err := id.ValidateDN(); err != nil {
 		return nil, err
 	}
 	atv := func(oid, value []byte) []byte { return derSequence(oid, value) }
@@ -42,6 +36,21 @@ func (id Identity) DN() ([]byte, error) {
 		rdn(atv(oidCommonName, derUTF8String(id.name))),
 		rdn(atv(oidSerialNumber, derPrintableString(id.serial))),
 	), nil
+}
+
+// ValidateDN checks the parts a node or endpoint contributes to a wire DN.
+// A node has no serial, but its endpoints must be encodable.
+func (id Identity) ValidateDN() error {
+	if err := checkDNValue(id.organization, 0x0c); err != nil {
+		return err
+	}
+	if err := checkDNValue(id.name, 0x0c); err != nil {
+		return err
+	}
+	if id.serial != "" {
+		return checkDNValue(id.serial, 0x13)
+	}
+	return nil
 }
 
 // FromDN reads an endpoint from an RDNSequence of exactly the three single-valued RDNs O, CN and serialNumber, in any order, each once

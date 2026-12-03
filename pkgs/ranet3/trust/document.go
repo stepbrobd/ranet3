@@ -44,6 +44,9 @@ func (d Document) Validate() error {
 		if err != nil || id.String() != node.Name || id.Node() != id {
 			return fmt.Errorf("trust: invalid canonical node name %q", node.Name)
 		}
+		if err := id.ValidateDN(); err != nil {
+			return fmt.Errorf("trust: node name %q: %w", node.Name, err)
+		}
 		folded := strings.ToLower(node.Name)
 		if names[folded] {
 			return fmt.Errorf("trust: duplicate node name %q under ASCII case folding", node.Name)
@@ -65,7 +68,7 @@ func (d Document) Validate() error {
 		}
 		var endpointNames map[string]bool
 		for _, endpoint := range node.Endpoints {
-			if err := endpoint.validate(); err != nil {
+			if err := endpoint.validate(id); err != nil {
 				return fmt.Errorf("trust: node %q: %w", node.Name, err)
 			}
 			if endpoint.ID != nil {
@@ -83,7 +86,7 @@ func (d Document) Validate() error {
 	return nil
 }
 
-func (e Endpoint) validate() error {
+func (e Endpoint) validate(node identity.Identity) error {
 	if e.Family != "ip4" && e.Family != "ip6" {
 		return fmt.Errorf("trust: invalid endpoint family %q", e.Family)
 	}
@@ -91,20 +94,14 @@ func (e Endpoint) validate() error {
 		return fmt.Errorf("trust: invalid endpoint port %d", e.Port)
 	}
 	if e.ID != nil {
-		if len(*e.ID) == 0 || len(*e.ID) > 64 {
+		if *e.ID == "" {
 			return fmt.Errorf("trust: invalid endpoint id %q", *e.ID)
 		}
-		if err := printable(*e.ID); err != nil {
-			return err
+		if err := node.At(*e.ID).ValidateDN(); err != nil {
+			return fmt.Errorf("trust: endpoint id %q: %w", *e.ID, err)
 		}
 		if (*e.ID)[0] == ' ' || (*e.ID)[len(*e.ID)-1] == ' ' || strings.Contains(*e.ID, "  ") {
 			return fmt.Errorf("trust: invalid spaces in endpoint id %q", *e.ID)
-		}
-		for i := range len(*e.ID) {
-			c := (*e.ID)[i]
-			if !('a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.ContainsRune(" '()+,-./:=?", rune(c))) {
-				return fmt.Errorf("trust: invalid PrintableString endpoint id %q", *e.ID)
-			}
 		}
 	}
 	if e.Address != nil {

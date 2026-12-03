@@ -565,6 +565,41 @@ func TestNodeFactsAreRefusedWhenTheyCannotBeActedOn(t *testing.T) {
 	}
 }
 
+func TestConfigRejectsEndpointsWithoutARepresentableDN(t *testing.T) {
+	for _, tc := range []struct {
+		name, node, serial, refused string
+	}{
+		{"ordinary", "example/laptop", "0", ""},
+		{"organization at limit", strings.Repeat("a", 64) + "/laptop", "0", ""},
+		{"name at limit", "example/" + strings.Repeat("n", 64), "0", ""},
+		{"serial at limit", "example/laptop", strings.Repeat("1", 64), ""},
+		{"organization past limit", strings.Repeat("a", 65) + "/laptop", "0", "config: node"},
+		{"name past limit", "example/" + strings.Repeat("n", 65), "0", "config: node"},
+		{"serial past limit", "example/laptop", strings.Repeat("1", 65), "config: link.endpoints serial"},
+		{"serial outside PrintableString", "example/laptop", "a@b", "config: link.endpoints serial"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := strings.Replace(nodeYAML, "example/laptop", tc.node, 1)
+			body = strings.Replace(body, `serial: "0"`, `serial: "`+tc.serial+`"`, 1)
+			cfg, err := loadYAML(t, body)
+			if tc.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refused) {
+					t.Fatalf("load returned %v, want refusal naming %s", err, tc.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, endpoint := range cfg.LocalEndpoints() {
+				if _, err := endpoint.DN(); err != nil {
+					t.Fatalf("loaded endpoint has no DN: %v", err)
+				}
+			}
+		})
+	}
+}
+
 // node and each dial.to entry are written as their text under either decoder, and dial.to takes a node and an endpoint of another
 func TestNodeAndPeersReadAsIdentities(t *testing.T) {
 	want := []identity.Identity{identity.MustParse("example/gateway"), identity.MustParse("other/relay:1")}

@@ -14,7 +14,7 @@ import (
 var signedLengthBoundaries = [...]int{255, 256, 65535, 65536, 16777215, 16777216}
 
 // payloadAtLength uses valid document fields and real endpoint records, not
-// arbitrary padding outside the signed document. Node text fills the remainder.
+// arbitrary padding outside the signed document.
 func payloadAtLength(t *testing.T, size int) (Payload, []byte) {
 	t.Helper()
 	endpoints := max(0, (size-1024)/8)
@@ -37,6 +37,22 @@ func payloadAtLength(t *testing.T, size int) (Payload, []byte) {
 	if len(body) >= size {
 		t.Fatalf("base payload of %d bytes leaves no room to reach %d", len(body), size)
 	}
+	if len(payload.Document.Nodes[0].Endpoints) == 0 {
+		payload.Document.Nodes[0].Endpoints = append(payload.Document.Nodes[0].Endpoints, Endpoint{Family: "ip4", Port: 1})
+		body, err = encodePayload(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; len(body) < size-62; i++ {
+		length := min(200, size-len(body)-62)
+		address := hostPadding(length)
+		payload.Document.Nodes[0].Endpoints[i].Address = &address
+		body, err = encodePayload(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	first := &payload.Document.Nodes[0].Name
 	*first += strings.Repeat("x", size-len(body))
 	body, err = encodePayload(payload)
@@ -53,6 +69,17 @@ func payloadAtLength(t *testing.T, size int) (Payload, []byte) {
 		t.Fatalf("payload length %d, want %d: %v", len(body), size, err)
 	}
 	return payload, body
+}
+
+func hostPadding(length int) string {
+	var labels []string
+	for length > 63 {
+		part := min(63, length-2)
+		labels = append(labels, strings.Repeat("a", part))
+		length -= part + 1
+	}
+	labels = append(labels, strings.Repeat("a", length))
+	return strings.Join(labels, ".")
 }
 
 func TestSignedByteStringWidthBoundaries(t *testing.T) {

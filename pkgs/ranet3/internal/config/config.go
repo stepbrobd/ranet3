@@ -813,6 +813,11 @@ func (c *Config) validateNode() error {
 		return errors.New("config: node is required")
 	case c.Node.Node() != c.Node:
 		return fmt.Errorf("config: node %s names an endpoint rather than the node, whose endpoints link.endpoints lists", c.Node)
+	}
+	if err := c.Node.ValidateDN(); err != nil {
+		return fmt.Errorf("config: node: %w", err)
+	}
+	switch {
 	case c.Link.Port == 0:
 		return errors.New("config: link.port is required")
 	case c.Link.Port == 500:
@@ -841,6 +846,9 @@ func (c *Config) validateNode() error {
 	for _, endpoint := range c.Link.Endpoints {
 		if endpoint.Serial == "" || (endpoint.Family != "ip4" && endpoint.Family != "ip6") {
 			return errors.New("config: link.endpoints entries require serial and family (ip4 or ip6)")
+		}
+		if err := c.Node.At(endpoint.Serial).ValidateDN(); err != nil {
+			return fmt.Errorf("config: link.endpoints serial %q: %w", endpoint.Serial, err)
 		}
 		if _, exists := serials[endpoint.Serial]; exists {
 			return fmt.Errorf("config: duplicate link.endpoints serial %q", endpoint.Serial)

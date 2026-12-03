@@ -830,8 +830,9 @@ func block[T any](tc hegel.TestCase, blocks presence, capability hegel.Generator
 // nodes draws what a configuration says about the node itself, auth.aliases
 // half the time and every capability block left out.
 func nodes() hegel.Generator[Config] {
+	serials := textOf("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 '()+,-./:=?", 12)
 	endpoint := hegel.Composite(func(tc hegel.TestCase) Endpoint {
-		return Endpoint{Serial: hegel.Draw(tc, names()), Family: hegel.Draw(tc, hegel.SampledFrom([]string{"ip4", "ip6"}))}
+		return Endpoint{Serial: hegel.Draw(tc, serials), Family: hegel.Draw(tc, hegel.SampledFrom([]string{"ip4", "ip6"}))}
 	})
 	return hegel.Composite(func(tc hegel.TestCase) Config {
 		c := Config{

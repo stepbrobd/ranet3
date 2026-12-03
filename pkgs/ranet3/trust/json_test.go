@@ -11,9 +11,12 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/base64"
+	"fmt"
 	"math/big"
 	"strings"
 	"testing"
+
+	"ranet3.com/pkgs/ranet3/identity"
 )
 
 func TestDocumentJSON(t *testing.T) {
@@ -68,6 +71,44 @@ func TestDocumentJSONRefusals(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if document, err := ReadJSON([]byte(text)); err == nil {
 				t.Fatalf("accepted %+v from %q", document, text)
+			}
+		})
+	}
+}
+
+func TestDocumentRejectsIndexedEndpointsWithoutARepresentableDN(t *testing.T) {
+	key := indexKey(t)
+	for _, tc := range []struct {
+		name, node, refused string
+	}{
+		{"ordinary", "example/gateway", ""},
+		{"organization at limit", strings.Repeat("a", 64) + "/gateway", ""},
+		{"name at limit", "example/" + strings.Repeat("n", 64), ""},
+		{"organization past limit", strings.Repeat("a", 65) + "/gateway", "trust: node name"},
+		{"name past limit", "example/" + strings.Repeat("n", 65), "trust: node name"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Appendf(nil, `{"nodes":[{"endpoints":[{"family":"ip4","id":"1","port":1}],"key":%q,"name":%q}]}`, key, tc.node)
+			document, err := ReadJSON(body)
+			if tc.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refused) {
+					t.Fatalf("load returned %v, want refusal naming %s", err, tc.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			index, err := NewIndex(document)
+			if err != nil {
+				t.Fatal(err)
+			}
+			targets := index.Targets(index.Nodes()[0])
+			if len(targets) != 1 {
+				t.Fatalf("indexed %d targets, want one", len(targets))
+			}
+			if _, err := targets[0].ID.DN(); err != nil {
+				t.Fatalf("indexed endpoint has no DN: %v", err)
 			}
 		})
 	}
@@ -172,7 +213,7 @@ func TestEndpointIDProfile(t *testing.T) {
 	} {
 		t.Run(test.id, func(t *testing.T) {
 			e := Endpoint{Family: "ip4", Port: 1, ID: new(test.id)}
-			if err := e.validate(); (err == nil) != test.want {
+			if err := e.validate(identity.MustParse("example/node")); (err == nil) != test.want {
 				t.Fatalf("endpoint id %q: error %v, want valid %v", test.id, err, test.want)
 			}
 		})
@@ -203,7 +244,7 @@ func TestEndpointAddressProfile(t *testing.T) {
 	} {
 		t.Run(test.address, func(t *testing.T) {
 			e := Endpoint{Family: test.family, Port: 13000, Address: new(test.address)}
-			if err := e.validate(); (err == nil) != test.valid {
+			if err := e.validate(identity.MustParse("example/node")); (err == nil) != test.valid {
 				t.Fatalf("address %q, family %q: error %v, want valid %v", test.address, test.family, err, test.valid)
 			}
 		})
