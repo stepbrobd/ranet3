@@ -126,7 +126,24 @@ in
         echo "ranet3: could not list the firewall entries" >&2
         exit 1
       fi
-      ranet3_entries=$(printf '%s\n' "$ranet3_listing" | sed -n 's|^.*\(${builtins.storeDir}/[^/ ]*/bin/${baseNameOf ranet3}\).*$|\1|p')
+      if ! printf '%s\n' "$ranet3_listing" | awk '
+        /^ALF: total number of apps = [0-9]+$/ {
+          if (seen) exit 1
+          seen = 1
+          total = $NF
+          next
+        }
+        /^[0-9]+ : \// {
+          if (!seen || $1 != ++listed) exit 1
+          next
+        }
+        /^[^[:space:]]/ { exit 1 }
+        END { if (!seen || listed != total) exit 1 }
+      '; then
+        echo "ranet3: could not parse the firewall entries" >&2
+        exit 1
+      fi
+      ranet3_entries=$(printf '%s\n' "$ranet3_listing" | sed -n 's|^[0-9][0-9]* : \(${builtins.storeDir}/[^/ ]*/bin/${baseNameOf ranet3}\)[[:space:]]*$|\1|p')
       if printf '%s\n' "$ranet3_entries" | grep -Fxq "$ranet3_app"; then
         if [ ! -f "$ranet3_record" ] || ! grep -Fxq "$ranet3_app" "$ranet3_record"; then
           echo "ranet3: the firewall entry already exists without custody" >&2

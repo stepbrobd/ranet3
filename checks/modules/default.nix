@@ -137,7 +137,14 @@ let
           head -n 1 "$RANET3_ROOT/apps"
           exit 7
         fi
-        cat "$RANET3_ROOT/apps"
+        if [ "''${RANET3_LIST_MALFORMED:-no}" = yes ]; then
+          printf 'firewall entries unavailable\n'
+          exit 0
+        fi
+        awk '{ apps[NR] = $0 } END {
+          print "ALF: total number of apps = " NR
+          for (i = 1; i <= NR; i++) print i " : " apps[i]
+        }' "$RANET3_ROOT/apps"
         ;;
       --add)
         echo "$2" >> "$RANET3_ROOT/apps"
@@ -428,6 +435,14 @@ runCommand "ranet3-modules"
     same "a partial firewall listing has no writes" "$(cat "$RANET3_ROOT/firewall-calls")" "$(cat "$RANET3_ROOT/before-failure")"
     same "a partial firewall listing keeps custody" "$(cat "$RANET3_ROOT/owned")" "$firewallNextApp"
     same "a partial firewall listing keeps all entries" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s\n%s' "$foreignApp" "$priorApp" "$firewallNextApp")"
+
+    if RANET3_LIST_MALFORMED=yes "$firewallOldScript"; then
+      echo "the malformed successful firewall listing let activation continue" >&2
+      failed=1
+    fi
+    same "a malformed successful listing has no writes" "$(cat "$RANET3_ROOT/firewall-calls")" "$(cat "$RANET3_ROOT/before-failure")"
+    same "a malformed successful listing keeps custody" "$(cat "$RANET3_ROOT/owned")" "$firewallNextApp"
+    same "a malformed successful listing keeps all entries" "$(cat "$RANET3_ROOT/apps")" "$(printf '%s\n%s\n%s' "$foreignApp" "$priorApp" "$firewallNextApp")"
 
     # networkd <case> <settings> <want>
     networkd() {
