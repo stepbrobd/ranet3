@@ -148,6 +148,79 @@ func TestAliasesValidateRefusesWhatNoHandshakeCouldUse(t *testing.T) {
 	}
 }
 
+func TestLongestAliasesFitAnIKEAuthRequestAtTheIPv4Floor(t *testing.T) {
+	client, server := identity.MustParse("testorg/client"), identity.MustParse("testorg/server:1")
+	aliases := Aliases{
+		Remote: RemoteAliases{FQDN: map[string]identity.Identity{strings.Repeat("s", 4096): server}},
+		Local:  map[string]LocalAlias{server.String(): {KeyID: strings.Repeat("ab", 4096)}},
+	}
+	if err := aliases.Validate(client); err != nil {
+		t.Fatal(err)
+	}
+	idi, err := aliases.presented(server)
+	if err != nil {
+		t.Fatal(err)
+	}
+	asking, err := aliases.Remote.naming(server)
+	if err != nil || len(asking) != 1 {
+		t.Fatalf("IDr alias: %d IDs, %v", len(asking), err)
+	}
+	suite := SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 256}
+	params, err := aeadParams(suite.EncrID, suite.EncrKeyBits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := make([]byte, params.KeyLen+params.SaltLen)
+	tsv4, tsv6 := FullRangeV4(), FullRangeV6()
+	inner := []RawPayload{
+		{Type: PayloadIDi, Body: idi},
+		{Type: PayloadIDr, Body: asking[0]},
+		{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_INITIAL_CONTACT})},
+		{Type: PayloadAUTH, Body: BuildAuth(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)), []byte("signed"))},
+		{Type: PayloadSA, Body: EncodeSA([]Proposal{espProposal([]byte{0, 0, 0, 1})})},
+		{Type: PayloadTSi, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
+		{Type: PayloadTSr, Body: EncodeTS([]TrafficSelector{tsv4, tsv6})},
+	}
+	out, err := (&ikeContext{suite: suite}).seal(key, Header{ExchangeType: IKE_AUTH, MessageID: 1}, inner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(out.whole) > 65535 {
+		t.Fatalf("the IKE_AUTH request exceeds the 16-bit encrypted payload length: %d", len(out.whole))
+	}
+	datagrams, err := out.fragments(out.capacity(floorRoom))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var queue reassembly
+	var message *opened
+	for _, raw := range datagrams {
+		if len(raw) > floorRoom {
+			t.Fatalf("fragment of %d octets exceeds the IPv4 floor's %d-octet IKE room", len(raw), floorRoom)
+		}
+		decoded, err := DecodeMessage(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		message, err = queue.take(suite, key, raw, decoded, time.Now())
+		if err != nil {
+			t.Fatalf("the receiver refused the full IKE_AUTH request: %v", err)
+		}
+	}
+	if message == nil {
+		t.Fatal("the receiver never completed the IKE_AUTH request")
+	}
+	got, err := decodeMessagePlaintext(message.innerFirst, message.plaintext)
+	if err != nil || len(got) != len(inner) {
+		t.Fatalf("the request decoded as %d payloads, %v", len(got), err)
+	}
+	for i := range inner {
+		if got[i].Type != inner[i].Type || !slices.Equal(got[i].Body, inner[i].Body) {
+			t.Fatalf("payload %d changed in transit", i)
+		}
+	}
+}
+
 // a quoted local part may hold an @, and only the domain after the last one compares without case
 func TestResolveSplitsAnEmailAddressAtItsLastAt(t *testing.T) {
 	upper, lower := identity.MustParse("acme/gw:1"), identity.MustParse("acme/gw:2")

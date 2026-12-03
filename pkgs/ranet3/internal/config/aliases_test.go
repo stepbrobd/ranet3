@@ -123,6 +123,37 @@ func TestAliasesRefusals(t *testing.T) {
 	}
 }
 
+func TestAliasLengthRefusedAtLoad(t *testing.T) {
+	for _, kind := range []struct {
+		name    string
+		written func(int) string
+	}{
+		{"fqdn", func(n int) string { return strings.Repeat("a", n) }},
+		{"keyid", func(n int) string { return strings.Repeat("ab", n) }},
+	} {
+		for _, side := range []string{"remote", "local"} {
+			for _, length := range []int{4096, 4097} {
+				t.Run(fmt.Sprintf("%s/%s/%d", side, kind.name, length), func(t *testing.T) {
+					var body string
+					if side == "remote" {
+						body = fmt.Sprintf("    remote:\n      %s:\n        ? %q\n        : example/gateway:1\n", kind.name, kind.written(length))
+					} else {
+						body = fmt.Sprintf("    local: {example/gateway: {%s: %q}}\n", kind.name, kind.written(length))
+					}
+					_, err := load(t, ".yaml", aliasesYAML(body))
+					if length == 4096 {
+						if err != nil {
+							t.Fatalf("the longest admissible %s %s was refused: %v", side, kind.name, err)
+						}
+					} else if err == nil || !strings.Contains(err.Error(), "encodes an ID longer than 4096 octets") {
+						t.Errorf("the oversized %s %s was answered with %v", side, kind.name, err)
+					}
+				})
+			}
+		}
+	}
+}
+
 // auth.aliases.local is refused on a node whose link.endpoints holds two endpoints of one family, which a peer could not tell apart by an alias
 // a node with one endpoint in each family takes it, and one with two in a family takes a table that presents nothing
 func TestLocalAliasesNeedOneEndpointInAFamily(t *testing.T) {

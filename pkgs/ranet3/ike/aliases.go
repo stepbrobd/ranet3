@@ -61,6 +61,13 @@ var aliasKinds = []aliasKind{aliasIP, aliasFQDN, aliasEmail, aliasKeyID}
 
 // parse reads an IPv4 address as ID_IPV4_ADDR and every other address, an IPv4-mapped one included, as ID_IPV6_ADDR
 func (kind aliasKind) parse(written string) (IDType, []byte, error) {
+	limit := maxAliasDataLen
+	if kind == aliasKeyID {
+		limit *= 2 // each octet is written as two hex digits
+	}
+	if kind != aliasIP && len(written) > limit {
+		return 0, nil, fmt.Errorf("encodes an ID longer than %d octets", maxAliasDataLen)
+	}
 	switch kind {
 	case aliasIP:
 		address, err := schema.ParseAddr(written)
