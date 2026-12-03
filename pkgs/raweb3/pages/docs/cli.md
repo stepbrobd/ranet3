@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-11-30
+updated: 2026-12-03
 order: 75
 ---
 
@@ -219,10 +219,13 @@ takes.
   `--previous` signed parent, `--out`, and an explicitly selected parent
   authority source through `--authority` or `--config`. It copies the parent's
   mesh, increments its height and records its payload digest as `previous`. Both
-  compare the input bytes against the canonical render, self-verify the signed
-  output under the signing key, and publish durably to a previously absent path
-  without replacing an existing file, even in a race. Neither has a force or
-  overwrite flag.
+  refuse a document with a node key matching any selected authority key before
+  writing output. For `trust init`, the signing key is selected. For
+  `trust sign`, the `--authority` or `--config` keys are selected. Both compare
+  the input bytes against the canonical render, self-verify the signed output
+  under the signing key, and publish durably to a previously absent path without
+  replacing an existing file, even in a race. Neither has a force or overwrite
+  flag.
 - `trust reset` takes no arguments. `--digest` is a required 64-character
   lowercase SHA-256 payload digest. `--config` defaults to
   `/etc/ranet3/config.toml` and `--state-dir` to `/var/lib/ranet3` on Linux or

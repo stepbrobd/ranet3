@@ -47,7 +47,7 @@ func trustInitWithPublish(publish func(string, []byte, fs.FileMode) error) *cobr
 			if err != nil {
 				return err
 			}
-			return signTrustDocument(command.ErrOrStderr(), args[0], output, trust.Payload{Height: 1, Mesh: mesh}, signer, key, publish, "a mesh")
+			return signTrustDocument(command.ErrOrStderr(), args[0], output, trust.Payload{Height: 1, Mesh: mesh}, signer, key, []trust.AuthorityKey{key}, publish, "a mesh")
 		},
 	}
 	command.Flags().StringVar(&keyPath, "key", "", "Authority private key file")
@@ -108,7 +108,7 @@ func trustSignWithPublish(publish func(string, []byte, fs.FileMode) error) *cobr
 			}
 			previous := parent.Digest
 			payload := trust.Payload{Height: parent.Payload.Height + 1, Previous: &previous, Mesh: parent.Payload.Mesh}
-			return signTrustDocument(command.ErrOrStderr(), args[0], output, payload, signer, key, publish, "signed output")
+			return signTrustDocument(command.ErrOrStderr(), args[0], output, payload, signer, key, keys, publish, "signed output")
 		},
 	}
 	source.flags(command)
@@ -161,7 +161,7 @@ func readAuthoredJSON(path string) ([]byte, error) {
 	return body[:n], nil
 }
 
-func signTrustDocument(w io.Writer, input, output string, payload trust.Payload, signer crypto.Signer, key trust.AuthorityKey, publish func(string, []byte, fs.FileMode) error, outputKind string) error {
+func signTrustDocument(w io.Writer, input, output string, payload trust.Payload, signer crypto.Signer, key trust.AuthorityKey, keys []trust.AuthorityKey, publish func(string, []byte, fs.FileMode) error, outputKind string) error {
 	body, err := readAuthoredJSON(input)
 	if err != nil {
 		return err
@@ -171,6 +171,9 @@ func signTrustDocument(w io.Writer, input, output string, payload trust.Payload,
 		return fmt.Errorf("%s: %w", input, err)
 	}
 	payload.Document = document
+	if err := trust.CheckOverlap(keys, payload); err != nil {
+		return fmt.Errorf("%s: %w", input, err)
+	}
 	signed, err := trust.SignPayload(payload, signer)
 	if err != nil {
 		return fmt.Errorf("%s: %w", input, err)
