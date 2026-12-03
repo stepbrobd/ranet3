@@ -24,6 +24,10 @@ const (
 	// selectionSettle is how long the underlay's selection waits after a wake of its watcher before it reads the table again
 	// a link coming up is several messages, and a read after the first would be redone after the last
 	selectionSettle = 250 * time.Millisecond
+	// selectionRetry bounds how long a failed selection read can remain stale without another event
+	selectionRetry = time.Second
+	// selectionFailureLimit permits two retry reads before dynamic selection refuses an unconfirmed table
+	selectionFailureLimit = 3
 	// dumpAttempts bounds the fetches of one read of the routing table or the interface list that fail with ENOMEM or ENOBUFS
 	// each fetch is x/net's FetchRIB or a call of Go's net, which retries ENOMEM inside the fetch and ends it at its first ENOBUFS
 	// each fetch sizes the list again, so a read fails only where the list outgrows its room in every one of its fetches

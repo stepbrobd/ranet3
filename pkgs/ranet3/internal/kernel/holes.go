@@ -11,10 +11,12 @@ import (
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// hostTable is the candidate routes one generation of the underlay's selection read, and the interface it leaves out
+// hostTable holds one selection generation. Unknown means no route may justify
+// an unscoped mesh route until the next successful host read.
 type hostTable struct {
-	routes []hostRoute
-	mesh   int
+	routes  []hostRoute
+	mesh    int
+	unknown bool
 }
 
 // Hole is a route of the mesh's installed as the pieces of it that hold none of Endpoints
@@ -188,7 +190,7 @@ func hostPrefixes(addresses ...netip.Addr) []netip.Prefix {
 // shadows reports a route of ranet3's at destination, unscoped, that a datagram
 // scoped to endpoint's selected route would not reach past
 func (table hostTable) shadows(destination netip.Prefix, endpoint netip.Addr) bool {
-	if endpoint.Is4() != destination.Addr().Is4() || !destination.Contains(endpoint) {
+	if table.unknown || endpoint.Is4() != destination.Addr().Is4() || !destination.Contains(endpoint) {
 		return false
 	}
 	selected, ok := selectRoute(table.routes, table.mesh, endpoint, 0)
