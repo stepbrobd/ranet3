@@ -1614,6 +1614,7 @@ func (r *Reconciler) settle(ctx context.Context, changed, notify <-chan struct{}
 // with a clean route count and no error at all.
 func (r *Reconciler) reconcile() (err error) {
 	started := time.Now()
+	r.routePass = Stats{Members: r.routePass.Members, Holes: r.routePass.Holes, Beneath: r.routePass.Beneath, Held: r.routePass.Held, HeldUnknown: r.routePass.HeldUnknown, Owed: r.routePass.Owed}
 	defer func() {
 		if err != nil && r.table.Sourced != nil {
 			if disarm, ok := r.plat.(interface{ disarmSourcedPeers(*Reconciler) error }); ok {
@@ -1920,12 +1921,6 @@ func (r *Reconciler) applyRules(v *ruleView, own []netip.Prefix, exit exitView, 
 // applyRoutes removes before it installs, so a changed non-key attribute does
 // not collide with the old route under the exclusive-install policy.
 func (r *Reconciler) applyRoutes(desired []Route, families, addressless []Family, rules *ruleView) error {
-	// Cleared first, so a pass that fails before it can count anything reports
-	// nothing rather than the counts of the last pass that succeeded. The
-	// members stay, as r.installed does, since the cover that pass left stays
-	// installed.
-	// Held stays too, for a pass that lists no rules.
-	r.routePass = Stats{Members: r.routePass.Members, Holes: r.routePass.Holes, Beneath: r.routePass.Beneath, Held: r.routePass.Held, HeldUnknown: r.routePass.HeldUnknown, Owed: r.routePass.Owed}
 	r.wanted = desired
 	// read once, so the scope of every route of the pass and its holes answer
 	// from one generation
