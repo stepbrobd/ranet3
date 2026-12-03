@@ -643,13 +643,14 @@ route in main at least as specific as D wins first for host output, regardless
 of origin. For forwarded traffic, a main route must also be installed for the
 matching destination and source before its 5401 lookup is armed. Its rule covers
 only that installed prefix, so a cached exception under a shorter route alone
-cannot arm a new 5401 rule. After main withdraws a route, a surviving cached
-exception may still answer until the next sourced pass removes its forwarded
-rule before other writes. Connected `kernel` routes and installed `ra` routes
-count when present. A throw continues to the sourced policy. The status answer
-names the actual winning prefix and numeric protocol, including a more specific
-route within D. A held child remains held even when another part of its source
-and destination pair has a peer.
+cannot arm a new 5401 rule. The IPv6 forward filter refuses a protected sourced
+pair leaving through any non-tun, non-loopback interface even if a cached
+exception survives withdrawal of its installed main route. Connected `kernel`
+routes and installed `ra` routes still count for host output when present. A
+throw continues to the sourced policy. The status answer names the actual
+winning prefix and numeric protocol, including a more specific route within D. A
+held child remains held even when another part of its source and destination
+pair has a peer.
 
 The keyed mirror preserves each original destination prefix and selects the
 longest destination before the longest source, as RFC 9079 requires. Wildcard
@@ -660,10 +661,11 @@ each old sourced destination, remove all source siblings, then remove the
 anchors before installing and checking the replacement.
 
 Nondefault sourced IPv6 entries never enter the ordinary mesh table, whether the
-key is on or off. Unsupported forwarded sources and unmarked tun ingress
-therefore keep ordinary Form N routing, including its main-route outcomes,
-without acquiring a copied D/S route. Default-counting entries keep their
-existing admission policy.
+key is on or off. Unsupported forwarded sources and unmarked tun ingress keep
+ordinary Form N route selection without a copied D/S route. The forward filter
+refuses unmarked tun ingress leaving the mesh through an uplink, including
+packets whose cached main default would bypass the 5410 suppressor.
+Default-counting entries keep their existing admission policy.
 
 An explicit source `::/0` and an absent source share the kernel's wildcard
 source selector. If both entries produce a route at one destination, the
@@ -694,18 +696,20 @@ protection and each distinct answer. JSON keeps the numeric last stored
 current then: `status --long` prints `R unknown` and the error. The
 `kernel.sourced` event reports committed answer changes, not each packet.
 
-From the instant a new source, ingress or main route can answer until the
-5401/5404 rules write and read back, an unnumbered up ingress with an announced
-source, a disjoint addressed link or a covering connected route can send toward
-main or the uplink, including in mode off. An n-or-longer main winner is
-intentional even after readback. DAD versus `nodad`, scheduling, failed or
-repeated netlink work, a stopped daemon, over-cap restart and reboot before
-startup give no unconditional time bound. External boot or link isolation is an
-operator option, not a daemon guarantee. A clean stop or `down` leaves read-back
-held protection, while explicit disable and key removal withdraw it. A failing
+The IPv6 forward filter is installed and read back before positive sourced
+admission. It refuses protected sourced pairs on every non-tun, non-loopback
+egress at packet time, including after an installed main route withdraws or a
+default route moves. An exception for a directly connected destination cannot
+safely depend on a link's default status at the last pass, since a route change
+can precede the next pass. The filter remains across failed passes and restores,
+and leaves only after sourced policy is fully disarmed. A failed installation or
+readback does not admit 5401 or 5399. A stopped daemon or reboot before startup
+does not install a new filter. External boot or link isolation is an operator
+option, not a daemon guarantee. A clean stop or `down` leaves read-back held
+protection, while explicit disable and key removal withdraw it. A failing
 withdrawal remains visible as an unverified status instead of claiming that
-protection ended. This policy applies only to the named D, not to arbitrary
-destinations or non-Linux hosts.
+protection ended. This policy applies only to the named D and unmarked tun
+ingress, not to arbitrary destinations or non-Linux hosts.
 
 ### Policy rules on Linux
 
