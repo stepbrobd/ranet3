@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"syscall"
@@ -255,5 +256,56 @@ func TestNativeFirstKeyFailedRemovalRetainsCleanupOwner(t *testing.T) {
 	}
 	if slices.ContainsFunc(rules, func(rule DumpedRule) bool { return sourcedPriority(rule.Priority) && rule.Protocol == p.table.Proto }) {
 		t.Fatal("recoverable first-key residue has no cleanup owner")
+	}
+}
+
+func TestNativeReenableRefusesExpandedSourceTopology(t *testing.T) {
+	r, p := nativePolicy(t, true)
+	if err := r.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.withdraw(errStopped); err != nil {
+		t.Fatal(err)
+	}
+	conn := p.conn.(*nlConn)
+	if err := createLink(conn, "lanwitness0", "dummy"); err != nil {
+		t.Fatal(err)
+	}
+	link, err := conn.link(0, "lanwitness0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setLinkFlags(t, conn, link.index, syscall.IFF_UP)
+	t.Cleanup(func() {
+		held, err := conn.link(0, "lanwitness0")
+		if err != nil || held.index != link.index {
+			t.Errorf("native fixture link changed before cleanup: %v", err)
+			return
+		}
+		body := make([]byte, syscall.SizeofIfInfomsg)
+		binary.NativeEndian.PutUint32(body[4:], held.index)
+		if _, err := conn.execute(syscall.RTM_DELLINK, syscall.NLM_F_ACK, body); err != nil {
+			t.Errorf("withdraw native fixture link: %v", err)
+		}
+	})
+	flags := uint16(syscall.NLM_F_CREATE | syscall.NLM_F_EXCL | syscall.NLM_F_ACK)
+	for i := range sourcedPairLimit + 1 {
+		address := netip.MustParsePrefix(fmt.Sprintf("2001:db8:%x::1/64", i+100))
+		message := addressMessage(link.index, address.Addr(), address.Addr(), 64, 0x02, false)
+		if _, err := conn.execute(syscall.RTM_NEWADDR, flags, message.Data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	network, err := (hostReader{conn: conn, mesh: p.index}).read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count := len(r.table.sourcedSources(func() NetworkState { return network }, nil)); count <= sourcedPairLimit {
+		t.Fatalf("native links expose only %d sources", count)
+	}
+	r.rt.Network = func() NetworkState { return network }
+	r.trigger = "enable"
+	if err := r.reconcile(); err == nil {
+		t.Fatal("re-enable admitted native sources beyond the initial standing limit")
 	}
 }
