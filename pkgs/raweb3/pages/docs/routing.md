@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-02
+updated: 2026-12-03
 order: 45
 ---
 
@@ -137,11 +137,12 @@ is this node's own no offer is selected, installed or advertised, and
 becomes its own becomes its neighbor's offer, unless it is retracted or has
 expired. Once the node neither announces the key nor `cap.table` assigns it, the
 offers that have not expired become its routes and selection runs on them at
-once, as [retracted routes](#retracted-routes) describes. A host address of this
-node's, a `/32` or `/128` it originates or `cap.table` assigns, is delivered
-whatever the source, as the host's kernel delivers it, so a route a neighbor
-offers for that address from another source prefix is dropped, and a key from a
-source to that address that the node gives back while the address stays its own
+once, as [retracted routes](#retracted-routes) describes. An address
+`cap.table` assigns or an unsourced `/32` or `/128` this node originates is
+delivered whatever the source, so a neighbor's source-specific route to it is
+dropped. A sourced local host route covers only its own source. A learned route
+to that destination from a disjoint source remains usable. A key from a source
+to an unsourced host that the node gives back while the host stays its own
 drops its offers. For a wider prefix, a source-specific route a neighbor offers
 for the same destination is another route: the node learns it and prefers it for
 packets from its source, by RFC 9079 section 4's destination-first ordering. A
@@ -177,13 +178,15 @@ default. An equal metric keeps the current next hop, and a margin of 0 asks only
 that both be lower. Where no route is selected, or the selected one is gone,
 unfeasible or unreachable, the route with the lowest metric is selected at once.
 
-An unfeasible route is kept, though never selected. An update that names an
-origin the source table has no room for creates no route and retracts the one
-its neighbor held, and no seqno request asks about that origin. When only
-unfeasible routes remain, the speaker sends a seqno request. It repeats the
-request up to 4 times, 3, 3, 6 and 12 seconds apart. An unfeasible route that
-selection would take, weighed with every feasible route, if it were feasible
-draws 1 seqno request to its neighbor, not repeated. Once 2.5 intervals of the
+An unfeasible route is kept, though never selected. Selection reserves an
+origin's source-table share before the next key is considered. An update that
+names a new origin without capacity creates no route and retracts the one its
+neighbor held, and no seqno request asks about that origin. An existing origin
+offered by a neighbor with no free share stays unfeasible until room is freed.
+When only unfeasible routes remain, the speaker sends a seqno request. It
+repeats that request up to 4 times, 3, 3, 6 and 12 seconds apart. A route
+that would win selection if it were feasible draws 1 seqno request to its
+neighbor, not repeated. Once 2.5 intervals of the
 update that refreshed a selected route have passed with no other, the speaker
 asks that route's neighbor for the prefix with 1 unicast route request, once for
 each update (RFC 8966 section 3.8.2.3). A route whose 2.5 intervals passed while
