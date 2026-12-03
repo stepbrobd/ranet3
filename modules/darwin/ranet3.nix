@@ -126,19 +126,26 @@ in
         echo "ranet3: could not list the firewall entries" >&2
         exit 1
       fi
+      # native ALF grammar needs confirmation, while empty listings remain valid after trailing blank lines are stripped
       if ! printf '%s\n' "$ranet3_listing" | awk '
         /^ALF: total number of apps = [0-9]+$/ {
-          if (seen) exit 1
+          if (NR != 1) exit 1
           seen = 1
           total = $NF
           next
         }
         /^[0-9]+ : \// {
-          if (!seen || $1 != ++listed) exit 1
+          if (!seen || (listed && !status) || $1 != ++listed) exit 1
+          status = 0
           next
         }
-        /^[^[:space:]]/ { exit 1 }
-        END { if (!seen || listed != total) exit 1 }
+        /^[[:space:]]+\((Allow|Block) incoming connections\)$/ {
+          if (!listed || status) exit 1
+          status = 1
+          next
+        }
+        { exit 1 }
+        END { if (!seen || listed != total || (listed && !status)) exit 1 }
       '; then
         echo "ranet3: could not parse the firewall entries" >&2
         exit 1
