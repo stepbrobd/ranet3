@@ -51,7 +51,7 @@ func trustInitWithPublish(publish func(string, []byte, fs.FileMode) error) *cobr
 				return err
 			}
 			publisher.keys = []trust.AuthorityKey{key}
-			return signTrustDocument(command.ErrOrStderr(), args[0], output, trust.Payload{Height: 1, Mesh: mesh}, signer, key, publish, "a mesh", publisher)
+			return signTrustDocument(command.ErrOrStderr(), args[0], output, trust.Payload{Height: 1, Mesh: mesh}, signer, key, []trust.AuthorityKey{key}, publish, "a mesh", publisher)
 		},
 	}
 	command.Flags().StringVar(&keyPath, "key", "", "Authority private key file")
@@ -115,7 +115,7 @@ func trustSignWithPublish(publish func(string, []byte, fs.FileMode) error) *cobr
 			previous := parent.Digest
 			payload := trust.Payload{Height: parent.Payload.Height + 1, Previous: &previous, Mesh: parent.Payload.Mesh}
 			publisher.keys = append(keys, key)
-			return signTrustDocument(command.ErrOrStderr(), args[0], output, payload, signer, key, publish, "signed output", publisher)
+			return signTrustDocument(command.ErrOrStderr(), args[0], output, payload, signer, key, keys, publish, "signed output", publisher)
 		},
 	}
 	source.flags(command)
@@ -169,7 +169,7 @@ func readAuthoredJSON(path string) ([]byte, error) {
 	return body[:n], nil
 }
 
-func signTrustDocument(w io.Writer, input, output string, payload trust.Payload, signer crypto.Signer, key trust.AuthorityKey, publish func(string, []byte, fs.FileMode) error, outputKind string, options publisherOptions) error {
+func signTrustDocument(w io.Writer, input, output string, payload trust.Payload, signer crypto.Signer, key trust.AuthorityKey, keys []trust.AuthorityKey, publish func(string, []byte, fs.FileMode) error, outputKind string, options publisherOptions) error {
 	body, err := readAuthoredJSON(input)
 	if err != nil {
 		return err
@@ -185,12 +185,15 @@ func signTrustDocument(w io.Writer, input, output string, payload trust.Payload,
 	if !bytes.Equal(rendered, body) {
 		return fmt.Errorf("%s: reviewed bytes differ from the canonical render", input)
 	}
+	payload.Document = document
+	if err := trust.CheckOverlap(keys, payload); err != nil {
+		return fmt.Errorf("%s: %w", input, err)
+	}
 	publisher, err := openTrustPublisher(options, payload.Height == 1)
 	if err != nil {
 		return err
 	}
 	defer publisher.close()
-	payload.Document = document
 	var signed []byte
 	var verified trust.Verified
 	retry := false

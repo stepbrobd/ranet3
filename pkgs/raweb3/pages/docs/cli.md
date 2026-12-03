@@ -218,8 +218,11 @@ takes.
   `--out`, `--publisher` and `--backup`. It creates a UUIDv7 mesh identifier and
   signs height 1. `trust sign <document.json>` also requires a verified
   `--previous` expected parent and an explicitly selected parent authority
-  source through `--authority` or `--config`. Both compare the authored bytes
-  against the canonical render and self-verify the signed output.
+  source through `--authority` or `--config`. Both refuse a document with a node
+  key matching any selected authority key before writing output. For
+  `trust init`, the signing key is selected. For `trust sign`, the `--authority`
+  or `--config` keys are selected. Both compare the authored bytes against the
+  canonical render and self-verify the signed output.
   [Publisher state](trust.md#publisher-state) specifies durable issuance,
   identical retries, `--burn-through` and recovery. Neither command has a force
   or overwrite flag.

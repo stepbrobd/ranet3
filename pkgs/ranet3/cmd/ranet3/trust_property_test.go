@@ -51,6 +51,34 @@ func TestTrustSigningRoundTripProperty(t *testing.T) {
 		if err := os.WriteFile(input, []byte(document), 0600); err != nil {
 			ht.Fatal(err)
 		}
+		if count > 0 && keyed {
+			first := filepath.Join(dir, "first.cose")
+			out, stderr, err := runTrustCommand("trust", "init", "--key", keyPath, "--out", first, input)
+			want := input + ": trust: authority key also belongs to node \"example/gateway\"\n"
+			if err == nil || out != "" || stderr != want {
+				ht.Fatalf("init accepted overlapping key in %s: stdout %q, stderr %q, error %v", document, out, stderr, err)
+			}
+			if _, err := os.Lstat(first); !os.IsNotExist(err) {
+				ht.Fatalf("init left signed output: %v", err)
+			}
+			parentInput := filepath.Join(dir, "parent.json")
+			if err := os.WriteFile(parentInput, []byte(`{"nodes":[]}`), 0600); err != nil {
+				ht.Fatal(err)
+			}
+			parent := filepath.Join(dir, "parent.cose")
+			if _, stderr, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", parent, parentInput); err != nil {
+				ht.Fatalf("init parent: %s: %v", stderr, err)
+			}
+			second := filepath.Join(dir, "second.cose")
+			out, stderr, err = runTrustCommand("trust", "sign", "--key", keyPath, "--previous", parent, "--authority", public, "--out", second, input)
+			if err == nil || out != "" || stderr != want {
+				ht.Fatalf("sign accepted overlapping key in %s: stdout %q, stderr %q, error %v", document, out, stderr, err)
+			}
+			if _, err := os.Lstat(second); !os.IsNotExist(err) {
+				ht.Fatalf("sign left signed output: %v", err)
+			}
+			return
+		}
 		first := filepath.Join(dir, "first.cose")
 		if _, stderr, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", first, input); err != nil {
 			ht.Fatalf("init %s: %s: %v", document, stderr, err)
