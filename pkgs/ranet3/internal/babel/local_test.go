@@ -156,6 +156,42 @@ func TestRouteToAHostAddressOfThisNodeFromASourceIsDropped(t *testing.T) {
 	}
 }
 
+// Sourced local ownership covers only its source. A learned route to the same
+// destination from a disjoint source must remain usable across adoption and
+// later updates.
+func TestSourcedLocalHostPreservesDisjointLearnedRoute(t *testing.T) {
+	fabric := newMeshFabric(t, Config{}, "a-b")
+	a := fabric.speakers["a"]
+	dest := netip.MustParsePrefix("2001:db8:5::1/128")
+	local := netip.MustParsePrefix("2001:db8:10::/48")
+	remote := netip.MustParsePrefix("2001:db8:20::/48")
+	key := routeKey{source: remote, dest: dest}
+	fabric.speakers["b"].OriginateFrom(dest, remote)
+	fabric.flush("b")
+	if got := fabric.nextHop("a", key); got != "b" {
+		t.Fatalf("initial learned route has next hop %q, want b", got)
+	}
+	a.OriginateFrom(dest, local)
+	if got := fabric.nextHop("a", key); got != "b" {
+		t.Errorf("adopting a disjoint local source removed the learned next hop %q", got)
+	}
+	fabric.offer("a", "b", "b", key, 2, 1)
+	if got := fabric.nextHop("a", key); got != "b" {
+		t.Errorf("renewing a disjoint learned source left next hop %q, want b", got)
+	}
+	for _, sample := range []struct {
+		source netip.Addr
+		want   netstack.Verdict
+	}{
+		{netip.MustParseAddr("2001:db8:10::1"), netstack.RouteLocal},
+		{netip.MustParseAddr("2001:db8:20::1"), netstack.RoutePeer},
+	} {
+		if _, verdict, _ := fabric.meshes["a"].Routes.Resolve(sample.source, dest.Addr()); verdict != sample.want {
+			t.Errorf("source %s resolves to %d, want %d", sample.source, verdict, sample.want)
+		}
+	}
+}
+
 // An address cap.table assigns is this node's own and is never announced. A
 // neighbor told of it before, as a route this node relayed, is sent a
 // retraction by the next dump, and no dump after that mentions it. A route
