@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-03
+updated: 2026-12-04
 order: 45
 ---
 
@@ -646,14 +646,13 @@ only that installed prefix, so a cached exception under a shorter route alone
 cannot arm a new 5401 rule. The IPv6 forward filter refuses a protected sourced
 pair leaving through any non-tun, non-loopback interface even if a cached
 exception survives withdrawal of its installed main route, unless the packet
-leaves straight to its own destination. Connected `kernel` routes, the on-link
-routes a router advertisement installs among them, still count for host output
-when present. Routes of protocol `ra` always name a router, so the filter
-refuses the protected packets they carry. A throw continues to the sourced
-policy. The status answer names the actual
-winning prefix and numeric protocol, including a more specific route within D. A
-held child remains held even when another part of its source and destination
-pair has a peer.
+leaves straight to its own destination. Connected `kernel` routes and on-link
+routes installed by router advertisements still count for host output when
+present. Router-advertisement routes naming a router select gatewayed delivery,
+which the filter refuses for protected packets. A throw continues to the sourced
+policy. The status answer names the actual winning prefix and numeric protocol,
+including a more specific route within D. A held child remains held even when
+another part of its source and destination pair has a peer.
 
 The keyed mirror preserves each original destination prefix and selects the
 longest destination before the longest source, as RFC 9079 requires. Wildcard
@@ -699,9 +698,9 @@ protection and each distinct answer. JSON keeps the numeric last stored
 current then: `status --long` prints `R unknown` and the error. The
 `kernel.sourced` event reports committed answer changes, not each packet.
 
-The IPv6 filter is installed and read back before positive sourced admission.
-A forwarded packet of a protected pair, either way, and the host's own packet to
-D that does not carry the underlay's mark 0x72, go to one check at packet time.
+The IPv6 filter is installed and read back before positive sourced admission. A
+forwarded packet of a protected pair, either way, and the host's own packet to D
+that does not carry the underlay's mark 0x72, go to one check at packet time.
 The check passes a packet leaving by the tun or loopback, or by a route whose
 next hop is the packet's own destination, which only a route without a router
 gives. It drops every other packet, one whose route or output device cannot be
@@ -723,19 +722,19 @@ Routed protected delivery is refused in this release. A main route inside D, or
 a route to a sub-LAN inside a supported source, that names a router meets the
 check's drop for forwarded packets and host output alike, and no route read or
 configuration grants it. This stays until the coordinated managed control-plane
-design, or until a real supported deployment regresses and needs a minimal
-local remedy. `status --long` shows each such answer as
+design, or until a real supported deployment regresses and needs a minimal local
+remedy. `status --long` shows each such answer as
 `Sourced: D from S refused, protection true, main P protocol N`, where P is
 main's winning route through the router, and the line
 `Sourced: forward refusal held, L lines, N packets refused` counts the packets
 the check dropped. JSON carries them as a `sourced.answers` entry of kind
-`refused` with `main_prefix`, and as `sourced.filter`. A filter read that
-fails or finds the check absent reports `failing` with unknown answers.
+`refused` with `main_prefix`, and as `sourced.filter`. A filter read that fails
+or finds the check absent reports `failing` with unknown answers.
 
-Direct delivery trusts the router advertisements of the link a packet leaves
-by: an advertisement can install an on-link route, on that link or another,
-that the check then takes as delivery to the destination itself. A binding of
-D to one named link is a later change.
+Direct delivery trusts the router advertisements of the link a packet leaves by:
+an advertisement can install an on-link route, on that link or another, that the
+check then takes as delivery to the destination itself. A binding of D to one
+named link is a later change.
 
 ### Policy rules on Linux
 
