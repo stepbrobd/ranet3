@@ -465,11 +465,11 @@ func (s *Speaker) Probe(peer *netstack.Peer, size int, nonce uint16) error {
 // is straight back out to a neighbor which learned this prefix from here at
 // metric 0 and returns it.
 //
-// a host prefix takes with it every route learned to the same address from a source, which receive drops from then on
-// since the host delivers its own address whatever the source
+// an assigned address or an unsourced local host route covers every source
+// a sourced host origination covers only its own source
 func (s *Speaker) adoptOwnLocked(key routeKey, now time.Time) {
 	s.routes.setAside(key, now)
-	if key.dest.IsSingleIP() {
+	if key.dest.IsSingleIP() && s.ownsHostLocked(key.dest) {
 		for learned := range s.routes.entries {
 			if learned.dest == key.dest {
 				delete(s.routes.entries, learned)
@@ -489,8 +489,7 @@ func (s *Speaker) adoptOwnLocked(key routeKey, now time.Time) {
 // however long ago it stopped being announced. A key this node still owns the
 // other way keeps an entry of this node's, the one ownEntryLocked names for it
 // now.
-// A key to a host address this node still holds drops its offers, as receive
-// drops what a neighbor sends for it.
+// An unsourced local host route retains catch-all protection when released.
 func (s *Speaker) releaseOwnLocked(key routeKey, now time.Time) bool {
 	if !s.ownsLocked(key) {
 		if key.dest.IsSingleIP() && s.ownsHostLocked(key.dest) {
@@ -534,17 +533,13 @@ func (s *Speaker) ownsLocked(key routeKey) bool {
 	return originated || assigned
 }
 
-// ownsHostLocked reports a host prefix this node holds as its own under any source, an address cap.table assigns it or a /32 or /128 it originates
+// ownsHostLocked reports whether a host prefix belongs to this node for every source
 func (s *Speaker) ownsHostLocked(dest netip.Prefix) bool {
 	if _, assigned := s.assigned[routeKey{dest: dest}]; assigned {
 		return true
 	}
-	for key := range s.originate {
-		if key.dest == dest {
-			return true
-		}
-	}
-	return false
+	_, originated := s.originate[routeKey{dest: dest}]
+	return originated
 }
 
 // SetOriginated replaces the whole originated set, as a
