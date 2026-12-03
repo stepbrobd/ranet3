@@ -25,17 +25,17 @@ import (
 //
 // Nothing here writes. The verbs that do are in write.go and updown.go.
 
-// Forwarding reports whether this host forwards, per family, for the egress capability, which withholds a family it reads as off
-// a setting it cannot read counts as on, since the reason the exit gives a family it withholds is that the kernel does not forward it
-func Forwarding() (v4, v6 bool) { return forwardsUnlessOff(forwardingEnabled()) }
+// Forwarding reports confirmed host forwarding per family for the egress capability
+// an unread setting cannot establish that the kernel forwards the family
+func Forwarding() (v4, v6 bool) { return forwardsWhenKnown(hostForwarding()) }
 
-func forwardsUnlessOff(v4, v6 *bool) (bool, bool) { return v4 == nil || *v4, v6 == nil || *v6 }
+func forwardsWhenKnown(v4, v6 *bool) (bool, bool) { return v4 != nil && *v4, v6 != nil && *v6 }
 
 func (c *Client) Status() control.Status {
 	view := c.serving.Load()
 	cfg, x := view.cfg, view.index
 	stats, alive, sessions, neighborsDown := c.routingStatus()
-	forwardsV4, forwardsV6 := forwardingEnabled()
+	forwardsV4, forwardsV6 := hostForwarding()
 	endpoints := make([]string, 0, len(cfg.Link.Endpoints))
 	for _, endpoint := range cfg.Link.Endpoints {
 		endpoints = append(endpoints, endpoint.Serial+"/"+endpoint.Family)

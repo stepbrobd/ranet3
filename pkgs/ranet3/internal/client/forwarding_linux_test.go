@@ -8,6 +8,7 @@ package client
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -25,6 +26,29 @@ func TestForwardingSettingThatCannotBeReadIsUnknown(t *testing.T) {
 	}
 	if got := onOffUnread(sysctlIsOne(filepath.Join(dir, "absent"))); got != "unread" {
 		t.Errorf("a setting that does not exist is read as %s, want it unread", got)
+	}
+}
+
+// an unread forwarding setting cannot make the exit report that family ready
+func TestUnreadableForwardingWithholdsExitReady(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "absent")
+	previous := hostForwarding
+	t.Cleanup(func() { hostForwarding = previous })
+	hostForwarding = func() (v4, v6 *bool) {
+		return sysctlIsOne(missing), new(true)
+	}
+
+	v4, v6 := Forwarding()
+	c := writable(t)
+	exit := &fakeExit{}
+	exit.status.Ready4, exit.status.Ready6 = v4, v6
+	c.SetExit(exit)
+	status := c.Status()
+	if status.ForwardsIPv4 != nil || status.ForwardsIPv6 == nil || !*status.ForwardsIPv6 {
+		t.Errorf("status reports forwarding %v and %v, want unknown and on", onOffUnread(status.ForwardsIPv4), onOffUnread(status.ForwardsIPv6))
+	}
+	if !slices.Equal(status.Egress.Ready, []string{"ipv6"}) {
+		t.Errorf("the exit reports ready families %v, want only ipv6", status.Egress.Ready)
 	}
 }
 

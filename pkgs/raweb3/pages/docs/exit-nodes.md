@@ -565,10 +565,10 @@ seconds by default).
 
 On Linux the node reads forwarding from `/proc/sys/net/ipv4/ip_forward` and
 `/proc/sys/net/ipv6/conf/all/forwarding`. Any value other than `0` counts as on.
-The exit counts a file the node cannot read as on too, and `status` shows it as
-`unknown`. The kernel exit acts on them by withholding its advertisement,
-because no other node can tell whether it forwards. Transit between sessions
-needs neither setting, since the mesh forwards it itself.
+If the node cannot read a setting, `status` shows it as `unknown` and the exit
+withholds that family's advertisement because it cannot confirm forwarding.
+Transit between sessions needs neither setting, since the mesh forwards it
+itself.
 
 `status` names the prefixes it announces and the ones it withholds. The scrape
 carries the advertised and the announced counts as `ranet3_egress_prefixes`.

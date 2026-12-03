@@ -11,10 +11,9 @@ import (
 	"strings"
 )
 
-// forwardingEnabled reports whether this host forwards, per family, nil for a family whose setting it cannot read
-// an exit egresses only a family its kernel forwards, while the mesh forwards transit itself
-// the egress capability, status and the antispoof warning read it here alone, each taking an unread family its own way,
-// as Forwarding and forwardedFamilies give
+// forwardingEnabled reports host forwarding per family, nil where the setting cannot be read
+// the egress capability requires confirmed forwarding, while the mesh forwards transit itself
+// status retains unknown, and the antispoof warning names only families known to forward
 func forwardingEnabled() (v4, v6 *bool) {
 	return sysctlIsOne("/proc/sys/net/ipv4/ip_forward"),
 		sysctlIsOne("/proc/sys/net/ipv6/conf/all/forwarding")

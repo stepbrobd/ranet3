@@ -717,24 +717,23 @@ func TestUnborderedNodeIsWarnedWhereItsHostForwards(t *testing.T) {
 	}
 }
 
-// a family whose forwarding setting the node could not read is no family it forwards for the warning, and one the exit counts as forwarding
-// the exit's lookups then judge it, rather than a refusal that says the kernel does not forward it
+// an unread forwarding setting does not establish forwarding for the warning or the exit
 func TestForwardingThatCannotBeReadIsNotWarnedOf(t *testing.T) {
 	for _, host := range []struct {
 		v4, v6       *bool
 		warned       []string
 		exit4, exit6 bool
 	}{
-		{nil, nil, nil, true, true},
-		{nil, new(true), []string{"IPv6"}, true, true},
-		{new(true), nil, []string{"IPv4"}, true, true},
-		{new(false), nil, nil, false, true},
-		{nil, new(false), nil, true, false},
+		{nil, nil, nil, false, false},
+		{nil, new(true), []string{"IPv6"}, false, true},
+		{new(true), nil, []string{"IPv4"}, true, false},
+		{new(false), nil, nil, false, false},
+		{nil, new(false), nil, false, false},
 	} {
 		if got := forwardedFamilies(host.v4, host.v6); !slices.Equal(got, host.warned) {
 			t.Errorf("a host read as forwarding %s and %s is warned of forwarding %v, want %v", onOffUnread(host.v4), onOffUnread(host.v6), got, host.warned)
 		}
-		if exit4, exit6 := forwardsUnlessOff(host.v4, host.v6); exit4 != host.exit4 || exit6 != host.exit6 {
+		if exit4, exit6 := forwardsWhenKnown(host.v4, host.v6); exit4 != host.exit4 || exit6 != host.exit6 {
 			t.Errorf("a host read as forwarding %s and %s is forwarding %v and %v to the exit, want %v and %v", onOffUnread(host.v4), onOffUnread(host.v6), exit4, exit6, host.exit4, host.exit6)
 		}
 	}
