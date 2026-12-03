@@ -639,12 +639,17 @@ ingresses, including an unnumbered ingress carrying a source this node
 announces. Its marked transport keeps its separate lookup. For each supported
 source network it chooses an eligible peer in the configured sourced table
 (`cap.table.sourced.id`), or holds the packet against the uplink. A non-throw
-route in main at least as specific as D wins first, regardless of origin:
-connected `kernel` routes and installed `ra` routes count when present. A throw
-continues to the sourced policy. The status answer names the actual winning
-prefix and numeric protocol, including a more specific route within D. A shorter
-covering route does not make an exception. A held child remains held even when
-another part of its source and destination pair has a peer.
+route in main at least as specific as D wins first for host output, regardless
+of origin. For forwarded traffic, a main route must also be installed for the
+matching destination and source before its 5401 lookup is armed. Its rule covers
+only that installed prefix, so a cached exception under a shorter route alone
+cannot arm a new 5401 rule. After main withdraws a route, a surviving cached
+exception may still answer until the next sourced pass removes its forwarded
+rule before other writes. Connected `kernel` routes and installed `ra` routes
+count when present. A throw continues to the sourced policy. The status answer
+names the actual winning prefix and numeric protocol, including a more specific
+route within D. A held child remains held even when another part of its source
+and destination pair has a peer.
 
 The keyed mirror preserves each original destination prefix and selects the
 longest destination before the longest source, as RFC 9079 requires. Wildcard
@@ -680,14 +685,14 @@ health. Native delivery checks exercise forward and return traffic separately.
 The initial admission refuses more than 16 named destinations or 16
 destination/source pairs before a kernel write, at startup, enable or reload. A
 later new source over that limit leaves earlier eligible pairs in place and
-reports `limited` without admitting the new peer. Initial IPv6 rules, including
-guards, are bounded by 97. A restart with that source already up can refuse
-admission again. `status --long` reports N named destinations, S supported
-source networks, P=N*S, the observed rule count R, protection and each distinct
-answer. JSON keeps the numeric last stored `sourced.rules` while `sourced.state`
-is `failing`, but it is not verified current then: `status --long` prints
-`R unknown` and the error. The `kernel.sourced` event reports committed answer
-changes, not each packet.
+reports `limited` without admitting the new peer. The destination and pair
+limits do not bound installed main-route exceptions. A restart with that source
+already up can refuse admission again. `status --long` reports N named
+destinations, S supported source networks, P=N*S, the observed rule count R,
+protection and each distinct answer. JSON keeps the numeric last stored
+`sourced.rules` while `sourced.state` is `failing`, but it is not verified
+current then: `status --long` prints `R unknown` and the error. The
+`kernel.sourced` event reports committed answer changes, not each packet.
 
 From the instant a new source, ingress or main route can answer until the
 5401/5404 rules write and read back, an unnumbered up ingress with an announced
