@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/netip"
@@ -19,6 +20,9 @@ import (
 
 // resolvedSocket is systemd-resolved's varlink socket
 const resolvedSocket = "/run/systemd/resolve/io.systemd.Resolve"
+
+// resolvedReplyLimit bounds a varlink reply including its NUL terminator
+const resolvedReplyLimit = 1 << 20
 
 // ResolvedLinkServers asks systemd-resolved for the DNS servers it queries
 // through one link each, through its varlink method DumpDNSConfiguration. A
@@ -39,11 +43,22 @@ func ResolvedLinkServers() ([]LinkResolver, error) {
 	if _, err := conn.Write(append([]byte(`{"method":"io.systemd.Resolve.DumpDNSConfiguration"}`), 0)); err != nil {
 		return nil, fmt.Errorf("kernel: ask systemd-resolved for its DNS servers: %w", err)
 	}
-	reply, err := bufio.NewReader(conn).ReadBytes(0)
+	reply, err := readResolvedReply(conn)
+	if err != nil {
+		return nil, err
+	}
+	return linkServers(reply)
+}
+
+func readResolvedReply(reader io.Reader) ([]byte, error) {
+	reply, err := bufio.NewReader(io.LimitReader(reader, resolvedReplyLimit+1)).ReadBytes(0)
+	if len(reply) > resolvedReplyLimit {
+		return nil, fmt.Errorf("kernel: systemd-resolved's DNS reply exceeds %d bytes", resolvedReplyLimit)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("kernel: read systemd-resolved's DNS servers: %w", err)
 	}
-	return linkServers(reply[:len(reply)-1])
+	return reply[:len(reply)-1], nil
 }
 
 // linkServers reads DumpDNSConfiguration's reply: each link's servers, the
