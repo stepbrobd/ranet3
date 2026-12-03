@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-12-02
+updated: 2026-12-03
 order: 45
 ---
 
@@ -954,15 +954,17 @@ the process that wrote them:
 
 - They are written by the reconciler's first pass, which the start waits up to
   10 s for before it dials a session, and again by each pass whose inputs moved,
-  in one transaction with their sets. A first pass that fails, such as one that
-  cannot list the tun's addresses, is logged as
-  `kernel reconcile failed, retrying` and the start dials without the chains
-  until a retry writes them. Chains left by an earlier instance are taken over:
-  a pass that reads them back as written keeps them, with their drop's count,
-  and one that does not rewrites them. That transaction deletes `own4`, `own6`,
-  `tcp_ports` and `udp_ports`, the sets an earlier version held `self4`,
-  `self6`, `tcpports` and `udpports` in, and a withdrawal deletes them with the
-  rest. Neither deletes a set that a rule of another writer's uses, as
+  in one transaction with their sets. A first pass that cannot list the tun's
+  addresses is logged as `kernel reconcile failed, retrying`. Without a sourced
+  key it starts without the chains until a retry writes them. With a sourced
+  key, even a pass that fails before ordinary route writes repairs the switch
+  independently, reports the sourced failure and disarms positive admission.
+  Chains left by an earlier instance are taken over: a pass that reads them back
+  as written keeps them, with their drop's count, and one that does not rewrites
+  them. That transaction deletes `own4`, `own6`, `tcp_ports` and `udp_ports`,
+  the sets an earlier version held `self4`, `self6`, `tcpports` and `udpports`
+  in, and a withdrawal deletes them with the rest. Neither deletes a set that a
+  rule of another writer's uses, as
   [sharing a host](coexistence.md#the-nftables-table) gives.
 - A clean stop, `ranet3 down`, `ranet3 disable reconciler` and a reload to
   `"uplink"` or without `cap.exit` withdraw its chains and sets with the rules,
