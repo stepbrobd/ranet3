@@ -10,8 +10,8 @@ package statefile
 // the daemon alone takes a lock
 const mode = 0o600
 
-// tempSuffix names the file a write fills before it is renamed into place.
-// One name per file, so a write after a crash overwrites what the crash left.
+// tempSuffix prefixes the exclusive staging file's fresh suffix, leaving
+// earlier staging entries untouched
 const tempSuffix = ".tmp"
 
 const (

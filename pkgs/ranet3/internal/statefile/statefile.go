@@ -77,9 +77,9 @@ func Flock(path string) (*os.File, error) {
 	return file, nil
 }
 
-// Write replaces the file at path with raw, whole or not at all: raw goes to
-// a file beside it, named path with tempSuffix, at mode, which is renamed
-// over path, so a process dying mid-write leaves the file as it was
+// Write replaces path with a complete image staged in a fresh exclusive file
+// in the same directory. A failed pre-rename write leaves the old image and
+// any pre-existing staging entry intact
 func Write(path string, raw []byte) error {
 	return write(path, raw, false)
 }
