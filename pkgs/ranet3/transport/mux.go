@@ -131,6 +131,9 @@ type Hub struct {
 	scanned atomic.Int64
 	// retired are the ESP SPIs a mux let go of, by UnregisterESP or Close, with when on the clock reported reads, under mu
 	retired map[uint32]int64
+	// unconfirmed reserves SPIs whose last mux closed before key removal was confirmed
+	// only the same mux can release its reservation after successful cleanup
+	unconfirmed map[uint32]*Mux
 }
 
 // spiTables maps each registered SPI to its mux, for the receive loops to demultiplex by
@@ -857,6 +860,9 @@ func (m *Mux) RegisterESP(spi uint32) error {
 	if owner == m {
 		return nil
 	}
+	if m.hub.unconfirmed[spi] != nil {
+		return fmt.Errorf("transport: ESP SPI %08x awaits key removal", spi)
+	}
 	if owner != nil {
 		return fmt.Errorf("transport: ESP SPI %08x already registered", spi)
 	}
@@ -874,6 +880,9 @@ func (m *Mux) UnregisterESP(spi uint32) {
 	defer m.hub.mu.Unlock()
 	tables := m.hub.tables.Load()
 	if tables.esp[spi] != m {
+		if m.hub.unconfirmed[spi] == m {
+			delete(m.hub.unconfirmed, spi)
+		}
 		return
 	}
 	next := *tables
@@ -1085,6 +1094,10 @@ func (m *Mux) Close() error {
 		if owner == m {
 			delete(next.esp, spi)
 			m.hub.retired[spi] = now
+			if m.hub.unconfirmed == nil {
+				m.hub.unconfirmed = make(map[uint32]*Mux)
+			}
+			m.hub.unconfirmed[spi] = m
 		}
 	}
 	m.hub.tables.Store(&next)
