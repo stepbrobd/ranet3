@@ -550,6 +550,10 @@ func TestSourcedEffectiveMainUsesAnyOriginAndSignalsOnlyChangedAnswers(t *testin
 	}
 	addMain("fd5e:db8:10:2::/80", unix.RTPROT_KERNEL) // n-1 cannot escape the suppressor
 	addMain("fd5e:db8:10:2::1000:0/112", unix.RTPROT_RA)
+	for _, rule := range sourcedForwardedMainRules(r.table.Sourced.To, r.sourcedSources,
+		[]sourcedMainRoute{{to: netip.MustParsePrefix("fd5e:db8:10:2::1000:0/112"), kind: unix.RTN_UNICAST}}) {
+		conn.rules = append(conn.rules, netlink.Message{Kind: unix.RTM_NEWRULE, Data: plat.ruleMessage(rule)})
+	}
 	if err := r.observeSourced(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -588,6 +592,10 @@ func TestSourcedEffectiveMainUsesAnyOriginAndSignalsOnlyChangedAnswers(t *testin
 	default:
 	}
 	addMain(destination.String(), unix.RTPROT_KERNEL)
+	for _, rule := range sourcedForwardedMainRules(r.table.Sourced.To, r.sourcedSources,
+		[]sourcedMainRoute{{to: destination.Prefix, kind: unix.RTN_UNICAST}}) {
+		conn.rules = append(conn.rules, netlink.Message{Kind: unix.RTM_NEWRULE, Data: plat.ruleMessage(rule)})
+	}
 	if err := r.observeSourced(nil); err != nil {
 		t.Fatal(err)
 	}
@@ -638,7 +646,7 @@ func TestSourcedEffectiveHeldChildOverridesEligibleBroadPeer(t *testing.T) {
 	}
 	status, ok := r.SourcedStatus()
 	sections := sourcedSections(destination.Prefix, []netip.Prefix{child})
-	if !ok || status.Rules != 6 || len(status.Answers) != 1+len(sections) ||
+	if !ok || len(status.Answers) != 1+len(sections) ||
 		status.Answers[0].Kind != "refused" || status.Answers[0].To != destination.Prefix ||
 		!slices.ContainsFunc(status.Answers, func(answer SourcedAnswer) bool {
 			return answer.Kind == "tunnel" && answer.From == source && answer.To != destination.Prefix
@@ -647,6 +655,7 @@ func TestSourcedEffectiveHeldChildOverridesEligibleBroadPeer(t *testing.T) {
 	}) {
 		t.Fatalf("coarse eligible pair swallowed a held child: %+v", status)
 	}
+	initialRules := status.Rules
 	if conn.mainReads != 1 {
 		t.Fatalf("one sourced pass made %d main dumps, not one", conn.mainReads)
 	}
@@ -672,7 +681,7 @@ func TestSourcedEffectiveHeldChildOverridesEligibleBroadPeer(t *testing.T) {
 		t.Fatal(err)
 	}
 	status, _ = r.SourcedStatus()
-	if status.State != "limited" || !status.Limited || status.Rules != 6 {
+	if status.State != "limited" || !status.Limited || status.Rules != initialRules {
 		t.Fatalf("link growth did not expose the retained rule count and limit: %+v", status)
 	}
 	conn.failMain = true
@@ -714,6 +723,9 @@ func TestSourcedMainThrowContinuesIntoProtectedAdmission(t *testing.T) {
 		t.Fatalf("throw bypassed retiring-pair guard: %+v", answer)
 	}
 	main[0].kind = unix.RTN_UNREACHABLE
+	rules = append(rules, sourcedExpectedDump(Rule{Family: FamilyIPv6, Priority: prioritySourcedMain,
+		To: schema.PrefixFrom(child), From: schema.PrefixFrom(source), Table: schema.TableMain,
+		suppress: SuppressUpTo(child.Bits() - 1)}, r.table.Proto))
 	answer = sourcedAnswerAt(r, destination, source.Addr(), child.Addr(), main, []Route{peer}, []Route{peer}, rules, true, true)
 	if answer.Kind != "refused" || answer.MainPrefix != child || answer.MainProtocol != unix.RTPROT_RA {
 		t.Fatalf("terminal main refusal continued past its winning route: %+v", answer)

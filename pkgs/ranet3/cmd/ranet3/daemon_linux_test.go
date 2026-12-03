@@ -1000,8 +1000,8 @@ func TestDaemonSourcedReloadRefusalAndKeyOnlyRemoval(t *testing.T) {
 	leftNothing(t, f, was)
 }
 
-// A bound office datagram reaches the authenticated receiver only after the
-// daemon's sourced rule and its source-specific mirror exist in the kernel.
+// A bound office datagram reaches the authenticated receiver through the
+// sourced peer rule without a forwarded main exception when main has no route.
 func TestDaemonSourcedOfficeDatagramReachesReceivingPeer(t *testing.T) {
 	claimNamespace(t)
 	const (
@@ -1262,7 +1262,22 @@ cap:
 	}) {
 		t.Fatalf("the daemon's office admission rule did not read back: %v", rules)
 	}
-	for _, priority := range []uint32{5399, 5401, 5404} {
+	if !slices.ContainsFunc(rules, func(rule kernel.DumpedRule) bool {
+		return rule.Family == kernel.FamilyIPv6 && rule.Protocol == kernel.DefaultProtocol &&
+			rule.Priority == 5401 && rule.To == dest && !rule.From.IsValid() &&
+			rule.IIF == "lo" && rule.Table == 254 && rule.Action == "lookup" &&
+			rule.Suppress == kernel.SuppressUpTo(dest.Bits()-1)
+	}) {
+		t.Fatalf("the daemon's host main exception did not read back: %v", rules)
+	}
+	if slices.ContainsFunc(rules, func(rule kernel.DumpedRule) bool {
+		return rule.Family == kernel.FamilyIPv6 && rule.Priority == 5401 &&
+			rule.From.IsValid() && rule.From.Contains(officeHost.Addr()) &&
+			rule.To.IsValid() && rule.To.Contains(receiverHost.Addr())
+	}) {
+		t.Fatalf("a forwarded main exception without an installed main route read back: %v", rules)
+	}
+	for _, priority := range []uint32{5399, 5404} {
 		if !slices.ContainsFunc(rules, func(rule kernel.DumpedRule) bool {
 			if rule.Family != kernel.FamilyIPv6 || rule.Protocol != kernel.DefaultProtocol ||
 				rule.Priority != priority {
@@ -1271,7 +1286,8 @@ cap:
 			if priority == 5399 {
 				return rule.IIF == daemonTUN && rule.Action == "goto"
 			}
-			return rule.To == dest && rule.From == netip.MustParsePrefix(office)
+			return rule.To == dest && rule.From == netip.MustParsePrefix(office) &&
+				rule.Action == "unreachable"
 		}) {
 			t.Fatalf("the daemon's sourced protection rule %d did not read back: %v", priority, rules)
 		}

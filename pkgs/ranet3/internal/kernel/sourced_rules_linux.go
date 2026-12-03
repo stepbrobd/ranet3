@@ -12,16 +12,17 @@ import (
 	"net/netip"
 	"slices"
 
+	"golang.org/x/sys/unix"
+
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
-// sourcedStandingRules names the main exception and the refusal for each
-// protected destination. Host lookups have no source restriction: the first
-// lookup of an unbound socket has not selected its source yet. Forwarded
-// lookups are scoped to the exact networks known at this pass.
+// sourcedStandingRules keeps host output's main lookup and the refusal for
+// each protected destination. Forwarded main admission is limited to installed
+// main routes, since a cached exception can satisfy a prefix suppressor alone.
 func sourcedStandingRules(destinations []schema.Prefix, networks map[netip.Prefix]struct{}) []Rule {
 	sources := slices.SortedFunc(maps.Keys(networks), comparePrefixes)
-	rules := make([]Rule, 0, 2*len(destinations)*(1+len(sources)))
+	rules := make([]Rule, 0, len(destinations)*(2+len(sources)))
 	for _, destination := range destinations {
 		main := Rule{Family: FamilyIPv6, To: destination, IIF: linuxLoopback, Table: schema.TableMain,
 			Priority: prioritySourcedMain, suppress: SuppressUpTo(destination.Bits() - 1)}
@@ -29,13 +30,46 @@ func sourcedStandingRules(destinations []schema.Prefix, networks map[netip.Prefi
 			Priority: prioritySourcedRefused, action: actionUnreachable}
 		rules = append(rules, main, refused)
 		for _, prefix := range sources {
-			from := schema.PrefixFrom(prefix)
-			main.IIF, main.From = "", from
-			refused.IIF, refused.From = "", from
-			rules = append(rules, main, refused)
+			refused.IIF, refused.From = "", schema.PrefixFrom(prefix)
+			rules = append(rules, refused)
 		}
 	}
 	slices.SortStableFunc(rules, func(a, b Rule) int { return cmp.Compare(a.Priority, b.Priority) })
+	return rules
+}
+
+func sourcedForwardedMainRules(destinations []schema.Prefix, networks map[netip.Prefix]struct{}, installed []sourcedMainRoute) []Rule {
+	var rules []Rule
+	for _, destination := range destinations {
+		for _, route := range installed {
+			if route.kind == unix.RTN_THROW || !destination.Prefix.Contains(route.to.Addr()) ||
+				route.to.Bits() < destination.Bits() {
+				continue
+			}
+			for source := range networks {
+				from := source
+				if route.from.IsValid() {
+					if !route.from.Overlaps(source) {
+						continue
+					}
+					if route.from.Bits() > source.Bits() {
+						from = route.from
+					}
+				}
+				rule := Rule{Family: FamilyIPv6, To: schema.PrefixFrom(route.to), From: schema.PrefixFrom(from),
+					Table: schema.TableMain, Priority: prioritySourcedMain, suppress: SuppressUpTo(route.to.Bits() - 1)}
+				if !slices.Contains(rules, rule) {
+					rules = append(rules, rule)
+				}
+			}
+		}
+	}
+	slices.SortFunc(rules, func(a, b Rule) int {
+		if order := comparePrefixes(a.To.Prefix, b.To.Prefix); order != 0 {
+			return order
+		}
+		return comparePrefixes(a.From.Prefix, b.From.Prefix)
+	})
 	return rules
 }
 

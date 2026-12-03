@@ -54,9 +54,10 @@ func sourcedSections(base netip.Prefix, cuts []netip.Prefix) []netip.Prefix {
 	return sections
 }
 
-func sourcedReadRule(rules []DumpedRule, proto uint8, table schema.TableID, priority uint32, destination schema.Prefix, source netip.Addr) bool {
+func sourcedReadRule(rules []DumpedRule, proto uint8, table schema.TableID, priority uint32, destination schema.Prefix, source, target netip.Addr) bool {
 	return slices.ContainsFunc(rules, func(held DumpedRule) bool {
-		if held.Priority != priority || held.To != destination.Prefix {
+		if held.Priority != priority || held.To != destination.Prefix &&
+			(priority != prioritySourcedMain || !held.To.IsValid() || !destination.Prefix.Contains(held.To.Addr()) || !held.To.Contains(target)) {
 			return false
 		}
 		switch priority {
@@ -103,10 +104,10 @@ func sourcedAnswerAt(r *Reconciler, destination schema.Prefix, source, target ne
 	if source.IsValid() {
 		answer.From = netip.PrefixFrom(source, 128)
 	}
-	mainRule := sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedMain, destination, source)
-	refusal := sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedRefused, destination, source)
-	guard := sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedGuard, destination, source)
-	answer.Protection = mainRule && (refusal || guard)
+	mainRule := sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedMain, destination, source, target)
+	refusal := sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedRefused, destination, source, target)
+	guard := sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedGuard, destination, source, target)
+	answer.Protection = refusal || guard
 	if mainRule {
 		if winner, ok := sourcedMainWinner(main, source, target); ok {
 			switch winner.kind {
@@ -127,10 +128,10 @@ func sourcedAnswerAt(r *Reconciler, destination schema.Prefix, source, target ne
 		answer.Kind = "refused"
 		return answer
 	}
-	if !mainRule || !refusal {
+	if !refusal {
 		return answer
 	}
-	if source.IsValid() && ingress && mainTarget && sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedPeer, destination, source) {
+	if source.IsValid() && ingress && mainTarget && sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedPeer, destination, source, target) {
 		peer, verdict, match := r.src.Resolve(source, target)
 		if verdict == netstack.RoutePeer && peer != nil && match.Bits > 0 && !match.Counted {
 			if route, ok := sourcedMirrorWinner(mirror, source, target); ok && !route.Unreachable && !route.Throw {
@@ -365,7 +366,7 @@ func (p *netlinkPlatform) sourcedObserved(r *Reconciler, desired []Route) (statu
 				for i, section := range sections {
 					answer := p.confirmSourcedWinner(r, rules, &earlier, part, section,
 						sourcedAnswerAt(r, destination, part.Addr(), section.Addr(), main, mirror, desired, rules, ingress, mainTarget))
-					if answer.Kind != "unknown" && sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedPeer, destination, part.Addr()) {
+					if answer.Kind != "unknown" && sourcedReadRule(rules, r.table.Proto, r.table.Sourced.ID, prioritySourcedPeer, destination, part.Addr(), section.Addr()) {
 						for _, arrival := range arrivals {
 							if err := probe(RouteRead{Source: part.Addr(), Destination: section.Addr(), IIF: arrival}, answer); err != nil {
 								return status, err

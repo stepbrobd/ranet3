@@ -112,6 +112,22 @@ func (p *netlinkPlatform) standSourced(r *Reconciler, network passNetwork) error
 			}
 		}
 	}
+	installed, err := p.sourcedMain(key.To)
+	if err != nil {
+		return errors.Join(err, p.dropSourcedForwardedMain())
+	}
+	wantedForwarded := sourcedForwardedMainRules(key.To, sources, installed)
+	for _, held := range v.rules {
+		if held.Priority != prioritySourcedMain || !held.From.IsValid() {
+			continue
+		}
+		if rule, owned := sourcedStandingOwnedRule(held, p.table.Proto); owned && !slices.Contains(wantedForwarded, rule) {
+			if err := v.remove(rule); err != nil {
+				return err
+			}
+		}
+	}
+	wanted = append(wanted, wantedForwarded...)
 	for _, rule := range wanted {
 		if rule.Priority == prioritySourcedMain {
 			if err := v.add(rule); err != nil {
@@ -545,11 +561,34 @@ func sourcedStandingOwnedRule(held DumpedRule, proto uint8) (Rule, bool) {
 	return rule, sourcedExactShape(held, rule, proto)
 }
 
+func (p *netlinkPlatform) dropSourcedForwardedMain() error {
+	v := sourcedRuleView{p: p}
+	if err := v.read(); err != nil {
+		return err
+	}
+	for _, held := range v.rules {
+		if held.Priority != prioritySourcedMain || !held.From.IsValid() {
+			continue
+		}
+		if rule, owned := sourcedStandingOwnedRule(held, p.table.Proto); owned {
+			if err := v.remove(rule); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // retireSourcedStanding removes obsolete D/source protection only after
 // admission and the mirror have converged. A guard retains its D's refusals
 // until the foreign selector leaves and a later pass removes the guard.
 func (p *netlinkPlatform) retireSourcedStanding(r *Reconciler) error {
-	wanted := sourcedStandingRules(r.table.Sourced.To, r.sourcedSources)
+	installed, err := p.sourcedMain(r.table.Sourced.To)
+	if err != nil {
+		return errors.Join(err, p.dropSourcedForwardedMain())
+	}
+	wanted := append(sourcedStandingRules(r.table.Sourced.To, r.sourcedSources),
+		sourcedForwardedMainRules(r.table.Sourced.To, r.sourcedSources, installed)...)
 	v := sourcedRuleView{p: p}
 	if err := v.read(); err != nil {
 		return err

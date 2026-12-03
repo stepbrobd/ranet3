@@ -201,7 +201,7 @@ func TestSourcedEventsFollowCommittedReloadAndWithdrawal(t *testing.T) {
 	r, _, _, stop := sourcedTransactionHarness(t, bus)
 	defer stop()
 	wantActive := map[string]string{"state": "active", "named": "1", "supported": "1",
-		"pairs": "1", "rules": "4", "limited": "false"}
+		"pairs": "1", "rules": "3", "limited": "false"}
 	if got := sourcedEventAttrs(bus); len(got) != 1 || !maps.Equal(got[0], wantActive) {
 		t.Fatalf("first committed answer emitted %v, want %v", got, wantActive)
 	}

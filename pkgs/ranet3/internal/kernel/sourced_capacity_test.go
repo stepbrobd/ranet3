@@ -134,12 +134,17 @@ func TestSourcedStandingShapesProtectUnboundAndForwarded(t *testing.T) {
 	got := sourcedStandingRules([]schema.Prefix{destination}, map[netip.Prefix]struct{}{source: {}})
 	want := []Rule{
 		{Family: FamilyIPv6, To: destination, IIF: linuxLoopback, Table: schema.TableMain, Priority: 5401, suppress: SuppressUpTo(95)},
-		{Family: FamilyIPv6, To: destination, From: forwarded, Table: schema.TableMain, Priority: 5401, suppress: SuppressUpTo(95)},
 		{Family: FamilyIPv6, To: destination, IIF: linuxLoopback, Priority: 5404, action: actionUnreachable},
 		{Family: FamilyIPv6, To: destination, From: forwarded, Priority: 5404, action: actionUnreachable},
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("sourced host and forwarded shapes = %v, want %v", got, want)
+	}
+	forwardedMain := sourcedForwardedMainRules([]schema.Prefix{destination}, map[netip.Prefix]struct{}{source: {}},
+		[]sourcedMainRoute{{to: destination.Prefix, kind: unix.RTN_UNICAST}})
+	if len(forwardedMain) != 1 || forwardedMain[0] != (Rule{Family: FamilyIPv6, To: destination,
+		From: forwarded, Table: schema.TableMain, Priority: 5401, suppress: SuppressUpTo(95)}) {
+		t.Fatalf("installed main exception = %v", forwardedMain)
 	}
 	if skip := sourcedIngressRule("ranet0"); skip != (Rule{Family: FamilyIPv6, Priority: 5399, IIF: "ranet0", FWMask: ^uint32(0), action: actionGoto, target: 5410}) {
 		t.Fatalf("unmarked tun skip = %v", skip)
