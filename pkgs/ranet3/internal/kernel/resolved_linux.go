@@ -67,8 +67,8 @@ func readResolvedReply(reader io.Reader) ([]byte, error) {
 func linkServers(reply []byte) ([]LinkResolver, error) {
 	var answer struct {
 		Error      string `json:"error"`
-		Parameters struct {
-			Configuration []struct {
+		Parameters *struct {
+			Configuration *[]struct {
 				Ifname  string `json:"ifname"`
 				Servers []struct {
 					Raw []int `json:"address"`
@@ -82,8 +82,11 @@ func linkServers(reply []byte) ([]LinkResolver, error) {
 	if answer.Error != "" {
 		return nil, fmt.Errorf("kernel: systemd-resolved answered %s", answer.Error)
 	}
+	if answer.Parameters == nil || answer.Parameters.Configuration == nil {
+		return nil, errors.New("kernel: systemd-resolved reply has no DNS configuration")
+	}
 	var out []LinkResolver
-	for _, link := range answer.Parameters.Configuration {
+	for _, link := range *answer.Parameters.Configuration {
 		if link.Ifname == "" {
 			continue
 		}
