@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"sync"
@@ -33,6 +34,12 @@ func (r *tcpRelay) held() [3]int {
 	r.x.flows.mu.Lock()
 	defer r.x.flows.mu.Unlock()
 	return [3]int{dials, connections, r.x.flows.open}
+}
+
+func (r *tcpRelay) sourceCounts() map[netip.Addr]int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return maps.Clone(r.bySource)
 }
 
 // heldCount is the flows hold keeps
@@ -184,6 +191,9 @@ func TestDialsConnectionsAndSharesComeBackAfterFailures(t *testing.T) {
 			if held := x.tcp.held(); held != [3]int{syns - 1, syns - 1, syns - 1} {
 				t.Errorf("dials, connections and flows %v while dialing, want %d each", held, syns-1)
 			}
+			if counts := x.tcp.sourceCounts(); c.sources > 1 && len(counts) != syns-1 || c.sources <= 1 && counts[leaf4] != syns-1 {
+				t.Errorf("source connection counts %v while dialing, want %d connections", counts, syns-1)
+			}
 			released()
 			deadline := time.Now().Add(exitWait)
 			for x.tcp.held() != [3]int{} && time.Now().Before(deadline) {
@@ -192,7 +202,64 @@ func TestDialsConnectionsAndSharesComeBackAfterFailures(t *testing.T) {
 			if held := x.tcp.held(); held != [3]int{} {
 				t.Errorf("dials, connections and flows %v after every dial failed, want none", held)
 			}
+			if counts := x.tcp.sourceCounts(); len(counts) != 0 {
+				t.Errorf("source connection counts %v after every dial failed, want none", counts)
+			}
 		})
+	}
+}
+
+// One source cannot occupy every TCP slot before another source's SYN arrives.
+func TestTCPSourceFloodReservesSecondSourceSlot(t *testing.T) {
+	release := make(chan struct{})
+	released := sync.OnceFunc(func() { close(release) })
+	mesh := newFakeMesh()
+	p := &fakePlatform{routes4: true, routes6: true}
+	rt := Runtime{Mesh: mesh, Platform: p.platform(), Limits: testLimits(), Hooks: unheard}
+	rt.Limits.Connections, rt.Limits.Dials, rt.Limits.Flows = 4, 4, 16
+	rt.Platform.Prepare = func(_ string, to netip.AddrPort, _ syscall.RawConn) error {
+		if !to.IsValid() {
+			return nil
+		}
+		<-release
+		return syscall.ENETUNREACH
+	}
+	x, err := New(exitConfig(), rt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.answers = mesh.OpenLane()
+	defer closeWithin(t, x)
+	defer released()
+	server := netip.AddrPortFrom(server4, 80)
+	for i := range 4 {
+		leaf := netip.AddrPortFrom(leaf4, uint16(40000+i))
+		x.link.deliver(tcpSegment(leaf, server, 1000, 0, tcpSYN, nil))
+	}
+	second := netip.AddrPortFrom(other4, 40000)
+	x.link.deliver(tcpSegment(second, server, 1000, 0, tcpSYN, nil))
+	if held := x.tcp.held(); held != [3]int{3, 3, 3} {
+		t.Errorf("dials, connections and flows %v, want three including the second source", held)
+	}
+	if counts := x.tcp.sourceCounts(); counts[leaf4] != 2 || counts[other4] != 1 {
+		t.Errorf("source connection counts %v, want two for the first source and one for the second", counts)
+	}
+	if answers := mesh.answered(); len(answers) != 2 {
+		t.Errorf("answered %v, want the two excess SYNs from the first source", answers)
+	}
+	x.counts.mu.Lock()
+	refused := x.counts.refused[reasonConnections]
+	x.counts.mu.Unlock()
+	if refused != 2 {
+		t.Errorf("refused %d connections, want the first source's two excess SYNs", refused)
+	}
+	released()
+	deadline := time.Now().Add(exitWait)
+	for x.tcp.held() != [3]int{} && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if counts := x.tcp.sourceCounts(); len(counts) != 0 {
+		t.Errorf("source connection counts %v after the failed dials, want none", counts)
 	}
 }
 
