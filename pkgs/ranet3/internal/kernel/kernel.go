@@ -1500,6 +1500,10 @@ func (r *Reconciler) Run(ctx context.Context) error {
 		if r.activeReload != nil {
 			if firstErr != nil {
 				firstErr = r.restoreSourcedReload(firstErr)
+				ticker.Reset(r.table.Reconcile.Duration())
+				if retry.backoff != 0 {
+					retry.Reset(min(retry.backoff, r.table.Reconcile.Duration()))
+				}
 			} else {
 				r.reloadPrevious = nil
 				r.reloadState = nil
