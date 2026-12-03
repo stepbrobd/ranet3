@@ -5,6 +5,7 @@ package site
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,6 +55,8 @@ func TestUnvettedUntilVettedOnOrAfterTheLastUpdate(t *testing.T) {
 const front = "---\ntitle: T\ndescription: D\ncreated: 2026-10-01\nupdated: 2026-10-02\norder: 10\n---\n"
 
 const landing = "---\ntitle: T\ndescription: D\ncreated: 2026-10-01\nupdated: 2026-10-02\nlayout: bare\n---\n"
+
+const buildConfig = "title: Test\nurl: https://example.invalid\nmetas:\n  go-import: example.invalid git https://example.invalid/repo\n  go-source: a b c d\nanalytics:\n  src: https://example.invalid/stats\n  domain: example.invalid\ncta:\n  title: Contact\n  href: /\nfooter:\n  title: Test\n"
 
 func writePages(t *testing.T, files map[string]string) string {
 	t.Helper()
@@ -298,7 +301,7 @@ func TestRenderRefusesLinksThatLeadNowhere(t *testing.T) {
 
 func TestBuildNeverPublishesPartialSite(t *testing.T) {
 	root := writePages(t, map[string]string{
-		"site.yaml":                   "title: Test\nurl: https://example.invalid\nmetas:\n  go-import: example.invalid git https://example.invalid/repo\n  go-source: a b c d\nanalytics:\n  src: https://example.invalid/stats\n  domain: example.invalid\ncta:\n  title: Contact\n  href: /\nfooter:\n  title: Test\n",
+		"site.yaml":                   buildConfig,
 		"pages/index.md":              landing,
 		"pages/docs/index.md":         front + "## Local\n",
 		"static/favicon.svg":          "<svg/>",
@@ -315,6 +318,59 @@ func TestBuildNeverPublishesPartialSite(t *testing.T) {
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Errorf("failed build published %s: %v", out, err)
+	}
+	entries, err := os.ReadDir(filepath.Dir(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("failed build left output or temporary directories: %v", entries)
+	}
+}
+
+func TestBuildPublishesCompleteSiteAndRefusesExistingOutput(t *testing.T) {
+	root := writePages(t, map[string]string{
+		"site.yaml":           buildConfig,
+		"pages/index.md":      landing,
+		"pages/docs/index.md": front + "## Local\n",
+		"static/favicon.svg":  "<svg/>",
+	})
+	tool, err := exec.LookPath("echo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tools := Tools{Tailwind: tool, Resvg: tool, Font: "test-font"}
+	parent := t.TempDir()
+	out := filepath.Join(parent, "published")
+	if err := Build(context.Background(), root, out, tools); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(out, indexFile)); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "published" {
+		t.Errorf("successful build left temporary directories: %v", entries)
+	}
+	existing := filepath.Join(parent, "existing")
+	if err := os.Mkdir(existing, dirMode); err != nil {
+		t.Fatal(err)
+	}
+	if err := Build(context.Background(), root, existing, tools); !errors.Is(err, os.ErrExist) {
+		t.Errorf("Build to existing empty directory: %v, want existence error", err)
+	}
+	entries, err = os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 || entries[0].Name() != "existing" || entries[1].Name() != "published" {
+		t.Errorf("refused build changed output directories: %v", entries)
+	}
+	if entries, err := os.ReadDir(existing); err != nil || len(entries) != 0 {
+		t.Errorf("refused build changed existing empty directory: %v, %v", entries, err)
 	}
 }
 
@@ -341,5 +397,19 @@ func TestRenderRefusesAlternateHTMLLinkAttributes(t *testing.T) {
 				t.Errorf("Render error %v, want invalid link %q", err, tc.link)
 			}
 		})
+	}
+}
+
+func TestRenderAcceptsAlternateHTMLLocalLinks(t *testing.T) {
+	ps, err := loadPages(writePages(t, map[string]string{
+		"index.md":      landing + "## Local\n\n<a HREF='#local'>one</a>\n<a href=#local>two</a>\n<a hReF = \"#local\">three</a>\n",
+		"docs/index.md": front + "## Local\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Site{pages: ps, static: fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}}, files: fstest.MapFS{}}
+	if _, err := s.Render(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 }
