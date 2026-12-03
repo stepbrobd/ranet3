@@ -372,7 +372,7 @@ func newKernelExit(t testing.TB, host egresstest.Host, cfg egress.Egress, hooks 
 			Write:         host.Write,
 			Done:          done,
 			MeshAddresses: host.Mesh,
-			Forwarding:    func() (v4, v6 bool) { inExit(func() { v4, v6 = client.Forwarding() }); return v4, v6 },
+			Forwarding:    func() (v4, v6 *bool) { inExit(func() { v4, v6 = client.Forwarding() }); return v4, v6 },
 			Lookup: func(lookups []kernelexit.Lookup) (answers []kernelexit.Answer, err error) {
 				inExit(func() { answers, err = client.RouteLookups(lookups) })
 				return answers, err

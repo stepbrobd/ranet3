@@ -27,7 +27,7 @@ func TestGuardDoesNotAdoptAnotherOwnersTable(t *testing.T) {
 		Advertise: []schema.Prefix{schema.MustPrefix("0.0.0.0/0")},
 		Translate: []egress.Class{{From: schema.MustPrefix("0.0.0.0/0"), To: egress.Translation{Addr: netip.MustParseAddr("198.51.100.7")}}},
 	}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	rules := newTranslator(cfg, rt, &fakeBackend{}).desired()
 	old, err := newSourceGuard(cfg.Translated(rt.Steered))
 	if err != nil {

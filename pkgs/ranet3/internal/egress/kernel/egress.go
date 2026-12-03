@@ -123,10 +123,9 @@ type Runtime struct {
 	// this node sends from one of them out of another link leaves under that
 	// address's class.
 	MeshAddresses []netip.Addr
-	// Forwarding reports whether the host forwards, per family. It is supplied
-	// rather than read here so that the node has one answer to the question
-	// and not two: internal/client owns the reading.
-	Forwarding func() (v4, v6 bool)
+	// Forwarding reads each family's setting, nil where it cannot be read.
+	// internal/client owns the reading.
+	Forwarding func() (v4, v6 *bool)
 	// Lookup answers a pass's route lookups in one batch, and Sysctl reads a
 	// setting under /proc/sys by its path there, the empty string where it
 	// cannot. Both are supplied as Forwarding is, so this package makes no
@@ -961,7 +960,7 @@ func (t *Translator) reconcile() error {
 	// another hook, which an apply that failed leaves in place, changes what
 	// a chain does to a packet.
 	v4, v6 := t.rt.Forwarding()
-	forwards := map[uint8]bool{egress.FamilyIPv4: v4, egress.FamilyIPv6: v6}
+	forwards := map[uint8]*bool{egress.FamilyIPv4: v4, egress.FamilyIPv6: v6}
 	unwritten := map[uint8]string{}
 	for _, family := range []uint8{egress.FamilyIPv4, egress.FamilyIPv6} {
 		switch {
@@ -980,7 +979,7 @@ func (t *Translator) reconcile() error {
 	}
 	j4, j6 := judged[egress.FamilyIPv4], judged[egress.FamilyIPv6]
 	skipped := skippedText(j4, j6)
-	t.SetReady(egress.Readiness{Ready4: j4.ready, Ready6: j6.ready, Why4: j4.why, Why6: j6.why, Carries4: v4, Carries6: v6, Skipped: skipped})
+	t.SetReady(egress.Readiness{Ready4: j4.ready, Ready6: j6.ready, Why4: j4.why, Why6: j6.why, Carries4: v4 != nil && *v4, Carries6: v6 != nil && *v6, Skipped: skipped})
 	moved := t.Publish(announced)
 
 	// the counters are the host's, and a pass that could not read them keeps the

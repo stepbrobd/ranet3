@@ -80,7 +80,7 @@ func TestGuardAmbiguousWriteReadback(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			netnstest.EnterEmpty(t)
-			rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+			rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 			be, err := newBackend(egress.Egress{}, rt)
 			if err != nil {
 				t.Fatal(err)
@@ -143,7 +143,7 @@ func TestGuardRetryAfterCommittedWriteWithFailedReadback(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			netnstest.EnterEmpty(t)
-			rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+			rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 			be, err := newBackend(egress.Egress{}, rt)
 			if err != nil {
 				t.Fatal(err)
@@ -220,7 +220,7 @@ func TestGuardDoesNotReplaceUnownedTable(t *testing.T) {
 	if err := conn.Batch(requests); err != nil {
 		t.Fatal(err)
 	}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(egress.Egress{}, rt)
 	if err != nil {
 		t.Fatal(err)
@@ -259,7 +259,7 @@ func TestUnownedGuardReplacesStaleTableAndCloses(t *testing.T) {
 	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (bool, bool) { return true, true }, Sysctl: readsNothing, Hooks: unheard}
+	rt := Runtime{Interface: "ranet0", Steered: true, Forwarding: func() (*bool, *bool) { return new(true), new(true) }, Sysctl: readsNothing, Hooks: unheard}
 	be, err := newBackend(egress.Egress{}, rt)
 	if err != nil {
 		t.Fatal(err)

@@ -23,7 +23,7 @@ func egressFixtures(passAt time.Time) map[string]EgressInfo {
 	advertise := []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24"), netip.MustParsePrefix("2001:db8::/32")}
 	status := EgressStatus{
 		Enabled: true, Where: "nftables table inet ranet3 chains forward, forward6 and postrouting",
-		Ready: []string{"ipv4"}, Unready: "the kernel does not forward ipv6",
+		Ready: []string{"ipv4"}, Unready: "forwarding is off for ipv6",
 		Advertise: advertise, Announced: advertise[:1], FlowsPerSource: 1000,
 		PassAt: passAt, Installed: 5, Flows: 12, Bytes: 960,
 	}
@@ -44,7 +44,7 @@ func egressFixtures(passAt time.Time) map[string]EgressInfo {
 		},
 		Families: []EgressFamily{
 			{Family: "ipv4", Ready: true, Forwarding: true, Lookups: []EgressLookup{lookup}},
-			{Family: "ipv6", Why: "the kernel does not forward ipv6"},
+			{Family: "ipv6", Why: "forwarding is off for ipv6"},
 		},
 		RPFilter: []RouteSetting{{Name: "net/ipv4/conf/all/rp_filter", Value: "0"}, {Name: "net/ipv4/conf/up0/rp_filter", Value: "2"}, {Name: "net/ipv4/conf/up1/rp_filter", Err: "unreadable"}},
 	}

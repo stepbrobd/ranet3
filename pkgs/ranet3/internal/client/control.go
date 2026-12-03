@@ -25,11 +25,8 @@ import (
 //
 // Nothing here writes. The verbs that do are in write.go and updown.go.
 
-// Forwarding reports confirmed host forwarding per family for the egress capability
-// an unread setting cannot establish that the kernel forwards the family
-func Forwarding() (v4, v6 bool) { return forwardsWhenKnown(hostForwarding()) }
-
-func forwardsWhenKnown(v4, v6 *bool) (bool, bool) { return v4 != nil && *v4, v6 != nil && *v6 }
+// Forwarding reports each family's forwarding setting, nil where unread
+func Forwarding() (v4, v6 *bool) { return hostForwarding() }
 
 func (c *Client) Status() control.Status {
 	view := c.serving.Load()

@@ -96,7 +96,7 @@ func exits() hegel.Generator[exit] {
 		rt := Runtime{
 			Interface:     "ranet0",
 			MeshAddresses: mesh,
-			Forwarding:    func() (bool, bool) { return true, true },
+			Forwarding:    func() (*bool, *bool) { return new(true), new(true) },
 			Lookup:        holdsEvery,
 			Sysctl:        readsNothing,
 			Steered:       hegel.Draw(tc, hegel.Booleans()),
@@ -647,7 +647,7 @@ func (now step) load(be *fakeBackend) {
 // onHost points rt's forwarding reader at the host now describes, read at each
 // call
 func onHost(rt *Runtime, now *step) {
-	rt.Forwarding = func() (bool, bool) { return now.forward4, now.forward6 }
+	rt.Forwarding = func() (*bool, *bool) { return &now.forward4, &now.forward6 }
 }
 
 // writtenAfter is whether each family's chain reads back as the translator
