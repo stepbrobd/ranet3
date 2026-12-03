@@ -74,8 +74,8 @@ func run(ctx context.Context, dir string, stdin io.Reader, bin string, args ...s
 
 // Build writes the site from the sources under root to out, minified as it
 // is served. out must not exist yet. All files are written in a private
-// sibling before an empty out is created and replaced with the complete site.
-func Build(ctx context.Context, root, out string, tools Tools) error {
+// sibling before the complete directory is renamed to out.
+func Build(ctx context.Context, root, out string, tools Tools) (retErr error) {
 	s, err := Load(root)
 	if err != nil {
 		return err
@@ -138,18 +138,27 @@ func Build(ctx context.Context, root, out string, tools Tools) error {
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tmp)
+	defer func() {
+		if tmp != "" {
+			if err := os.RemoveAll(tmp); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("%s: cleanup: %w", tmp, err))
+			}
+		}
+	}()
 	for file, b := range files {
 		if err := write(filepath.Join(tmp, filepath.FromSlash(file)), b); err != nil {
 			return err
 		}
 	}
-	if err := os.Mkdir(out, dirMode); err != nil {
+	if _, err := os.Lstat(out); err == nil {
+		return fmt.Errorf("%s: %w", out, fs.ErrExist)
+	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	if err := os.Rename(tmp, out); err != nil {
-		return errors.Join(err, os.Remove(out))
+		return err
 	}
+	tmp = ""
 	return nil
 }
 
