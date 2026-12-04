@@ -47,8 +47,9 @@ The loader also refuses, with the line number:
 - A YAML merge key (`<<`). TOML and JSON have no spelling for one, so a file
   writes each setting where it is used.
 
-A second YAML document after the first, such as 2 files joined with `cat`, is
-refused too.
+A second YAML document that carries content, such as 2 files joined with `cat`,
+is refused even after any number of empty documents. A file ending in a
+separator, an end marker, a comment after a separator or blank lines loads.
 
 ### JSON files
 
