@@ -4,7 +4,7 @@
 title: "Metrics"
 description: "The Prometheus series a node exports."
 created: 2026-09-12
-updated: 2026-11-30
+updated: 2026-12-04
 order: 90
 ---
 
@@ -321,16 +321,17 @@ together, and they mean this node cannot seal and send as fast as traffic is
 offered, not that a path is slow. The rest of the counter, the total less the
 delay drops, counts what the budgets refused, together with a closing peer's
 packets, reservations the outbound SA refused and batches that failed to seal.
-The last 2, and a batch sealed for a peer that closed before taking it, leave a
-`netstack send batch failed` warning in the log naming `dropped_total`, this
-counter, but for the segments an End sent on and the ICMP errors sent through a
-peer, whose loss to a closed peer leaves the warning
+The last 2 leave a `netstack send batch failed` warning in the log naming
+`dropped_total`, this counter, but for the segments an End sent on and the ICMP
+errors sent through a peer, whose loss to a closed peer leaves the warning
 `the transport lost a forwarded segment` or `the transport lost an icmp error`
-instead, at most once every 30 seconds with the other segment drops. A closing
-peer ends its session, so the rest climbing on a live session without that
-warning is a budget refusing: a burst, a CPU that cannot keep the peer's sender
-running, or a transport that stopped taking packets for longer than the budget
-lasts. `ranet3_peer_send_failed_total` stays apart from all of these: those
+instead, at most once every 30 seconds with the other segment drops. A batch
+sealed for a peer that closed before taking it raises the counter without a
+`netstack send batch failed` warning. A closing peer ends its session, so the
+rest climbing on a live session without that warning is a budget refusing: a
+burst, a CPU that cannot keep the peer's sender running, or a transport that
+stopped taking packets for longer than the budget lasts.
+`ranet3_peer_send_failed_total` stays apart from all of these: those
 packets were sealed and the transport lost them, which is the link failing
 rather than this node choosing, and their warning names `send_failed_total`. A
 peer writes 1 of the 2 warnings at most once every 10 seconds.
