@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-02
+updated: 2026-12-04
 order: 10
 ---
 
@@ -191,8 +191,9 @@ In a docs page, write a link to another page or file of the site as
 `[text](destination)`, for example `[Testing](testing.md)`. The build refuses a
 reference link such as `[Testing][test]` with `[test]: testing.md`, or an
 angle-bracket destination such as `[Testing](<testing.md>)`.
-`internal/site/newSourceLink` in `markdown.go` checks this form for links into
-the site. Links off the site may take any form.
+`internal/site/newSourceLink` in `markdown.go` checks this form when a
+destination resolves to a path beginning with `/`, including protocol-relative
+off-site addresses. Other off-site links may take any form.
 
 `.github/workflows/pages.yaml` deploys `raweb3` to GitHub Pages when a push to
 `master` of `ranet3/ranet3` changes `pkgs/raweb3`, the workflow, `flake.nix`,
