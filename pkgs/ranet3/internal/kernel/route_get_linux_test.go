@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/netip"
 	"os"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +31,37 @@ func TestShortOIFFailsClosed(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "RTA_OIF") {
 			t.Errorf("RTA_OIF with %d bytes: route %+v, indexes %v, error %v, want a named refusal", len(value), route, indexes, err)
 		}
+	}
+}
+
+func TestRouteGetRefusesUnreadOrShortReply(t *testing.T) {
+	dst := netip.MustParseAddr("192.0.2.1")
+	for _, tc := range []struct {
+		name    string
+		replies []netlink.Message
+	}{
+		{name: "unread"},
+		{name: "short", replies: []netlink.Message{{Kind: unix.RTM_NEWROUTE, Data: []byte{unix.AF_INET, 0}}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			conn := &fakeNetlink{replies: tc.replies}
+			route, indexes, err := matchedRoute(conn, netip.Addr{}, dst, 0, 0, 0)
+			if err == nil || !strings.Contains(err.Error(), "was not answered") || !reflect.DeepEqual(route, MatchedRoute{}) || indexes != nil {
+				t.Errorf("RouteGet read answered %+v through %v with %v, want an unanswered route refusal", route, indexes, err)
+			}
+
+			conn = &fakeNetlink{replies: tc.replies}
+			answers, err := routeGetBatch(conn, []RouteRead{{Destination: dst, Reply: true}})
+			if err != nil || len(answers) != 1 {
+				t.Fatalf("RouteGetBatch answered %d reads with %v, want one per-read refusal", len(answers), err)
+			}
+			answer := answers[0]
+			if answer.Err == nil || !strings.Contains(answer.Err.Error(), "was not answered") ||
+				!reflect.DeepEqual(answer.Route, MatchedRoute{}) || answer.ReplyErr == nil ||
+				!reflect.DeepEqual(answer.Reply, MatchedRoute{}) || answer.ReplyIIF != "" {
+				t.Errorf("RouteGetBatch answered %+v, want an unanswered route and unread reply", answer)
+			}
+		})
 	}
 }
 
