@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -338,6 +339,38 @@ func TestClientRoundTripsEveryVerb(t *testing.T) {
 	if sink.verb != "up" {
 		t.Errorf("up arrived as %+v", sink)
 	}
+}
+
+func TestClientRefusesAnswersOverLimit(t *testing.T) {
+	t.Run("result", func(t *testing.T) {
+		valid := `{"detail":"ok"}`
+		body := valid + strings.Repeat(" ", maxAnswer-len(valid)) + "x"
+		result, err := decode[Result](PathUp, &http.Response{
+			StatusCode: http.StatusOK,
+			Body:       io.NopCloser(strings.NewReader(body)),
+		})
+		if err == nil || !strings.Contains(err.Error(), "answer exceeds") || !strings.Contains(err.Error(), PathUp) {
+			t.Errorf("oversized result returned %+v, %v, want a named limit error", result, err)
+		}
+	})
+
+	t.Run("metrics", func(t *testing.T) {
+		path := socketPath(t)
+		listener, err := net.Listen("unix", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, strings.Repeat("x", maxAnswer+1))
+		})}
+		go server.Serve(listener)
+		t.Cleanup(func() { server.Close() })
+
+		text, err := Dial(path).Metrics()
+		if err == nil || !strings.Contains(err.Error(), "answer exceeds") || !strings.Contains(err.Error(), PathMetrics) {
+			t.Errorf("oversized scrape returned %d bytes, %v, want a named limit error", len(text), err)
+		}
+	})
 }
 
 // slowSink takes four request timeouts over a reload, and refuses it if its context ends first

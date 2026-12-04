@@ -121,9 +121,9 @@ func (c *Client) Metrics() (string, error) {
 		return "", c.explain(err)
 	}
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxAnswer))
+	body, err := readAnswer(PathMetrics, response.Body)
 	if err != nil {
-		return "", fmt.Errorf("control: reading %s: %w", PathMetrics, err)
+		return "", err
 	}
 	if response.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("control: %s: %s: %s", PathMetrics, response.Status, trimLine(body))
@@ -173,9 +173,9 @@ func (c *Client) call(path string, request Request) (Result, error) {
 func decode[T any](path string, response *http.Response) (T, error) {
 	var out T
 	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxAnswer))
+	body, err := readAnswer(path, response.Body)
 	if err != nil {
-		return out, fmt.Errorf("control: reading %s: %w", path, err)
+		return out, err
 	}
 	if response.StatusCode != http.StatusOK {
 		return out, fmt.Errorf("control: %s: %s: %s", path, response.Status, trimLine(body))
@@ -184,6 +184,17 @@ func decode[T any](path string, response *http.Response) (T, error) {
 		return out, fmt.Errorf("control: decoding %s: %w", path, err)
 	}
 	return out, nil
+}
+
+func readAnswer(path string, r io.Reader) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, maxAnswer+1))
+	if err != nil {
+		return nil, fmt.Errorf("control: reading %s: %w", path, err)
+	}
+	if len(body) > maxAnswer {
+		return nil, fmt.Errorf("control: %s: answer exceeds %d bytes", path, maxAnswer)
+	}
+	return body, nil
 }
 
 // explain turns a dial failure into the sentence an operator can act on. The
