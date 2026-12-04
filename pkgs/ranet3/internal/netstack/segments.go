@@ -5,6 +5,7 @@ package netstack
 
 import (
 	"cmp"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"log/slog"
@@ -594,7 +595,7 @@ func (m *Mesh) noteECNUnused(outer, inner []byte) {
 	}
 	length := 40
 	if inner[0]>>4 == 4 {
-		length = int(inner[0]&0x0f) * 4
+		length = min(int(inner[0]&0x0f)*4, int(binary.BigEndian.Uint16(inner[2:4])))
 	}
 	header := hex.EncodeToString(inner[:min(len(inner), length)])
 	if m.events != nil {

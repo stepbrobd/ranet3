@@ -546,6 +546,11 @@ func Decap(raw []byte) (inner []byte, family uint8, err error) {
 	if len(inner) < shortest || inner[0]>>4 != version {
 		return nil, 0, refuse(icmpErroneousHeader, upper, "the octets behind an exit's next header are no packet of its version")
 	}
+	if next == NextHeaderIPv4 {
+		if _, valid := packet.Payload(inner); valid != 4 {
+			return nil, 0, refuse(icmpErroneousHeader, upper, "the inner IPv4 header has an invalid length")
+		}
+	}
 	return inner, next, nil
 }
 

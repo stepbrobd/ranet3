@@ -4,6 +4,7 @@
 package netstack
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"log/slog"
 	"net/netip"
@@ -58,6 +59,44 @@ func TestExitCountsAndRecordsTheUnusedECNCombinations(t *testing.T) {
 	want = append(want, record{"ECT(1)", "Not-ECT", "3", hex.EncodeToString(plainHeader(t, packet.NotECT))})
 	if got := recordsOf(); !slices.Equal(got, want) {
 		t.Errorf("an interval later the records are %+v, want %+v", got, want)
+	}
+}
+
+func TestExitRefusesAnIPv4HeaderBeyondItsTotalLengthBeforeRecordingECN(t *testing.T) {
+	exit := segAddr("3fff:b:0:206::1")
+	table, err := srv6.NewLocalTable([]srv6.Segment{{SID: schema.AddrFrom(exit), Behavior: srv6.BehaviorEndDT46}}, everySource)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bus := events.New()
+	m := &Mesh{Name: "test0", Routes: NewRouteTable(), events: bus.Emit}
+	m.startSegmentReports()
+	m.SetSegments(table)
+
+	inner := udpPacket(segAddr("192.0.2.1"), segAddr("198.51.100.1"), 60, false)
+	packet.SetECN(inner, packet.ECT1)
+	binary.BigEndian.PutUint16(inner[2:4], 20)
+	inner[0] = 0x4f
+	outer := steered(t, inner, segAddr("3fff:b:0:100::1"), exit)
+	packet.SetECN(outer, packet.ECT0)
+	m.applySegments(framed(outer), DefaultMTU, nil, nil)
+	records := bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "netstack.ecn.unused" }, 0)
+	if len(records) != 0 {
+		t.Errorf("an IPv4 header extending beyond Total Length recorded unused ECN: %+v", records)
+	}
+	if got := m.SegmentCounters(); got.Dropped != 1 || got.Delivered != 0 || got.ECNUnused != 0 {
+		t.Errorf("the malformed packet counted %+v, want one drop and no ECN event or delivery", got)
+	}
+
+	inner[0] = 0x45
+	binary.BigEndian.PutUint16(inner[10:12], 0)
+	binary.BigEndian.PutUint16(inner[10:12], ^uint16(packet.Sum(0, inner[:20])))
+	outer = steered(t, inner, segAddr("3fff:b:0:100::1"), exit)
+	packet.SetECN(outer, packet.ECT0)
+	m.applySegments(framed(outer), DefaultMTU, nil, nil)
+	records = bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "netstack.ecn.unused" }, 0)
+	if len(records) != 1 || records[0].Attrs["header"] != hex.EncodeToString(inner[:20]) {
+		t.Errorf("the valid packet with trailing bytes recorded %+v, want only its declared 20-byte header", records)
 	}
 }
 

@@ -511,8 +511,8 @@ func TestEgressSegmentDropsInvalidInnerIPv4BeforeTheExit(t *testing.T) {
 	if counters := m.SegmentCounters(); counters.Dropped != 3 || counters.Egressed != 1 || counters.Refused != 0 || counters.Answered != 0 {
 		t.Errorf("the egress segment counted %+v, want three drops and one egress", counters)
 	}
-	if counters := m.TransitCounters(); counters != (TransitCounters{Invalid: 3}) {
-		t.Errorf("the transit counters counted %+v, want three invalid packets", counters)
+	if counters := m.TransitCounters(); counters != (TransitCounters{Invalid: 1}) {
+		t.Errorf("the transit counters counted %+v, want the invalid checksum packet", counters)
 	}
 }
 
