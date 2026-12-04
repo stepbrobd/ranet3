@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/internal/underlay"
 )
 
@@ -39,6 +40,47 @@ func TestSocketBoundMTUOnConnectedLoopback(t *testing.T) {
 	}
 	if _, err := socketBoundMTU(conn, false); !errors.Is(err, net.ErrClosed) {
 		t.Errorf("socketBoundMTU on closed socket = %v, want net.ErrClosed", err)
+	}
+}
+
+// A connected IPv6 socket reports loopback's MTU and answers a datagram
+// past it with Packet Too Big.
+func TestIPv6DatagramPastSocketPathMTUIsAnswered(t *testing.T) {
+	h := newRelayHarness(t, nil)
+	server := loopbackServer(t, netip.IPv6Loopback())
+	to := serverAt(server)
+	conn, err := net.DialUDP("udp6", nil, net.UDPAddrFromAddrPort(to))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	loopback, err := net.InterfaceByName("lo0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := onSocket(conn, fitDatagrams); err != nil {
+		t.Fatal(err)
+	}
+	mtu, err := socketPathMTU(conn, true)
+	if err != nil || mtu != loopback.MTU {
+		t.Fatalf("socket path MTU = %d, %v, want loopback MTU %d", mtu, err, loopback.MTU)
+	}
+	raw := udpDatagram(netip.AddrPortFrom(leaf6, 40000), to, make([]byte, mtu-40-8+1))
+	d, ok := readDatagram(raw)
+	if !ok {
+		t.Fatal("datagram does not read")
+	}
+	dst := &destination{to: to, conn: conn}
+	refused, closed := h.x.udp.send(raw, d, dst, true)
+	if refused || closed {
+		t.Fatalf("send refused %t, closed %t, want neither", refused, closed)
+	}
+	answers := h.mesh.answered()
+	if len(answers) != 1 || answers[0].kind != netstack.ExitTooBig || answers[0].mtu != mtu {
+		t.Fatalf("answers = %v, want one Packet Too Big at %d", answers, mtu)
+	}
+	if got := h.count(false, reasonUnsent); got != 0 {
+		t.Errorf("udp unsent = %d, want zero", got)
 	}
 }
 
