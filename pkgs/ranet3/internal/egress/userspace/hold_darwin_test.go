@@ -228,8 +228,9 @@ func heldMSL(h *relayHarness) time.Duration {
 // TIME_WAITs and the status three held beside three open, six of six, and once
 // the other three closed, six, which still refuse a seventh. One source's four
 // leaf-first closes refuse its fifth as share held. A server-first close
-// and a reset leave none and hold nothing past the next sweep. Twice the MSL
-// on the exit's clock aborts the four, which the table shows gone at once,
+// and a reset leave none and hold nothing past the next sweep. Just before
+// twice the host's MSL, the hold and the host's TIME_WAITs remain. At that
+// deadline the exit aborts the four, which the table shows gone at once,
 // with no abort refused, while their slots stay the margin, and past it a new
 // connection is admitted. Close aborts every socket the hold keeps.
 func TestHostTimeWaitIsHeldAndAbortedOnTheExitsClock(t *testing.T) {
@@ -307,7 +308,13 @@ func TestHostTimeWaitIsHeldAndAbortedOnTheExitsClock(t *testing.T) {
 		}
 		h.waitConnections(t, 0)
 		waitTable(t, server, 4, "after four leaf-first closes")
-		h.advance(2 * heldMSL(h))
+		msl := xnuDefaultMSL(t)
+		h.advance(2*msl - time.Nanosecond)
+		if kept := heldConns(h.x.tcp.holds); len(kept) != 4 {
+			t.Fatalf("just before twice the host MSL the hold keeps %d sockets, want 4", len(kept))
+		}
+		waitTable(t, server, 4, "just before twice the host MSL")
+		h.advance(time.Nanosecond)
 		if kept := heldConns(h.x.tcp.holds); len(kept) != 0 {
 			t.Errorf("at the hold's end the hold still keeps %d sockets, whose aborts the host refused", len(kept))
 		}
@@ -543,11 +550,11 @@ func TestBenchBytesPerHeldTimeWait(t *testing.T) {
 // read
 func xnuDefaultMSL(t *testing.T) time.Duration {
 	t.Helper()
-	msl, err := xnuMSL()
+	msl, err := unix.SysctlUint32("net.inet.tcp.msl")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return msl
+	return time.Duration(msl) * time.Millisecond
 }
 
 // liveHeap is the live heap after a collection
