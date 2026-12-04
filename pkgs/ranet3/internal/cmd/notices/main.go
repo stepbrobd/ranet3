@@ -69,7 +69,7 @@ func run() error {
 
 const header = `# Third party notices
 
-Every module linked into a ranet3 binary, with the license it is under, this one first.
+Every module linked into a ranet3 binary, with its license and any NOTICE file, this one first.
 ` + "`ranet3 licenses`" + ` prints this same text out of the binary.
 
 This file is generated. Run the formatter rather than editing it.
@@ -215,10 +215,21 @@ func license(cache string, m module) (text, from string, err error) {
 	for _, candidate := range []string{"LICENSE", "LICENSE.txt", "LICENSE.md", "COPYING", "COPYING.txt"} {
 		body, err := os.ReadFile(filepath.Join(dir, candidate))
 		if err == nil {
-			return string(body), fmt.Sprintf("%s, from `%s`", shipped, candidate), nil
+			return appendNotice(dir, string(body), fmt.Sprintf("%s, from `%s`", shipped, candidate))
 		}
 	}
 	return "", "", fmt.Errorf("no license file in %s", dir)
+}
+
+func appendNotice(dir, text, from string) (string, string, error) {
+	body, err := os.ReadFile(filepath.Join(dir, "NOTICE"))
+	if os.IsNotExist(err) {
+		return text, from, nil
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("read %s/NOTICE: %w", dir, err)
+	}
+	return strings.TrimRight(text, "\n") + "\n\nNOTICE\n\n" + string(body), from + " and `NOTICE`", nil
 }
 
 // copied is the license of a module copied into the directory that replaces
@@ -261,7 +272,7 @@ func copied(m module) (text, from string, err error) {
 		fmt.Fprintf(&out, "Copyright (c) %s\n", holder)
 	}
 	fmt.Fprintf(&out, "\n%s", body)
-	return out.String(), fmt.Sprintf("%s in `%s`, from `LICENSE` and the holders `REUSE.toml` names", m.path, m.dir), nil
+	return appendNotice(m.dir, out.String(), fmt.Sprintf("%s in `%s`, from `LICENSE` and the holders `REUSE.toml` names", m.path, m.dir))
 }
 
 // values is a REUSE.toml key that holds one string or an array of them.

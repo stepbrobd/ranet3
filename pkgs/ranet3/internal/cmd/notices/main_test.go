@@ -68,6 +68,31 @@ func TestForkShipsUnderThePathItReplacesAsModified(t *testing.T) {
 	}
 }
 
+func TestCachedModuleCarriesNotice(t *testing.T) {
+	cache := t.TempDir()
+	m := module{path: "example.com/yaml/v3", version: "v3.0.6"}
+	dir := filepath.Join(cache, m.path+"@"+m.version)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "LICENSE"), []byte("Apache License\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "NOTICE"), []byte("Copyright 2011-2016 Example Ltd.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	text, from, err := license(cache, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Apache License\n\nNOTICE\n\nCopyright 2011-2016 Example Ltd.\n"; text != want {
+		t.Errorf("text %q, want %q", text, want)
+	}
+	if want := "example.com/yaml/v3 v3.0.6, from `LICENSE` and `NOTICE`"; from != want {
+		t.Errorf("from %q, want %q", from, want)
+	}
+}
+
 // The notice covers both daemons, so it lists a module either one links, a
 // module both link once, in the order of the paths
 func TestUnionListsEveryModuleEitherBinaryLinksOnce(t *testing.T) {
@@ -92,6 +117,9 @@ func TestUnionListsEveryModuleEitherBinaryLinksOnce(t *testing.T) {
 func TestCopiedModuleCarriesTheHoldersOfItsLicense(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "LICENSE"), []byte("Permission is hereby granted.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "NOTICE"), []byte("Copyright 2017-2025 Upstream LLC\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	reuse := `version = 1
@@ -123,11 +151,11 @@ SPDX-License-Identifier = "FSL-1.1-ALv2"
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "Copyright (c) 2017-2025 Upstream LLC\nCopyright (c) Fork Inc\nCopyright (c) Both Ltd\n\nPermission is hereby granted.\n"
+	want := "Copyright (c) 2017-2025 Upstream LLC\nCopyright (c) Fork Inc\nCopyright (c) Both Ltd\n\nPermission is hereby granted.\n\nNOTICE\n\nCopyright 2017-2025 Upstream LLC\n"
 	if text != want {
 		t.Errorf("text\n%s\nwant\n%s", text, want)
 	}
-	if want := "example.com/copy in `" + dir + "`, from `LICENSE` and the holders `REUSE.toml` names"; from != want {
+	if want := "example.com/copy in `" + dir + "`, from `LICENSE` and the holders `REUSE.toml` names and `NOTICE`"; from != want {
 		t.Errorf("from %q, want %q", from, want)
 	}
 }

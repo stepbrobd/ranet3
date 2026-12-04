@@ -215,6 +215,18 @@ func TestOwnLicenseMatchesItsFile(t *testing.T) {
 	}
 }
 
+func TestYAMLNoticeRetained(t *testing.T) {
+	for _, s := range parse(ThirdParty) {
+		if s.module == "go.yaml.in/yaml/v3" {
+			if !strings.Contains(fencedText(s.body), "Copyright 2011-2016 Canonical Ltd.") {
+				t.Error("yaml section does not retain its NOTICE copyright")
+			}
+			return
+		}
+	}
+	t.Error("yaml section missing")
+}
+
 var (
 	requireLine = regexp.MustCompile(`^\s*([^\s/][^\s]*\.[^\s]*/[^\s]+)\s+v\S+(\s*//\s*indirect)?\s*$`)
 	sectionLine = regexp.MustCompile(`^## (\S+)$`)
