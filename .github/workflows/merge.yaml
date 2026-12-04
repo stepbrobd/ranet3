@@ -30,11 +30,20 @@ jobs:
           {
             gh pr list --author "app/github-actions" --state open --json number --jq '.[].number'
             gh pr list --author "app/dependabot" --state open --json number --jq '.[].number'
-          } | sort -u | while read -r pr; do
-            if gh pr checks "$pr" 2>/dev/null; then
-              echo "All checks passed for PR #${pr}, merging."
-              gh pr merge "$pr" --rebase --delete-branch || true
-            else
-              echo "PR #${pr} has pending or failed checks, skipping."
+          } | sort -u | {
+            failed=()
+            while read -r pr; do
+              if gh pr checks "$pr" 2>/dev/null; then
+                echo "All checks passed for PR #${pr}, merging."
+                if ! gh pr merge "$pr" --rebase --delete-branch; then
+                  failed+=("$pr")
+                fi
+              else
+                echo "PR #${pr} has pending or failed checks, skipping."
+              fi
+            done
+            if ((${#failed[@]})); then
+              printf 'Failed to merge PR(s): %s\n' "${failed[*]}" >&2
+              exit 1
             fi
-          done
+          }
