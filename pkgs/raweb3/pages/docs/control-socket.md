@@ -76,10 +76,10 @@ daemon makes the directory again.
 nix-darwin job. Under the NixOS module, systemd makes `/run/ranet3` in the
 unit's group and removes it when the unit stops.
 
-A custom `--control` path refuses startup when its directory or an ancestor is
-a symlink, or its directory belongs to another user or is writable by one.
-Root-owned sticky ancestors such as a temporary directory may contain a
-private directory owned by the daemon. The default runtime path keeps its
+A custom `--control` path refuses startup when its directory or an ancestor is a
+symlink, or its directory belongs to another user or is writable by one.
+Root-owned sticky ancestors such as a temporary directory may contain a private
+directory owned by the daemon. The default runtime path keeps its
 service-managed directory behavior.
 
 ## Who owns the path
@@ -348,14 +348,14 @@ count, not verified current rules.
 
 ### Status codes
 
-| Code | When                                                                                                                                                                                                                                                                                |
-| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 200  | The read or the verb succeeded.                                                                                                                                                                                                                                                     |
-| 400  | The node refused a verb, a body is past its limit, did not come whole within the request timeout or does not parse, a query does not parse or names more kinds, attributes or prefixes than the limits allow, or a trace's rate or payload is out of its bounds. The body says why. |
-| 404  | No such path.                                                                                                                                                                                                                                                                       |
-| 405  | The method does not fit the path. `Allow` names the one that does.                                                                                                                                                                                                                  |
-| 500  | The daemon could not encode its answer. The body says why.                                                                                                                                                                                                                          |
-| 501  | The program serving the socket does not implement that verb or debug view. The daemon implements them all.                                                                                                                                                                          |
+| Code | When                                                                                                                                                                                                                                                                                                                                  |
+| ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 200  | The read or the verb succeeded.                                                                                                                                                                                                                                                                                                       |
+| 400  | The node refused a verb, a body is past its limit, did not come whole within the request timeout or does not parse, a query does not parse or names more kinds, attributes or prefixes than the limits allow, or a trace's rate or payload is out of its bounds. The body says why.                                                   |
+| 404  | No such path.                                                                                                                                                                                                                                                                                                                         |
+| 405  | The method does not fit the path. `Allow` names the one that does.                                                                                                                                                                                                                                                                    |
+| 500  | The daemon could not encode its answer. The body says why.                                                                                                                                                                                                                                                                            |
+| 501  | The program serving the socket does not implement that verb or debug view. The daemon implements them all.                                                                                                                                                                                                                            |
 | 503  | A 5th stream, of events or a trace, asked for while 4 are open, a trace asked for while the daemon stops, a verb asked for while 32 prior verbs are still running, or any request but `reload` while the start waits for the key or the trust document, as [restarts and the network](service.md#restarts-and-the-network) describes. |
 
 ### Limits
