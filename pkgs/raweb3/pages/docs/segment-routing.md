@@ -428,8 +428,9 @@ Big about itself as above, unless the packet goes to a multicast group or to
 An ICMPv6 answer reads the whole extension header chain to classify the
 upper-layer protocol. It refuses to answer an ICMPv6 error or Redirect even
 behind more than 8 headers. A packet with an ordinary upper-layer protocol,
-ESP, no next header or a later fragment can be answered. A chain cut short
-before classification gets no answer. The code 8 refusal described under
+ESP, no next header or a later fragment with its entire Fragment header can be
+answered. A chain cut short before classification gets no answer. The code 8
+refusal described under
 [local segments](#local-segments) still uses its separate 16-header search
 limit, as [the deviations](design/protocol-deviations.md#icmp-answers) describe.
 

@@ -360,7 +360,7 @@ func (p laidPacket) refused() bool {
 		}
 		start += h.octets
 	}
-	if p.last == 44 && p.length < start+4 {
+	if p.last == 44 && p.length < start+8 {
 		return true
 	}
 	return p.last == 58 && (p.length <= start || p.icmp < 128 || p.icmp == 137)

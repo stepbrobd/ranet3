@@ -189,7 +189,7 @@ func searchError(offending []byte, steps int) (unanswerable, reached bool) {
 			return offending[offset] < 128 || offending[offset] == icmpRedirect, true
 		case nextHeaderFragment:
 			// the fragment offset is the field's top 13 bits, RFC 8200 section 4.5
-			if len(offending) < offset+4 {
+			if len(offending) < offset+extensionUnit {
 				return false, false
 			}
 			if binary.BigEndian.Uint16(offending[offset+2:])>>3 != 0 {

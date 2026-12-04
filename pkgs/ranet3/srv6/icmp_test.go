@@ -274,6 +274,18 @@ func TestLongChainClassifiesAnswers(t *testing.T) {
 			}
 		})
 	}
+	for length := 4; length <= 8; length++ {
+		t.Run(fmt.Sprintf("later_fragment_length_%d", length), func(t *testing.T) {
+			raw := behindHeaders(9, nextHeaderFragment, fragment(icmpv6Next, 1))
+			raw = raw[:ipv6HeaderLen+9*extensionUnit+length]
+			asked := false
+			answer := TimeExceeded(raw, sid, func() bool { asked = true; return true })
+			want := length == 8
+			if (answer != nil) != want || asked != want {
+				t.Errorf("fragment header of %d octets: answer %t, rate limit asked %t, want %t", length, answer != nil, asked, want)
+			}
+		})
+	}
 }
 
 // RFC 4443 section 2.4 (e.1) forbids answering an ICMPv6 error
