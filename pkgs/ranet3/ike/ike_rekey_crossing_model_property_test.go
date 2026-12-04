@@ -171,6 +171,7 @@ const (
 	crossingRetainOld
 	crossingReleaseSPI
 	crossingAdvanceDeadline
+	crossingSweepUndated
 	crossingExpireRetained
 	crossingDispatchNext
 )
@@ -465,6 +466,10 @@ func (m crossingModel) step(end int, action crossingModelAction) (crossingModel,
 			return next, true
 		}
 		return m, false
+	case crossingSweepUndated:
+		if next.lifetime || e.phase >= crossingFinished || e.crossing == crossingNone || e.collision != e.crossing || e.deadline != crossingUnset {
+			return m, false
+		}
 	case crossingAdvanceDeadline:
 		for sa := crossingOriginal; sa <= crossingB; sa++ {
 			if e.hold[sa] == 1 {
@@ -552,9 +557,35 @@ func TestCrossingPeerCandidateDeadlineStartsAtItsLifetime(t *testing.T) {
 					t.Fatal("peer candidate was not routed while local rekey was outstanding")
 				}
 			}
+			var pairs [4]crossingObservedPair
+			if lifetime == 0 {
+				m := crossingModelSeed(t, crossingA, false, false, false, ikeCrossingRequestsFirst)
+				pairs = [4]crossingObservedPair{
+					{}, {c.a.old.spiI, c.a.old.spiR},
+					{binary.BigEndian.Uint64(offerOf(t, c.a.pending.inner)[0].SPI), c.b.s.collision.spiR},
+					{binary.BigEndian.Uint64(offerOf(t, c.b.pending.inner)[0].SPI), c.a.s.collision.spiR},
+				}
+				for side, end := range [2]*ikeCrossingEnd{c.a, c.b} {
+					next, ok := m.step(side, crossingSweepUndated)
+					if !ok {
+						t.Fatalf("end %d cannot sweep its undated peer candidate", side)
+					}
+					m = next
+					end.s.expireRetainedContexts(time.Now())
+					current, old, candidate, by, _, _ := crossingDeadlineSnapshot(t, end)
+					if current != end.old || old != nil || candidate == nil ||
+						candidate.spiI != pairs[crossingModelPeer(side)].spiI || !by.IsZero() {
+						t.Fatalf("end %d swept its undated peer candidate: current %p old %p candidate %p deadline %v",
+							side, current, old, candidate, by)
+					}
+				}
+			}
 			c.takes(t, c.a, toA)
 			c.takes(t, c.b, toB)
 			c.finish(t)
+			if lifetime == 0 {
+				c.keepOne(t, pairs[crossingB].spiI, pairs[crossingA].spiI, pairs[crossingB].spiI)
+			}
 		}))
 	}
 }
