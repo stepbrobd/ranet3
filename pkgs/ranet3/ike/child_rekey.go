@@ -213,7 +213,7 @@ func (s *Session) negotiateChild(old *ChildSA, generation uint64) error {
 	if old != nil {
 		replaced = old.LocalSPI
 	}
-	localSPI := newChildSPI(replaced)
+	localSPI := s.newChildSPI(replaced)
 	spi := make([]byte, 4)
 	binary.BigEndian.PutUint32(spi, localSPI)
 	nonce := make([]byte, nonceLen)
@@ -242,17 +242,28 @@ func (s *Session) negotiateChild(old *ChildSA, generation uint64) error {
 	}
 	// RFC 7296 section 2.8: "the responder MAY begin sending on an SA as soon as it sends its response to the CREATE_CHILD_SA request"
 	// so an SPI this end could not then install is refused before the request goes out
-	if err := s.canReplaceChild(localSPI, generation); err != nil {
+	s.childMu.Lock()
+	if s.childGeneration != generation {
+		s.childMu.Unlock()
+		return childUnsentError{errChildReplaced}
+	}
+	if err := s.canReplaceChildLocked(localSPI); err != nil {
+		s.childMu.Unlock()
 		return childUnsentError{err}
 	}
 	if err := s.mux.RegisterESP(localSPI); err != nil {
+		s.childMu.Unlock()
 		return childUnsentError{err}
 	}
-	installed := false
+	s.pendingChildSPI = localSPI
+	s.childMu.Unlock()
 	defer func() {
-		if !installed {
+		s.childMu.Lock()
+		if s.pendingChildSPI == localSPI {
 			s.mux.UnregisterESP(localSPI)
+			s.pendingChildSPI = 0
 		}
+		s.childMu.Unlock()
 	}()
 	response, err := s.requestOnLocked(context, CREATE_CHILD_SA, inner)
 	if err != nil {
@@ -299,7 +310,6 @@ func (s *Session) negotiateChild(old *ChildSA, generation uint64) error {
 	}); err != nil {
 		return orphaned(err)
 	}
-	installed = true
 	s.childRetry.installed()
 	if old == nil {
 		return nil
@@ -481,7 +491,7 @@ func (s *Session) handleChildRekey(ctx *ikeContext, msgID uint32, inner []RawPay
 	if expected != nil {
 		replaced = expected.LocalSPI
 	}
-	localSPI := newChildSPI(replaced)
+	localSPI := s.newChildSPI(replaced)
 	spi := binary.BigEndian.AppendUint32(nil, localSPI)
 	nr := make([]byte, nonceLen)
 	if _, err := rand.Read(nr); err != nil {

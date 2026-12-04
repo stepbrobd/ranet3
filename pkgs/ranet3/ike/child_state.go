@@ -103,6 +103,9 @@ func (s *Session) replaceChild(child ChildSA) error {
 func (s *Session) replaceKeyedChild(child ChildSA, entry kexEntry, held bool) error {
 	s.childMu.Lock()
 	defer s.childMu.Unlock()
+	if held && child.LocalSPI == s.pendingChildSPI {
+		return fmt.Errorf("ike: Child SA SPI %08x is reserved by a local exchange", child.LocalSPI)
+	}
 	if err := s.canReplaceChildLocked(child.LocalSPI); err != nil {
 		return err
 	}
@@ -120,6 +123,9 @@ func (s *Session) replaceKeyedChild(child ChildSA, entry kexEntry, held bool) er
 			s.mux.UnregisterESP(child.LocalSPI)
 			return err
 		}
+	}
+	if !held && child.LocalSPI == s.pendingChildSPI {
+		s.pendingChildSPI = 0
 	}
 	old, oldEnds, oldKex := s.child, s.childEstablished.Add(s.timing.ChildRekeyInterval), s.childKex
 	s.child, s.childEstablished, s.childGeneration = child, time.Now(), s.childGeneration+1

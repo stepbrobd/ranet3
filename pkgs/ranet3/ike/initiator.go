@@ -208,6 +208,8 @@ type Session struct {
 	childEstablished time.Time
 	// childGeneration counts the Child SAs installed, which tells two apart that one clock reading cannot
 	childGeneration uint64
+	// pendingChildSPI owns the mux route until the local exchange installs or releases it
+	pendingChildSPI uint32
 	// childKex is the kex entry of the key exchanges whose secrets keyed the Child SA holding its SPI
 	childKex  keyedEntry
 	withdrawn []uint32
@@ -752,6 +754,17 @@ func newChildSPI(replaced uint32) uint32 {
 		v := binary.BigEndian.Uint32(b[:])
 		if v > 255 && v != replaced {
 			return v
+		}
+	}
+}
+
+func (s *Session) newChildSPI(replaced uint32) uint32 {
+	s.childMu.RLock()
+	defer s.childMu.RUnlock()
+	for {
+		spi := newChildSPI(replaced)
+		if spi != s.pendingChildSPI {
+			return spi
 		}
 	}
 }
