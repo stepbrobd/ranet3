@@ -101,6 +101,13 @@ func (n *neighborState) destination() netip.Addr {
 
 func deadTimeout(interval time.Duration) time.Duration { return interval * holdHalves / 2 }
 
+var neighborWallNow = func(now time.Time) time.Time { return now.Round(0) }
+
+// a monotonic clock that pauses during suspend cannot keep an expired hold alive
+func freshNeighborDeadline(now, deadline time.Time) bool {
+	return now.Before(deadline) && neighborWallNow(now).Before(deadline.Round(0))
+}
+
 func (n *neighborState) helloExpiry() time.Time {
 	var deadline time.Time
 	if n.helloInterval > 0 {
@@ -116,7 +123,7 @@ func (n *neighborState) helloExpiry() time.Time {
 }
 
 func (n *neighborState) isAlive(now time.Time) bool {
-	return n.alive && now.Before(n.helloExpiry())
+	return n.alive && freshNeighborDeadline(now, n.helloExpiry())
 }
 
 // forgetLink drops what this node learned about a neighbor's Hello stream, the
@@ -145,7 +152,7 @@ func (n *neighborState) forgetLink() {
 // 3.4.3 has the cost "strictly positive", and M(c, m) of section 3.5.2 is then
 // strictly monotonic, without which persistent routing loops are possible.
 func (n *neighborState) linkCost(now time.Time, cost CostParams) uint16 {
-	if !n.isAlive(now) || !n.haveReportedCost || !now.Before(n.ihuExpiry) {
+	if !n.isAlive(now) || !n.haveReportedCost || !freshNeighborDeadline(now, n.ihuExpiry) {
 		return MetricInfinity
 	}
 	return max(1, addExtra(saturatingAdd(
