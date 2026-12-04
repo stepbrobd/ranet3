@@ -35,9 +35,11 @@ func TestExtraCostKeepsFiniteCostsFiniteAndInfiniteOnesInfinite(t *testing.T) {
 		figures := func(extra uint16) (link, ihu uint16) {
 			n := &neighborState{extra: extra, reportedCost: reported, haveReportedCost: true,
 				measuredRTT: rtt, haveRTT: true, ihuExpiry: now.Add(time.Minute),
+				ihuHoldExpiry:    neighborHoldNow() + time.Minute,
 				multicastHistory: helloHistory{bits: bits, started: samples > 0, samples: samples}}
 			if alive {
 				n.alive, n.lastHelloTime, n.helloInterval = true, now, time.Minute
+				n.lastHelloHold = neighborHoldNow()
 			}
 			link = n.linkCost(now, cost)
 			action := speaker.helloAction(n, now)

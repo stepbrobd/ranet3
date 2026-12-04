@@ -98,8 +98,10 @@ func newFeasibilityNetwork() *feasibilityNetwork {
 			}
 			n := &neighborState{peer: &netstack.Peer{ID: fmt.Sprint(j)}, alive: true,
 				lastHelloTime: modelTime(0), helloInterval: time.Hour,
+				lastHelloHold:    neighborHoldNow(),
 				haveReportedCost: true, reportedCost: reachableLinkCost,
 				ihuExpiry: modelTime(modelLastTick + 1)}
+			n.ihuHoldExpiry = neighborHoldNow() + time.Hour
 			s.neighbors[j] = n
 		}
 	}

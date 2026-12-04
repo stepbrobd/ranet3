@@ -34,6 +34,7 @@ func TestSpeakerRecordsNeighborsAndSelections(t *testing.T) {
 		}
 		speaker.routes.update(neighbor, key, advertisement{routerID: [8]byte{1}, seqno: 1, metric: metric}, time.Minute, now)
 	}
+	neighbor.lastHelloHold = neighborHoldNow() - time.Hour
 	speaker.sweepExpiredLocked(now.Add(time.Hour))
 	speaker.mu.Unlock()
 
@@ -110,6 +111,7 @@ func TestSpeakerRecordsOneDownPerNeighborLost(t *testing.T) {
 				neighbor.addr = netip.MustParseAddr("fe80::3")
 				speaker.handlePacket(neighbor, hello)
 				speaker.mu.Lock()
+				neighbor.lastHelloHold = neighborHoldNow() - time.Hour
 				speaker.sweepExpiredLocked(time.Now().Add(time.Hour))
 				speaker.mu.Unlock()
 			}

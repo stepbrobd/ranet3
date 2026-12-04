@@ -67,6 +67,10 @@ func TestOffersFollowTheirModel(t *testing.T) {
 		}
 		start := time.Now()
 		now := start
+		boot := neighborHoldNow
+		at := boot()
+		neighborHoldNow = func() time.Duration { return at + now.Sub(start) }
+		defer func() { neighborHoldNow = boot }()
 		owned := make(map[routeKey]bool)
 		offers := make(map[routeKey]map[int]offerModel)
 		routes := make(map[routeKey]map[int]offerModel)

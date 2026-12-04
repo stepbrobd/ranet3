@@ -133,6 +133,7 @@ func TestOfferGoesWithItsExpiryRetractionAndNeighbor(t *testing.T) {
 			a.mu.Lock()
 			defer a.mu.Unlock()
 			b.lastHelloTime = time.Now().Add(-deadTimeout(b.helloInterval) - time.Second)
+			b.lastHelloHold = neighborHoldNow() - deadTimeout(b.helloInterval) - time.Second
 			a.sweepExpiredLocked(time.Now())
 			if b.alive {
 				t.Fatal("b is still up, so this proves nothing")

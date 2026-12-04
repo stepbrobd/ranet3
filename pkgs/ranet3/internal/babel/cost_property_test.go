@@ -56,10 +56,12 @@ func TestLinkCostIsStrictlyPositive(t *testing.T) {
 		samples := hegel.Draw(ht, pbt.Spanning(0, historyDepth))
 		now := time.Now()
 		n := &neighborState{extra: extra, reportedCost: reported, haveReportedCost: true,
-			measuredRTT: time.Duration(hegel.Draw(ht, pbt.Spanning[int64](0, int64(2*time.Second)))),
-			haveRTT:     hegel.Draw(ht, hegel.Booleans()),
-			ihuExpiry:   now.Add(time.Minute),
-			alive:       true, lastHelloTime: now, helloInterval: time.Minute,
+			measuredRTT:   time.Duration(hegel.Draw(ht, pbt.Spanning[int64](0, int64(2*time.Second)))),
+			haveRTT:       hegel.Draw(ht, hegel.Booleans()),
+			ihuExpiry:     now.Add(time.Minute),
+			ihuHoldExpiry: neighborHoldNow() + time.Minute,
+			alive:         true, lastHelloTime: now, helloInterval: time.Minute,
+			lastHelloHold:    neighborHoldNow(),
 			multicastHistory: helloHistory{bits: hegel.Draw(ht, pbt.Spanning[uint16](0, 0xffff)), started: samples > 0, samples: samples}}
 		link := n.linkCost(now, cost)
 		if link == 0 {

@@ -57,7 +57,7 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 			// again, which costs a pair of log lines and a full reselection per
 			// Hello. A promise that has lapsed is no promise: reading only
 			// whether one was ever made takes every later unscheduled Hello.
-			if h.Interval == 0 && !now.Before(n.helloExpiry()) {
+			if h.Interval == 0 && !freshNeighborDeadline(neighborHoldNow(), n.helloHoldExpiry()) {
 				continue
 			}
 			if n.alive && !n.isAlive(now) {
@@ -76,9 +76,11 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 			if h.Interval != 0 {
 				if h.Unicast {
 					n.unicastHelloTime = now
+					n.unicastHelloHold = neighborHoldNow()
 					n.unicastHelloInterval = time.Duration(h.Interval) * 10 * time.Millisecond
 				} else {
 					n.lastHelloTime = now
+					n.lastHelloHold = neighborHoldNow()
 					n.helloInterval = time.Duration(h.Interval) * 10 * time.Millisecond
 					// Appendix A.1 resets the timer to 1.5 times the advertised
 					// interval, the margin absorbing jitter, and this node's own
@@ -126,6 +128,7 @@ func (s *Speaker) handlePacketLocked(n *neighborState, src netip.Addr, raw []byt
 			}
 			n.reportedCost, n.haveReportedCost = ihu.RxCost, true
 			n.ihuExpiry = now.Add(deadTimeout(time.Duration(ihu.Interval) * 10 * time.Millisecond))
+			n.ihuHoldExpiry = neighborHoldNow() + deadTimeout(time.Duration(ihu.Interval)*10*time.Millisecond)
 			// A new Hello can overtake the reply to an older one. RFC 9616
 			// bounds timestamp ages. It does not require the latest local Hello.
 			if ihu.HasTS && haveHelloTS &&

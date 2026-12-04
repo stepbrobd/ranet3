@@ -36,6 +36,7 @@ func TestRouteTableExpiryAndRecovery(t *testing.T) {
 		t.Fatal("live route was not installed")
 	}
 	n.ihuExpiry = now.Add(time.Second)
+	n.ihuHoldExpiry = neighborHoldNow() - time.Second
 	rt.sweepExpired(now.Add(time.Second))
 	if selected.neighbor != nil {
 		t.Fatal("expired IHU did not retract route")
@@ -44,6 +45,7 @@ func TestRouteTableExpiryAndRecovery(t *testing.T) {
 		t.Fatal("candidate was discarded before its Update expired")
 	}
 	n.ihuExpiry = now.Add(time.Hour)
+	n.ihuHoldExpiry = neighborHoldNow() + time.Hour
 	rt.recomputeNeighbor(n, now.Add(2*time.Second))
 	if selected.neighbor != n {
 		t.Fatal("fresh IHU did not restore retained candidate")

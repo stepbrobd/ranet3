@@ -20,14 +20,20 @@ import (
 func TestLateHelloAccountsForExpiredNeighborBeforeRenewal(t *testing.T) {
 	bus := events.New()
 	speaker, neighbor, _ := captureSpeaker(t, Config{}, Runtime{Events: bus})
+	boot := neighborHoldNow
+	t.Cleanup(func() { neighborHoldNow = boot })
+	atBoot := boot()
+	at := time.Now()
+	var clockTime time.Time
+	neighborHoldNow = func() time.Duration { return atBoot + clockTime.Sub(at) }
 	hello := func(seq uint16, at time.Time) int {
+		clockTime = at
 		packet := EncodePacket([]RawTLV{EncodeHello(Hello{Seqno: seq, Interval: 10})})
 		speaker.mu.Lock()
 		actions, _ := speaker.handlePacketLocked(neighbor, neighbor.addr, packet, at)
 		speaker.mu.Unlock()
 		return len(actions)
 	}
-	at := time.Now()
 	hold := deadTimeout(100 * time.Millisecond)
 	hello(1, at)
 	// An offer whose own expiry is later than both missed holds must not

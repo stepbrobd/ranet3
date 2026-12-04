@@ -224,6 +224,7 @@ func TestNeighborComingUpIsSentAHelloAndAskedForItsWholeTable(t *testing.T) {
 	check("a hello from a neighbor that is up", 1)
 
 	later := time.Now().Add(deadTimeout(neighbor.helloInterval) + time.Second)
+	neighbor.lastHelloHold = neighborHoldNow() - deadTimeout(neighbor.helloInterval) - time.Second
 	speaker.mu.Lock()
 	speaker.sweepExpiredLocked(later)
 	actions, _ := speaker.handlePacketLocked(neighbor, neighbor.addr, hello(4, 100), later)

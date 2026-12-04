@@ -34,7 +34,9 @@ func fillRouteTable(tb testing.TB, neighbors, prefixes int) *Speaker {
 		handle := s.AddPeer(&netstack.Peer{ID: fmt.Sprintf("peer%d", i)}, identity.Identity{})
 		n := handle.state
 		n.alive, n.lastHelloTime, n.helloInterval = true, now, 4*time.Second
+		n.lastHelloHold = neighborHoldNow()
 		n.haveReportedCost, n.reportedCost, n.ihuExpiry = true, 96, now.Add(time.Minute)
+		n.ihuHoldExpiry = neighborHoldNow() + time.Minute
 		states = append(states, n)
 	}
 	s.mu.Lock()

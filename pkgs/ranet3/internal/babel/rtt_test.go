@@ -39,9 +39,11 @@ func TestRoundTripPenaltyLandsOnTheCostThisNodeComputes(t *testing.T) {
 		n := &neighborState{
 			alive: true, haveReportedCost: true, reportedCost: 96,
 			ihuExpiry: now.Add(time.Minute), measuredRTT: rtt, haveRTT: true,
+			ihuHoldExpiry: neighborHoldNow() + time.Minute,
 		}
 		n.helloInterval = time.Minute
 		n.lastHelloTime = now
+		n.lastHelloHold = neighborHoldNow()
 		return n
 	}
 	near, far := neighbor(10*time.Millisecond), neighbor(307*time.Millisecond)
@@ -62,7 +64,9 @@ func TestRoundTripPenaltyLandsOnTheCostThisNodeComputes(t *testing.T) {
 func TestNoRoundTripSampleAddsNoPenalty(t *testing.T) {
 	now := time.Now()
 	n := &neighborState{alive: true, haveReportedCost: true, reportedCost: 96, ihuExpiry: now.Add(time.Minute)}
+	n.ihuHoldExpiry = neighborHoldNow() + time.Minute
 	n.helloInterval, n.lastHelloTime = time.Minute, now
+	n.lastHelloHold = neighborHoldNow()
 	if got := n.linkCost(now, DefaultCostParams()); got != 96 {
 		t.Errorf("an unmeasured link costs %d, want 96", got)
 	}

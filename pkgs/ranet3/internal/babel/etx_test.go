@@ -309,11 +309,16 @@ func TestLinkThatComesBackIsNotCostedByItsOutage(t *testing.T) {
 
 	// A minute of silence, swept the way Run sweeps it, one pass per interval.
 	s.mu.Lock()
+	boot := neighborHoldNow
+	at := boot()
+	defer func() { neighborHoldNow = boot }()
 	for elapsed := interval; elapsed <= time.Minute; elapsed += interval {
 		sent++
+		neighborHoldNow = func() time.Duration { return at + elapsed }
 		s.sweepExpiredLocked(start.Add(elapsed))
 	}
 	up := n.alive
+	neighborHoldNow = boot
 	s.mu.Unlock()
 	if up {
 		t.Fatal("a minute of silence left the neighbor up, so this proves nothing")
@@ -361,10 +366,15 @@ func TestIHUSaysWhatThisNodeHearsFromTheNeighbor(t *testing.T) {
 	}
 
 	s.mu.Lock()
+	boot := neighborHoldNow
+	at := boot()
+	defer func() { neighborHoldNow = boot }()
 	for elapsed := interval; elapsed <= time.Minute; elapsed += interval {
+		neighborHoldNow = func() time.Duration { return at + elapsed }
 		s.sweepExpiredLocked(start.Add(elapsed))
 	}
 	s.mu.Unlock()
+	neighborHoldNow = boot
 	if got := rxcost(start.Add(time.Minute)); got != MetricInfinity {
 		t.Errorf("a neighbor gone quiet is advertised %d, so the far end keeps selecting a dead direction", got)
 	}

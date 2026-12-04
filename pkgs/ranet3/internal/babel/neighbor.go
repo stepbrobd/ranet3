@@ -23,8 +23,10 @@ type neighborState struct {
 	alive                bool
 	helloTimedOut        bool
 	lastHelloTime        time.Time
+	lastHelloHold        time.Duration
 	helloInterval        time.Duration
 	unicastHelloTime     time.Time
+	unicastHelloHold     time.Duration
 	unicastHelloInterval time.Duration
 
 	// multicastHistory is the Hello history of RFC 8966 Appendix A.1 for the
@@ -61,6 +63,7 @@ type neighborState struct {
 	reportedCost     uint16
 	haveReportedCost bool
 	ihuExpiry        time.Time
+	ihuHoldExpiry    time.Duration
 	measuredRTT      time.Duration
 	haveRTT          bool
 	// rttExpiry is when a measurement that stopped arriving stops being used.
@@ -101,11 +104,10 @@ func (n *neighborState) destination() netip.Addr {
 
 func deadTimeout(interval time.Duration) time.Duration { return interval * holdHalves / 2 }
 
-var neighborWallNow = func(now time.Time) time.Time { return now.Round(0) }
+var neighborHoldNow = bootTime
 
-// a monotonic clock that pauses during suspend cannot keep an expired hold alive
-func freshNeighborDeadline(now, deadline time.Time) bool {
-	return now.Before(deadline) && neighborWallNow(now).Before(deadline.Round(0))
+func freshNeighborDeadline(now, deadline time.Duration) bool {
+	return now < deadline
 }
 
 func (n *neighborState) helloExpiry() time.Time {
@@ -122,8 +124,19 @@ func (n *neighborState) helloExpiry() time.Time {
 	return deadline // either Hello class can keep the link alive
 }
 
-func (n *neighborState) isAlive(now time.Time) bool {
-	return n.alive && freshNeighborDeadline(now, n.helloExpiry())
+func (n *neighborState) helloHoldExpiry() time.Duration {
+	var deadline time.Duration
+	if n.helloInterval > 0 {
+		deadline = n.lastHelloHold + deadTimeout(n.helloInterval)
+	}
+	if n.unicastHelloInterval > 0 {
+		deadline = max(deadline, n.unicastHelloHold+deadTimeout(n.unicastHelloInterval))
+	}
+	return deadline
+}
+
+func (n *neighborState) isAlive(_ time.Time) bool {
+	return n.alive && freshNeighborDeadline(neighborHoldNow(), n.helloHoldExpiry())
 }
 
 // forgetLink drops what this node learned about a neighbor's Hello stream, the
@@ -137,7 +150,9 @@ func (n *neighborState) forgetLink() {
 	n.multicastHistory = helloHistory{}
 	n.nextHelloDue = time.Time{}
 	n.lastHelloTime, n.helloInterval = time.Time{}, 0
+	n.lastHelloHold = 0
 	n.unicastHelloTime, n.unicastHelloInterval = time.Time{}, 0
+	n.unicastHelloHold = 0
 }
 
 // linkCost is C(A,B) of RFC 8966 section 3.4.3, the cost this node puts on the
@@ -151,8 +166,10 @@ func (n *neighborState) forgetLink() {
 // It is at least 1 for a neighbor reporting an rxcost of zero, since section
 // 3.4.3 has the cost "strictly positive", and M(c, m) of section 3.5.2 is then
 // strictly monotonic, without which persistent routing loops are possible.
-func (n *neighborState) linkCost(now time.Time, cost CostParams) uint16 {
-	if !n.isAlive(now) || !n.haveReportedCost || !freshNeighborDeadline(now, n.ihuExpiry) {
+func (n *neighborState) linkCost(_ time.Time, cost CostParams) uint16 {
+	now := neighborHoldNow()
+	if !n.alive || !freshNeighborDeadline(now, n.helloHoldExpiry()) ||
+		!n.haveReportedCost || !freshNeighborDeadline(now, n.ihuHoldExpiry) {
 		return MetricInfinity
 	}
 	return max(1, addExtra(saturatingAdd(

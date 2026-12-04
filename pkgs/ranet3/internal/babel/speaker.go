@@ -892,7 +892,7 @@ func (s *Speaker) sweepExpiredLocked(now time.Time) {
 		if n.alive && !n.isAlive(now) {
 			s.timeoutNeighborLocked(n)
 		}
-		if n.haveReportedCost && !now.Before(n.ihuExpiry) {
+		if n.haveReportedCost && !freshNeighborDeadline(neighborHoldNow(), n.ihuHoldExpiry) {
 			n.haveReportedCost = false
 		}
 		if n.haveRTT && !now.Before(n.rttExpiry) {

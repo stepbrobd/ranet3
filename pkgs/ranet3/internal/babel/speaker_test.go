@@ -235,10 +235,12 @@ func TestSpeakerIgnoresEchoedOwnPrefix(t *testing.T) {
 	}
 	n.alive = true
 	n.lastHelloTime = time.Now()
+	n.lastHelloHold = neighborHoldNow()
 	n.helloInterval = time.Minute
 	n.haveReportedCost = true
 	n.reportedCost = 32
 	n.ihuExpiry = time.Now().Add(time.Minute)
+	n.ihuHoldExpiry = neighborHoldNow() + time.Minute
 	pkt := buildPacket(netip.MustParseAddr("fe80::b"), multicastGroup, EncodePacket([]RawTLV{
 		EncodeRouterID(speakerA.routerID), // as if reflected back via another mesh node
 		EncodeUpdate(Update{AE: AEIPv6, Plen: mine.Bits(), Seqno: 1, Metric: 32, Prefix: net.IP(mine.Addr().AsSlice())}),
@@ -286,10 +288,12 @@ const reachableLinkCost = 32
 func makeNeighborReachable(n *neighborState) {
 	n.alive = true
 	n.lastHelloTime = time.Now()
+	n.lastHelloHold = neighborHoldNow()
 	n.helloInterval = time.Minute
 	n.haveReportedCost = true
 	n.reportedCost = reachableLinkCost
 	n.ihuExpiry = time.Now().Add(time.Minute)
+	n.ihuHoldExpiry = neighborHoldNow() + time.Minute
 }
 
 // A Source Prefix sub-TLV is installed as a (source, destination) entry in the
@@ -922,6 +926,7 @@ func TestUnscheduledHelloDoesNotFlapANeighbor(t *testing.T) {
 	// reverting both revives the neighbor on every later unscheduled Hello,
 	// one pair of log lines and one reselection of every prefix it holds.
 	lapsed := now.Add(deadTimeout(neighbor.helloInterval) + time.Second)
+	neighbor.lastHelloHold = neighborHoldNow() - deadTimeout(neighbor.helloInterval) - time.Second
 	s.mu.Lock()
 	s.sweepExpiredLocked(lapsed)
 	actions, _ := s.handlePacketLocked(neighbor, neighbor.addr, unscheduled, lapsed)
@@ -1061,6 +1066,7 @@ func releasedFixture(t *testing.T) (speaker *Speaker, neighbor *neighborState, s
 	speaker, neighbor, _ = captureSpeaker(t, Config{})
 	makeNeighborReachable(neighbor)
 	neighbor.ihuExpiry = time.Now().Add(time.Hour)
+	neighbor.ihuHoldExpiry = neighborHoldNow() + time.Hour
 	covering := netip.MustParsePrefix("fd00::/16")
 	specific = netip.MustParsePrefix("fd00:1::/64")
 	inside = netip.MustParseAddr("fd00:1::1")
@@ -1330,6 +1336,7 @@ func TestPrefixWhoseLastUpdateHasExpiredIsNotHeld(t *testing.T) {
 	speaker, neighbor, _ := captureSpeaker(t, Config{})
 	makeNeighborReachable(neighbor)
 	neighbor.ihuExpiry = time.Now().Add(time.Hour)
+	neighbor.ihuHoldExpiry = neighborHoldNow() + time.Hour
 	covering, specific := netip.MustParsePrefix("fd00::/16"), netip.MustParsePrefix("fd00:1::/64")
 	inside := netip.MustParseAddr("fd00:1::1")
 	updateFrom(speaker, neighbor, 1, covering, 64)

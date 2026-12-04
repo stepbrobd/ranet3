@@ -85,6 +85,9 @@ func TestNodeHoldsExactlyWhatItsNeighborAnnouncesAfterItsFirstHello(t *testing.T
 			later := time.Now().Add(deadTimeout(w.b.hello) + time.Second)
 			for _, s := range []*Speaker{w.a, w.b} {
 				s.mu.Lock()
+				for _, n := range s.neighbors {
+					n.lastHelloHold = neighborHoldNow() - deadTimeout(n.helloInterval) - time.Second
+				}
 				s.sweepExpiredLocked(later)
 				s.mu.Unlock()
 			}
