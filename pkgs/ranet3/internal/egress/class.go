@@ -92,9 +92,6 @@ func (c Class) check() error {
 	case len(written) == 0:
 		return fmt.Errorf("%s names no to, which is none, auto or an address", name)
 	case to.Addr.Zone() != "":
-		// Checked first, as the decoder checks it before unmapping: it refuses
-		// a zone, so a capability carrying one renders to a file that does not
-		// load.
 		return fmt.Errorf("%s to %s carries a zone, which a translated address cannot", name, to.Addr)
 	case len(written) > 1:
 		// A file writes one of the three, and a to carrying more is written as
@@ -105,10 +102,6 @@ func (c Class) check() error {
 	case !to.Addr.IsValid():
 		return nil
 	case to.Addr.Is4In6():
-		// Refused rather than judged in the family it is written in, as an
-		// advertised prefix in this spelling is. The decoder unmaps it, so a
-		// capability carrying one renders to a file that reads back as an IPv4
-		// address, which an IPv6 class then refuses.
 		return fmt.Errorf("%s to %s is an IPv4 address written as IPv6, so write it as %s", name, to.Addr, to.Addr.Unmap())
 	case AddressFamily(to.Addr) != AddressFamily(c.From.Addr()):
 		return fmt.Errorf("%s to %s is not of its from's family", name, to.Addr)
@@ -218,7 +211,7 @@ func (t *Translation) UnmarshalText(text []byte) error {
 		// for one to select.
 		return fmt.Errorf("translation %s carries a zone, which a translated address cannot", address)
 	}
-	*t = Translation{Addr: address.Unmap()}
+	*t = Translation{Addr: address}
 	return nil
 }
 
