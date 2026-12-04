@@ -31,8 +31,10 @@ func TestMainFencesAProcessInTheInitialNetworkNamespace(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "fence helper: the run started in " + initial + "\n"
-	if out, code := runHelper(t, "starts a helper in the initial network namespace", false, nil); code != 0 || !strings.Contains(out, want) {
-		t.Errorf("the helper that starts a process in %s, the initial network namespace, exited %d, want 0 with %q:\n%s", initial, code, want, out)
+	observed := "fence helper: the tests run in "
+	if out, code := runHelper(t, "starts a helper in the initial network namespace", false, nil); code != 0 || !strings.Contains(out, want) ||
+		!strings.Contains(out, observed) || strings.Contains(out, observed+initial+"\n") {
+		t.Errorf("the helper that starts a process in %s, the initial network namespace, exited %d, want 0 with %q and %s another namespace:\n%s", initial, code, want, observed, out)
 	}
 }
 
@@ -44,12 +46,12 @@ func TestMainFencesAProcessWhoseMarkerNamesNoAncestor(t *testing.T) {
 		t.Skip("the fence holds under root alone")
 	}
 	here := namespaceOf(t)
-	waiter := helperCommand(t, "waits")
+	waiter := helperCommand(t, "TestFenceHelper", "waits")
 	if err := waiter.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = waiter.Wait() })
-	helper := helperCommand(t, "says where its run started", fmt.Sprintf("%s=%s %d", originNamespace, here, waiter.Process.Pid))
+	helper := helperCommand(t, "TestFenceHelper", "says where its run started", fmt.Sprintf("%s=%s %d", originNamespace, here, waiter.Process.Pid))
 	helper.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWNET}
 	raw, err := helper.CombinedOutput()
 	out := string(raw)
@@ -59,10 +61,18 @@ func TestMainFencesAProcessWhoseMarkerNamesNoAncestor(t *testing.T) {
 	}
 }
 
-// helperCommand makes a process of this binary that runs TestFenceHelper as role, with the environment of this process
+func TestOriginNamespaceHelper(t *testing.T) {
+	if os.Getenv(fenceHelper) != "says where its run started" {
+		return
+	}
+	fmt.Printf("fence helper: the run started in %s\n", runOrigin)
+	fmt.Printf("fence helper: the tests run in %s\n", namespaceOf(t))
+}
+
+// helperCommand makes a process of this binary that runs test as role, with the environment of this process
 // but for this run's markers, and with env
-func helperCommand(t *testing.T, role string, env ...string) *exec.Cmd {
-	helper := exec.CommandContext(t.Context(), "/proc/self/exe", "-test.run=^TestFenceHelper$", "-test.count=1", "-test.v")
+func helperCommand(t *testing.T, test, role string, env ...string) *exec.Cmd {
+	helper := exec.CommandContext(t.Context(), "/proc/self/exe", "-test.run=^"+test+"$", "-test.count=1", "-test.v")
 	for _, variable := range os.Environ() {
 		if !strings.HasPrefix(variable, "RANET3_NETNS_") && !strings.HasPrefix(variable, fenceHelper+"=") {
 			helper.Env = append(helper.Env, variable)
@@ -72,11 +82,11 @@ func helperCommand(t *testing.T, role string, env ...string) *exec.Cmd {
 	return helper
 }
 
-// startInInitialNamespace runs TestFenceHelper in a process it starts in the initial network namespace, under a marker
+// startInInitialNamespace runs TestOriginNamespaceHelper in a process it starts in the initial network namespace, under a marker
 // naming this process, an ancestor of that one that runs this executable in a namespace other than the initial one, and
 // prints what that process printed
 func startInInitialNamespace(t *testing.T) {
-	helper := helperCommand(t, "says where its run started", fmt.Sprintf("%s=%s %d", originNamespace, namespaceOf(t), os.Getpid()))
+	helper := helperCommand(t, "TestOriginNamespaceHelper", "says where its run started", fmt.Sprintf("%s=%s %d", originNamespace, namespaceOf(t), os.Getpid()))
 	var out []byte
 	var err error
 	onAnotherThread(func() {
