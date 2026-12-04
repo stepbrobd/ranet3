@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"net/netip"
@@ -402,6 +403,56 @@ func TestBothEgressHandOffsReachTheExit(t *testing.T) {
 		if delivered, notReady := decided.Delivered-decisions.Delivered, decided.NotReady-decisions.NotReady; delivered != uint64(len(want2)) || notReady != uint64(len(mode2)-len(want2)) {
 			t.Errorf("%s the decision counted %d delivered and %d not ready, want %d and %d", c.name, delivered, notReady, len(want2), len(mode2)-len(want2))
 		}
+	}
+}
+
+// a withdrawal after a batch read readiness must drop packets still waiting for the exit
+func TestWithdrawalDropsBatchBeforeExitDelivery(t *testing.T) {
+	for _, family := range []int{4, 6} {
+		t.Run(fmt.Sprintf("IPv%d segment", family), func(t *testing.T) {
+			exit := &recordingExit{}
+			m, _ := handOffMesh(t, exit)
+			m.SetEgressReady(true, true)
+			inner := udpPacket(tooBigSource[family], transitNowhere[family], 100, false)
+			outer := steered(t, inner, headend, egressExit)
+			acted := 0
+			m.actOnSegments(framed(outer, steered(t, inner, headend, egressExit)), DefaultMTU, nil, nil, func(packet []byte) srv6.Result {
+				acted++
+				if acted == 2 {
+					m.SetEgressReady(false, false)
+				}
+				return actLocally(m.Segments(), packet)
+			})
+			if got := exit.taken(); len(got) != 0 {
+				t.Errorf("the exit took %d batches after withdrawal, want none", len(got))
+			}
+			if got := m.SegmentCounters(); got.Egressed != 0 || got.NotReady != 2 {
+				t.Errorf("the segment counted %+v, want 2 not ready and none egressed", got)
+			}
+		})
+		t.Run(fmt.Sprintf("IPv%d advertised", family), func(t *testing.T) {
+			exit := &recordingExit{}
+			m, _ := handOffMesh(t, exit)
+			m.SetAdvertisedReady(true, true)
+			changed := false
+			m.events = func(kind, _ string, _ ...slog.Attr) {
+				if kind == "netstack.transit.dropped" {
+					changed = true
+					m.SetAdvertisedReady(false, false)
+				}
+			}
+			raw := udpPacket(tooBigSource[family], transitNowhere[family], 100, false)
+			m.decide(framed(raw, []byte{0}, raw), nil, nil, nil)
+			if !changed {
+				t.Fatal("the batch did not see the change between its packets")
+			}
+			if got := exit.taken(); len(got) != 0 {
+				t.Errorf("the exit took %d batches after withdrawal, want none", len(got))
+			}
+			if got := m.TransitCounters(); got != (TransitCounters{Invalid: 1, NotReady: 2}) {
+				t.Errorf("the decision counted %+v, want one invalid and 2 not ready", got)
+			}
+		})
 	}
 }
 

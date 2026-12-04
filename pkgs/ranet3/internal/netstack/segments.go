@@ -374,6 +374,13 @@ func (m *Mesh) actOnSegments(frames [][]byte, mtu int, hold Hold, records *segme
 	arrivals, from, trace := records.forwarding()
 	m.forwardSegments(forward, arrivals, from, trace)
 	if len(egress) != 0 {
+		egress = m.readyEgress(egress, false, func(raw []byte) {
+			m.segmentsNotReady.Add(1)
+			m.answer(raw, raw[0]>>4, answerNoRoute, 0)
+			if records != nil {
+				records.trace.session(records.from, TraceDrop, transitNotReady, raw)
+			}
+		})
 		m.segmentsEgressed.Add(uint64(len(egress)))
 		m.egress(egress, hold)
 	}

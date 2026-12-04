@@ -5,8 +5,12 @@ package kernel
 
 import (
 	"context"
+	"encoding/binary"
+	"errors"
+	"io"
 	"log/slog"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"testing"
@@ -14,7 +18,9 @@ import (
 
 	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/events"
+	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/schema"
+	"ranet3.com/pkgs/wireguard/tun"
 )
 
 // PassWait is how long a test of this package or of its external tests waits for what it expects, a pass, a retransmission
@@ -362,6 +368,135 @@ func TestChangedTableWithdrawsBeforeReportingUnready(t *testing.T) {
 		}
 	case <-time.After(PassWait):
 		t.Fatal("the repaired table did not reannounce the default")
+	}
+}
+
+type unreadyBatchDevice struct{}
+
+func (unreadyBatchDevice) File() *os.File { return nil }
+func (unreadyBatchDevice) Read([]byte, []tun.ReadPacket) (int, error) {
+	return 0, io.EOF
+}
+func (unreadyBatchDevice) Write(frames [][]byte, _ int) (int, error) {
+	return len(frames), nil
+}
+func (unreadyBatchDevice) MTU() (int, error)        { return netstack.DefaultMTU, nil }
+func (unreadyBatchDevice) Name() (string, error)    { return "test", nil }
+func (unreadyBatchDevice) Events() <-chan tun.Event { return nil }
+func (unreadyBatchDevice) Close() error             { return nil }
+func (unreadyBatchDevice) BatchSize() int           { return 1 }
+
+func TestChangedTableDropsAdvertisedBatchBeforeExitDelivery(t *testing.T) {
+	mesh := netstack.NewOnDevice(unreadyBatchDevice{})
+	mesh.SetTransit(true)
+	mesh.SetOverlay([]schema.Prefix{schema.MustPrefix("3fff::/20")})
+	source := netip.MustParseAddr("3fff::1")
+	destination := netip.MustParseAddr("2001:db8::5")
+	defaultRoute := netip.MustParsePrefix("::/0")
+	mesh.Routes.Set(netip.Prefix{}, defaultRoute, netstack.Local)
+	mesh.SetEgressPrefixes([]netip.Prefix{defaultRoute})
+	mesh.SetAnswerSources(netstack.AnswerSources{Router6: netip.MustParseAddr("3fff::2")})
+	mesh.SetAnswerTTL(64)
+
+	be := &fakeBackend{changed: make(chan struct{}, 1)}
+	unready := make(chan struct{})
+	ready := make(chan struct{})
+	var readyOnce, unreadyOnce sync.Once
+	seal := func([][]byte, []byte, [][]byte) ([][]byte, error) {
+		be.mu.Lock()
+		be.held = nil
+		be.failApply = true
+		be.mu.Unlock()
+		be.changed <- struct{}{}
+		select {
+		case <-unready:
+			return nil, nil
+		case <-time.After(PassWait):
+			return nil, errors.New("translator did not report unready")
+		}
+	}
+	sender := netstack.NewPeer("sender", func(int) (netstack.BatchSealer, error) {
+		return seal, nil
+	}, func([][]byte) error {
+		return nil
+	}, nil)
+	t.Cleanup(sender.Close)
+	mesh.Routes.Set(netip.Prefix{}, netip.PrefixFrom(source, source.BitLen()), sender)
+
+	var translator4, translator6, advertised4, advertised6 bool
+	moveReady := func() {
+		mesh.SetEgressReady(translator4, translator6)
+		mesh.SetAdvertisedReady(translator4 && advertised4, translator6 && advertised6)
+	}
+	var tr *Translator
+	writes := make(chan int, 1)
+	rt := Runtime{
+		Ready: func(v4, v6, _ bool) {
+			translator4, translator6 = v4, v6
+			moveReady()
+			if !v4 && !v6 {
+				unreadyOnce.Do(func() { close(unready) })
+			}
+		},
+		Republish: func() {
+			advertised4, advertised6 = false, false
+			for _, prefix := range tr.Announce() {
+				if prefix.Addr().Is4() {
+					advertised4 = true
+				} else {
+					advertised6 = true
+				}
+			}
+			moveReady()
+			if advertised6 {
+				readyOnce.Do(func() { close(ready) })
+			}
+		},
+		Write: func(frames [][]byte, _ netstack.Hold) {
+			writes <- len(frames)
+		},
+		Done: mesh.Done(),
+	}
+	tr = translator(t, egress.Egress{
+		Advertise: prefixes(t, "::/0"),
+		Sweep:     schema.Duration(lateSweep),
+	}, rt, be)
+	mesh.SetExit(tr)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- tr.Run(ctx) }()
+	t.Cleanup(func() {
+		mesh.Close()
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("translator stopped with error: %v", err)
+		}
+	})
+	select {
+	case <-ready:
+	case <-time.After(PassWait):
+		t.Fatal("translator did not advertise its ready prefix")
+	}
+
+	frame := func(payloadLength uint16) []byte {
+		raw := make([]byte, netstack.TUNHeadroom+40)
+		packet := raw[netstack.TUNHeadroom:]
+		packet[0] = 0x60
+		binary.BigEndian.PutUint16(packet[4:6], payloadLength)
+		packet[6] = 59
+		packet[7] = 64
+		copy(packet[8:24], source.AsSlice())
+		copy(packet[24:40], destination.AsSlice())
+		return raw
+	}
+	mesh.DeliverInboundBatch([][]byte{frame(0), frame(8), frame(0)}, netstack.DefaultMTU, nil, nil)
+	select {
+	case n := <-writes:
+		t.Errorf("exit received %d frames after the Changed event", n)
+	default:
+	}
+	if got := mesh.TransitCounters(); got.Invalid != 1 || got.NotReady != 2 || got.Delivered != 0 {
+		t.Errorf("transit counters after withdrawal = %+v, want invalid 1, not ready 2, delivered 0", got)
 	}
 }
 

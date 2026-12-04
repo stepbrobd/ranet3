@@ -609,10 +609,7 @@ func (c *Client) SetEgressReady(v4, v6, serves bool) {
 	c.Republish()
 }
 
-// moveMeshEgressLocked runs with c.egressMu held. The advertised prefixes'
-// word takes the translator's pair as well as the families the last republish
-// found advertised. A batch that cached readiness before a withdrawal may
-// still reach the exit with that earlier word.
+// moveMeshEgressLocked runs with c.egressMu held.
 func (c *Client) moveMeshEgressLocked() {
 	c.Mesh.SetEgressReady(c.translator4, c.translator6)
 	c.Mesh.SetAdvertisedReady(c.translator4 && c.advertised4, c.translator6 && c.advertised6)

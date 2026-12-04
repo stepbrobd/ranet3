@@ -73,6 +73,36 @@ func egressReadyFor(family uint8) uint32 {
 	return egressReady6
 }
 
+// readyEgress rejects frames whose translation went away before the batch reached the exit
+func (m *Mesh) readyEgress(frames [][]byte, advertised bool, unready func([]byte)) [][]byte {
+	if len(frames) == 0 {
+		return frames
+	}
+	var bits uint32
+	if advertised {
+		bits = m.advertisedReady.Load()
+	} else {
+		bits = m.egressReady.Load()
+	}
+	if bits == egressReady4|egressReady6 {
+		return frames
+	}
+	kept := frames[:0]
+	for _, frame := range frames {
+		raw := frame[TUNHeadroom:]
+		family := uint8(srv6.NextHeaderIPv6)
+		if raw[0]>>4 == 4 {
+			family = srv6.NextHeaderIPv4
+		}
+		if bits&egressReadyFor(family) == 0 {
+			unready(raw)
+		} else {
+			kept = append(kept, frame)
+		}
+	}
+	return kept
+}
+
 // each caller has read its own family's readiness first, so every frame here is of a family the exit reported ready
 // a mesh with no exit holds both words at none, since only an exit's hooks move them, so no frame reaches here without one
 // an empty batch, most of decide's and every one of a mesh with no exit, returns before the exit is called
