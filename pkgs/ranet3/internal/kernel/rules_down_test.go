@@ -1305,6 +1305,105 @@ func (p *stealing) Rules() ([]Rule, error) {
 	return held, err
 }
 
+// A shutdown leaves no main lookup whose refusal cannot be established, even
+// when the lookup already stands or the rule listing fails
+func TestShutdownSkipsDownLookupWhenRefusalFails(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		listFailure bool
+	}{
+		{"last_withdrawal", false},
+		{"failed_rule_listing", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, orphan := range []bool{false, true} {
+				name := "no_orphan"
+				if orphan {
+					name = "orphan_lookup"
+				}
+				t.Run(name, func(t *testing.T) {
+					r, k := downHarness(t)
+					if err := r.reconcile(); err != nil {
+						t.Fatalf("the running pass: %v", err)
+					}
+					refusal, lookup := pairOf(downOverlay[0])
+					if orphan {
+						k.rules[lookup] = true
+					}
+					busy := errors.New("netlink says no")
+					k.failAddRule[refusal] = busy
+					if c.listFailure {
+						k.failRules = busy
+					}
+					ctx, cancel := context.WithCancel(context.Background())
+					cancel()
+					var err error
+					if orphan && !c.listFailure {
+						err = r.withdraw(errStopped)
+					} else {
+						err = r.Run(ctx)
+					}
+					if err == nil || !strings.Contains(err.Error(), refusal.String()) {
+						t.Errorf("shutdown returned %v, want the failed refusal", err)
+					}
+					if k.holdsAny([]Rule{lookup}) {
+						t.Errorf("shutdown left %s without %s", lookup, refusal)
+					}
+					if !k.holdsAll(downRules(downOverlay)[2:]) {
+						t.Error("shutdown did not add the other family's down pair")
+					}
+				})
+			}
+		})
+	}
+	t.Run("final_mend_orphan_lookup", func(t *testing.T) {
+		r, k := downHarness(t)
+		refusal, lookup := pairOf(downOverlay[0])
+		k.rules[lookup] = true
+		k.failAddRule[refusal] = errors.New("netlink says no")
+		if err := r.mendDownSet(errStopped); err == nil || !strings.Contains(err.Error(), refusal.String()) {
+			t.Errorf("last pass returned %v, want the failed refusal", err)
+		}
+		if k.holdsAny([]Rule{lookup}) {
+			t.Errorf("last pass left %s without %s", lookup, refusal)
+		}
+	})
+}
+
+// A shutdown reports both failed writes in its withdrawal and final mend when a lookup has no refusal
+func TestShutdownReportsRefusalAndOrphanDeleteFailures(t *testing.T) {
+	r, k := downHarness(t)
+	refusal, lookup := pairOf(downOverlay[0])
+	k.rules[lookup] = true
+	addErr := errors.New("refusal add failed")
+	delErr := errors.New("lookup delete failed")
+	k.failAddRule[refusal] = addErr
+	k.failDel = map[Rule]error{lookup: delErr}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := r.Run(ctx)
+	if err == nil {
+		t.Fatal("shutdown returned success after both kernel writes failed")
+	}
+	if !errors.Is(err, addErr) || !errors.Is(err, delErr) {
+		t.Errorf("shutdown returned %v, want both kernel errors and a failed exit", err)
+	}
+	if !strings.Contains(err.Error(), "add rule "+refusal.String()) ||
+		!strings.Contains(err.Error(), "delete rule "+lookup.String()) {
+		t.Errorf("shutdown returned %v, want both failed writes named", err)
+	}
+	k.noted.Lock()
+	addAttempts := k.met["add rule "+refusal.String()]
+	delAttempts := k.met["delete rule "+lookup.String()]
+	k.noted.Unlock()
+	if addAttempts < 2 || delAttempts < 2 {
+		t.Errorf("shutdown tried to add the refusal %d times and delete the lookup %d times, want both in the final mend", addAttempts, delAttempts)
+	}
+	if !k.holdsAny([]Rule{lookup}) || k.holdsAny([]Rule{refusal}) {
+		t.Errorf("shutdown left lookup and refusal in an unexpected state")
+	}
+}
+
 // The last withdrawal, which no pass follows, lists the rules once more after its writes and puts back a rule of the down
 // set another writer took between its listing and its writes
 func TestLastWithdrawalPutsBackARuleTakenAfterItsListing(t *testing.T) {

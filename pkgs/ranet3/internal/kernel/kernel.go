@@ -2752,9 +2752,8 @@ func (r *Reconciler) applyAddresses() (tun []netip.Prefix, listed bool, err erro
 }
 
 // mendDownSet lists the rules once more after the last withdrawal for cause,
-// which no pass follows, and adds each rule of the down set the listing lacks,
-// a rule another writer deleted between that withdrawal's listing and its
-// writes among them
+// which no pass follows, and restores missing down rules, including those
+// another writer deleted between the withdrawal's listing and its writes
 func (r *Reconciler) mendDownSet(cause error) error {
 	if r.rules == nil || !r.leavesDownSet(cause) {
 		return nil
@@ -2765,12 +2764,25 @@ func (r *Reconciler) mendDownSet(cause error) error {
 	}
 	var errs []error
 	for _, rule := range r.downSet() {
+		if rule.Priority == priorityDownMain {
+			refusal, _ := pairOf(rule.To)
+			if !slices.Contains(held, refusal) {
+				if slices.Contains(held, rule) {
+					if err := r.rules.DelRule(rule); err != nil {
+						errs = append(errs, fmt.Errorf("delete rule %s: %w", rule, err))
+					}
+				}
+				continue
+			}
+		}
 		if slices.Contains(held, rule) {
 			continue
 		}
 		if err := r.rules.AddRule(rule); err != nil {
 			errs = append(errs, fmt.Errorf("add rule %s: %w", rule, err))
+			continue
 		}
+		held = append(held, rule)
 	}
 	return errors.Join(errs...)
 }
@@ -2923,10 +2935,11 @@ func logsOnlyAWrite(cause error) bool { return cause == errStopped }
 // it lists them, brings the down rules to the down set where the stop leaves
 // it, in the order a start that stages writes them (rePair), so a withdrawal
 // that finds the kernel as the stop asks writes nothing, and deletes every
-// other rule of its protocol in withdrawOrder. Where the listing fails it adds
-// the down set whole. Rules go the same way routes do, read back under this
-// reconciler's own protocol rather than remembered, so one an earlier instance
-// left behind leaves with them. A family whose down set did not all go in, or
+// other rule of its protocol in withdrawOrder. Where the listing fails it
+// adds each refusal before its lookup, deleting the lookup if the refusal fails.
+// Rules go the same way routes do, read back under this reconciler's own
+// protocol rather than remembered, so one an earlier instance left behind
+// leaves with them. A family whose down set did not all go in, or
 // whose rules could not all be listed or deleted, is kept: it keeps every rule
 // not deleted. It records the count of the pairs that stand, or that the count
 // is not known where the rules could not be listed, and returns the families
@@ -2954,8 +2967,22 @@ func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, 
 	down := downRules(v.held)
 	switch {
 	case listErr != nil:
+		refusalStands := false
 		for _, rule := range down {
-			if err := r.rules.AddRule(rule); err != nil {
+			if rule.Priority == priorityDownMain && !refusalStands {
+				continue
+			}
+			err := r.rules.AddRule(rule)
+			if rule.Priority == priorityDownRefused {
+				refusalStands = err == nil
+				if !refusalStands {
+					_, lookup := pairOf(rule.To)
+					if delErr := r.rules.DelRule(lookup); delErr != nil {
+						errs = append(errs, fmt.Errorf("delete rule %s: %w", lookup, delErr))
+					}
+				}
+			}
+			if err != nil {
 				errs = append(errs, fmt.Errorf("add rule %s: %w", rule, err))
 				continue
 			}
@@ -2963,6 +2990,19 @@ func (r *Reconciler) withdrawRules(cause error) (kept map[Family]bool, deleted, 
 		}
 	case leaves:
 		r.rePair(v)
+		for _, rule := range down {
+			if rule.Priority != priorityDownRefused || !v.broken && v.has(rule) {
+				continue
+			}
+			_, lookup := pairOf(rule.To)
+			if v.broken {
+				if err := r.rules.DelRule(lookup); err != nil {
+					v.errs = append(v.errs, fmt.Errorf("delete rule %s: %w", lookup, err))
+				}
+			} else {
+				v.del(lookup)
+			}
+		}
 		errs = append(errs, v.errs...)
 		held, added, deleted = v.rules, v.added, v.removed
 		for _, family := range []Family{FamilyIPv4, FamilyIPv6} {
