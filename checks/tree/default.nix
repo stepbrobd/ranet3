@@ -81,7 +81,10 @@ runCommand "ranet3-tree"
     templ fmt -fail pkgs/raweb3
     # found rather than globbed, so a new directory cannot quietly drop out of
     # the check. The count tells a narrowed walk from a tree that lost files
-    files="$(find . -name '*.nix' -not -path './.*/*' | sort)"
+    files="$(
+      set -o pipefail
+      find . -name '*.nix' -not -path './.*/*' | sort
+    )"
     reached="$(printf '%s\n' "$files" | wc -l)"
     if [ "$reached" -lt 15 ]; then
       echo "the tree check reached $reached nix files, want at least 15" >&2
