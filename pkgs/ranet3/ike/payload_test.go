@@ -41,28 +41,30 @@ func TestDecodeMessageRefusesAPayloadAfterSK(t *testing.T) {
 }
 
 // RFC 7296 section 3.1: "An Encrypted payload MUST be the last payload in a packet and an Encrypted payload MUST NOT contain another Encrypted payload."
-// an SK payload inside SK, alone, first, between two others or last, is refused once SK decrypts
-func TestDecryptMessageRefusesAnSKPayloadInsideAnother(t *testing.T) {
+// RFC 7383 section 2.5: "As is the case for the Encrypted payload, the Encrypted Fragment payload, if present in a message, MUST be the last payload in the message."
+func TestDecryptMessageRefusesSKOrSKFInsideSK(t *testing.T) {
 	suite := SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128}
 	key := make([]byte, 16+4)
-	nested := RawPayload{Type: PayloadSK, Body: make([]byte, 24)}
 	deletion := RawPayload{Type: PayloadD, Body: EncodeDelete(Delete{Protocol: ProtoIKE})}
-	for placement, inner := range map[string][]RawPayload{
-		"alone":   {nested},
-		"first":   {nested, deletion},
-		"between": {deletion, nested, deletion},
-		"last":    {deletion, nested},
-	} {
-		raw, err := encryptMessageIV(suite, key, Header{}, nil, inner, make([]byte, 8))
-		if err != nil {
-			t.Fatal(err)
-		}
-		m, err := DecodeMessage(raw)
-		if err != nil {
-			t.Fatalf("the message with an SK payload %s inside SK does not decode: %v", placement, err)
-		}
-		if got, err := DecryptMessage(suite, key, raw, m); err == nil {
-			t.Errorf("DecryptMessage took %+v, an SK payload %s inside SK", got, placement)
+	for _, kind := range []PayloadType{PayloadSK, PayloadSKF} {
+		nested := RawPayload{Type: kind, Body: make([]byte, 24)}
+		for placement, inner := range map[string][]RawPayload{
+			"alone":   {nested},
+			"first":   {nested, deletion},
+			"between": {deletion, nested, deletion},
+			"last":    {deletion, nested},
+		} {
+			raw, err := encryptMessageIV(suite, key, Header{}, nil, inner, make([]byte, 8))
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := DecodeMessage(raw)
+			if err != nil {
+				t.Fatalf("the message with payload type %d %s inside SK does not decode: %v", kind, placement, err)
+			}
+			if got, err := DecryptMessage(suite, key, raw, m); err == nil {
+				t.Errorf("DecryptMessage took %+v, payload type %d %s inside SK", got, kind, placement)
+			}
 		}
 	}
 }

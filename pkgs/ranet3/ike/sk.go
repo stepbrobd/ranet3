@@ -167,9 +167,11 @@ func decodeInnerPayloads(innerFirst PayloadType, inner []byte) ([]RawPayload, er
 	if err != nil {
 		return nil, err
 	}
-	// RFC 7296 section 3.1: "an Encrypted payload MUST NOT contain another Encrypted payload."
-	if slices.ContainsFunc(payloads, func(payload RawPayload) bool { return payload.Type == PayloadSK }) {
-		return nil, fmt.Errorf("ike: the SK payload carries another SK payload")
+	// RFC 7296 section 3.1 forbids nested SK, and RFC 7383 section 2.5 makes SKF the last payload
+	if slices.ContainsFunc(payloads, func(payload RawPayload) bool {
+		return payload.Type == PayloadSK || payload.Type == PayloadSKF
+	}) {
+		return nil, fmt.Errorf("ike: the SK payload carries an SK or SKF payload")
 	}
 	return payloads, nil
 }
