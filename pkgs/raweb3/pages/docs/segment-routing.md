@@ -399,10 +399,10 @@ Big about itself as above, unless the packet goes to a multicast group or to
 `255.255.255.255` or is an IPv4 packet without DF whose header checksum fails:
 
 - an IPv6 packet no ICMP error may answer: an ICMPv6 error or Redirect behind
-  any complete chain of hop-by-hop, routing, destination options,
-  authentication and first fragment headers, a chain or ICMPv6 type cut short
-  before it can be classified, or a packet from the unspecified address or
-  from a multicast address
+  any complete chain of hop-by-hop, routing, destination options, authentication
+  and first fragment headers, a chain or ICMPv6 type cut short before it can be
+  classified, or a packet from the unspecified address or from a multicast
+  address
 - an IPv6 packet to a multicast group, which RFC 4443 lets no error answer but
   Packet Too Big and the Parameter Problem for an unrecognized option, and which
   RANet3 answers with no Packet Too Big either, about the packet or about its
@@ -427,12 +427,12 @@ Big about itself as above, unless the packet goes to a multicast group or to
 
 An ICMPv6 answer reads the whole extension header chain to classify the
 upper-layer protocol. It refuses to answer an ICMPv6 error or Redirect even
-behind more than 8 headers. A packet with an ordinary upper-layer protocol,
-ESP, no next header or a later fragment with its entire Fragment header can be
+behind more than 8 headers. A packet with an ordinary upper-layer protocol, ESP,
+no next header or a later fragment with its entire Fragment header can be
 answered. A chain cut short before classification gets no answer. The code 8
-refusal described under
-[local segments](#local-segments) still uses its separate 16-header search
-limit, as [the deviations](design/protocol-deviations.md#icmp-answers) describe.
+refusal described under [local segments](#local-segments) still uses its
+separate 16-header search limit, as
+[the deviations](design/protocol-deviations.md#icmp-answers) describe.
 
 [Path MTU](path-mtu.md#packets-that-do-not-fit) gives the ICMP rate limits. The
 Time Exceeded, Parameter Problem and Destination Unreachable a refused segment
