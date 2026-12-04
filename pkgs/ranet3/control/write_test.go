@@ -373,6 +373,26 @@ func TestClientRefusesAnswersOverLimit(t *testing.T) {
 	})
 }
 
+func TestClientPreservesJoinedRefusal(t *testing.T) {
+	path := socketPath(t)
+	listener, err := Listen(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	sink := &writingSource{refuse: errors.Join(
+		errors.New("control: sourced protection failed while going up"),
+		errors.New("control: the down flag could not be restored"),
+	)}
+	go Serve(listener, sink)
+
+	_, err = Dial(path).Up()
+	want := "control: " + PathUp + ": 400 Bad Request: control: sourced protection failed while going up\ncontrol: the down flag could not be restored"
+	if err == nil || err.Error() != want {
+		t.Errorf("up returned %v, want both reasons %q", err, want)
+	}
+}
+
 // slowSink takes four request timeouts over a reload, and refuses it if its context ends first
 type slowSink struct{ writingSource }
 

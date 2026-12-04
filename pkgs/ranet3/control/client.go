@@ -126,7 +126,7 @@ func (c *Client) Metrics() (string, error) {
 		return "", err
 	}
 	if response.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("control: %s: %s: %s", PathMetrics, response.Status, trimLine(body))
+		return "", fmt.Errorf("control: %s: %s: %s", PathMetrics, response.Status, trimError(body))
 	}
 	return string(body), nil
 }
@@ -178,7 +178,7 @@ func decode[T any](path string, response *http.Response) (T, error) {
 		return out, err
 	}
 	if response.StatusCode != http.StatusOK {
-		return out, fmt.Errorf("control: %s: %s: %s", path, response.Status, trimLine(body))
+		return out, fmt.Errorf("control: %s: %s: %s", path, response.Status, trimError(body))
 	}
 	if err := json.Unmarshal(body, &out); err != nil {
 		return out, fmt.Errorf("control: decoding %s: %w", path, err)
@@ -218,14 +218,7 @@ func (c *Client) explain(err error) error {
 	return fmt.Errorf("control: %w", err)
 }
 
-// trimLine keeps a server error to its first line, since http.Error appends a
-// newline and a multi-line body would break the one-error-per-line rule the
-// rest of the command output follows.
-func trimLine(body []byte) string {
-	for i, b := range body {
-		if b == '\n' {
-			return string(body[:i])
-		}
-	}
-	return string(body)
+// trimError removes the newline http.Error adds after the server's reason
+func trimError(body []byte) string {
+	return string(bytes.TrimSuffix(body, []byte{'\n'}))
 }
