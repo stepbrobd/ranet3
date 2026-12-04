@@ -4,6 +4,7 @@
 package control
 
 import (
+	"errors"
 	"io"
 	"strconv"
 	"time"
@@ -28,8 +29,10 @@ type UpDownInfo struct {
 	Down *Down `json:"down,omitempty"`
 	// Flag is the file whose presence keeps the node down through a restart, absent where the daemon keeps no state directory
 	Flag string `json:"flag,omitempty"`
-	// Flagged is whether the flag is there, read when the view was asked for
-	Flagged bool `json:"flagged"`
+	// Flagged is whether the flag is there, nil when its presence could not be read
+	Flagged *bool `json:"flagged"`
+	// FlagError is why the flag's presence could not be read
+	FlagError string `json:"flag_error,omitempty"`
 	// Last is absent before the first move
 	Last *UpDownChange `json:"last,omitempty"`
 	// Babel is the router id and seqno of the node's own routes, and what of them a restart keeps
@@ -44,8 +47,10 @@ type BabelOrigin struct {
 	// File is absent where the daemon keeps no state directory
 	File string `json:"file,omitempty"`
 	// Limit is the seqno limit the file holds for this node and router id, read when the view was asked for
-	// it is absent where the file holds none for them, and a restart then starts under another router id
+	// it is absent where the file holds none for them or could not be read
 	Limit *uint16 `json:"limit,omitempty"`
+	// Error is why the state file could not be read or decoded
+	Error string `json:"error,omitempty"`
 }
 
 // the causes of a move between up and down
@@ -66,7 +71,20 @@ type UpDownChange struct {
 }
 
 // UpDown reads whether the node is on the mesh and what last moved it
-func (c *Client) UpDown() (UpDownInfo, error) { return read[UpDownInfo](c, PathDebugUpDown) }
+func (c *Client) UpDown() (UpDownInfo, error) {
+	info, err := read[UpDownInfo](c, PathDebugUpDown)
+	if err != nil {
+		return info, err
+	}
+	var readErrors []error
+	if info.FlagError != "" {
+		readErrors = append(readErrors, errors.New("down flag: "+info.FlagError))
+	}
+	if info.Babel.Error != "" {
+		readErrors = append(readErrors, errors.New("babel state: "+info.Babel.Error))
+	}
+	return info, errors.Join(readErrors...)
+}
 
 // RenderUpDown writes the state, the flag, the last move and the Babel router id and seqno
 func RenderUpDown(w io.Writer, info UpDownInfo) {
@@ -87,6 +105,8 @@ func RenderUpDown(w io.Writer, info UpDownInfo) {
 // routerIDLine names the router id and whether a restart keeps it
 func routerIDLine(origin BabelOrigin) string {
 	switch {
+	case origin.Error != "":
+		return origin.RouterID + ", unknown whether a restart keeps it, as " + origin.File + " could not be read: " + origin.Error
 	case origin.File == "":
 		return origin.RouterID + ", which a restart does not keep, as this daemon keeps no state directory"
 	case origin.Limit == nil:
@@ -99,6 +119,9 @@ func routerIDLine(origin BabelOrigin) string {
 // a seqno past that limit, in the order of RFC 8966 section 3.2.1, as a failed save leaves one, could be sent again after a restart
 func seqnoLine(origin BabelOrigin) string {
 	seqno := strconv.Itoa(int(origin.Seqno))
+	if origin.Error != "" {
+		return seqno + ", limit unknown: " + origin.Error
+	}
 	if origin.Limit == nil {
 		return seqno
 	}
@@ -115,14 +138,23 @@ func flagLine(info UpDownInfo) string {
 	switch {
 	case info.Flag == "":
 		return "none, this daemon keeps no state directory"
-	case info.Flagged && !down:
-		return info.Flag + ", present, and a restart would start this node down"
-	case !info.Flagged && down:
-		return info.Flag + ", absent, and a restart would put this node back on the mesh"
-	case info.Flagged:
-		return info.Flag + ", present"
+	case info.FlagError != "":
+		return info.Flag + ", unknown: " + info.FlagError + ", restart outcome unknown"
 	}
-	return info.Flag + ", absent"
+	presence := "absent"
+	if info.Flagged != nil && *info.Flagged {
+		presence = "present"
+	}
+	if info.Babel.Error != "" {
+		return info.Flag + ", " + presence + ", restart outcome unknown because the Babel state could not be read"
+	}
+	switch {
+	case presence == "present" && !down:
+		return info.Flag + ", present, and a restart would start this node down"
+	case presence == "absent" && down:
+		return info.Flag + ", absent, and a restart would put this node back on the mesh"
+	}
+	return info.Flag + ", " + presence
 }
 
 func changeLine(change UpDownChange) string {

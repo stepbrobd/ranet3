@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 
 	"ranet3.com/pkgs/ranet3/identity"
@@ -157,6 +159,25 @@ func TestUpDownViewShowsTheLimitTheFileHoldsForThisRouterID(t *testing.T) {
 	}
 	if view := writable(t).DebugUpDown().Babel; view.RouterID == "" || view.File != "" || view.Limit != nil {
 		t.Errorf("a node without a state directory shows %+v, want its router id alone", view)
+	}
+}
+
+func TestUpDownViewDoesNotTreatAnUnreadableBabelStateAsMissing(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the EIO witness requires procfs")
+	}
+	dir := t.TempDir()
+	c, _ := stateNode(t, "alpha", dir)
+	path := filepath.Join(dir, babelStateFile)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/proc/self/mem", path); err != nil {
+		t.Fatal(err)
+	}
+	view := c.DebugUpDown().Babel
+	if view.Limit != nil || !strings.Contains(view.Error, "input/output error") {
+		t.Errorf("an unreadable Babel file reports %+v, want an unknown limit with its read error", view)
 	}
 }
 

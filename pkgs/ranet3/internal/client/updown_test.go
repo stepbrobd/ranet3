@@ -23,6 +23,7 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/goldentest"
+	"ranet3.com/pkgs/ranet3/internal/logtest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	trustdoc "ranet3.com/pkgs/ranet3/trust"
 )
@@ -366,6 +367,32 @@ func TestNodeStartingFromItsFlagStopsWhatItIsHanded(t *testing.T) {
 	}
 }
 
+func TestUpDownViewDoesNotTreatAnUnreadableFlagAsAbsent(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root can search a directory regardless of its mode")
+	}
+	dir := t.TempDir()
+	c, _, _ := downable(t, dir)
+	if _, err := c.Down(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := os.Stat(flagOf(c)); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("stat of the flag behind an unsearchable directory returned %v, want permission denied", err)
+	}
+	info := c.DebugUpDown()
+	if info.Down == nil || info.Flagged != nil || !strings.Contains(info.FlagError, "permission denied") {
+		t.Errorf("an inaccessible down flag reports %+v, want down with unknown flag presence and its error", info)
+	}
+}
+
 // a node built from its flag and put back up before Run, as the socket serving before Run can, records the flag's down and then the up
 func TestUpBeforeRunIsRecordedAfterTheDownTheFlagMade(t *testing.T) {
 	dir := t.TempDir()
@@ -398,6 +425,12 @@ func TestFlagHoldingNoTimeKeepsTheNodeDownSinceItsLastWrite(t *testing.T) {
 	c, _, _ := downable(t, dir)
 	if status := c.Status().Down; status == nil || !status.Since.Equal(flaggedAt) {
 		t.Errorf("a flag holding no time reads as %+v, want down since its last write at %s", status, flaggedAt)
+	}
+	var logs bytes.Buffer
+	logtest.SetDefault(t, slog.New(slog.NewTextHandler(&logs, nil)))
+	info := c.DebugUpDown()
+	if info.Flagged == nil || !*info.Flagged || info.FlagError != "" || logs.Len() != 0 {
+		t.Errorf("a flag holding no time reads as %+v with logs %q, want present without a warning", info, logs.String())
 	}
 }
 

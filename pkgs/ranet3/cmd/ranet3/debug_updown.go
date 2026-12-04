@@ -24,11 +24,14 @@ a restart starts them from and the seqno limit it holds.`,
 		ValidArgsFunction: cobra.NoFileCompletions,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			info, err := control.Dial(r.socket).UpDown()
-			if err != nil {
+			if err != nil && info.FlagError == "" && info.Babel.Error == "" {
 				return err
 			}
 			w := cmd.OutOrStdout()
-			return emit(w, r.asJSON, info, func() { control.RenderUpDown(w, info) })
+			if writeErr := emit(w, r.asJSON, info, func() { control.RenderUpDown(w, info) }); writeErr != nil {
+				return writeErr
+			}
+			return err
 		},
 	}
 }

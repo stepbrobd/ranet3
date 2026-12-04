@@ -48,7 +48,7 @@ const babelState = "/var/lib/ranet3/babel.json"
 func upDownFixture() UpDownInfo {
 	return UpDownInfo{
 		Down: &Down{Since: wentDown, For: Duration(downFor)},
-		Flag: "/var/lib/ranet3/down", Flagged: true,
+		Flag: "/var/lib/ranet3/down", Flagged: new(true),
 		Last:  &UpDownChange{Down: true, Cause: CauseRequest, At: wentDown, Ago: Duration(downFor)},
 		Babel: BabelOrigin{RouterID: "7201020304050607", Seqno: 300, File: babelState, Limit: new(uint16(523))},
 	}
@@ -89,7 +89,7 @@ func TestUpDownSaysWhatARestartWouldDo(t *testing.T) {
 		want string
 	}{
 		"down without its flag": {UpDownInfo{Down: &Down{Since: wentDown}, Flag: "/var/lib/ranet3/down"}, "a restart would put this node back on the mesh"},
-		"up beside a flag":      {UpDownInfo{Flag: "/var/lib/ranet3/down", Flagged: true}, "a restart would start this node down"},
+		"up beside a flag":      {UpDownInfo{Flag: "/var/lib/ranet3/down", Flagged: new(true)}, "a restart would start this node down"},
 		"no state directory":    {UpDownInfo{}, "keeps no state directory"},
 		"never moved":           {UpDownInfo{Flag: "/var/lib/ranet3/down"}, "not since the daemon started"},
 		"a router id without a state directory": {
@@ -118,6 +118,33 @@ func TestUpDownSaysWhatARestartWouldDo(t *testing.T) {
 			RenderUpDown(&out, test.info)
 			if !strings.Contains(out.String(), test.want) {
 				t.Errorf("the view reads %q, want it to say %q", out.String(), test.want)
+			}
+		})
+	}
+}
+
+func TestUpDownUnreadableStateDoesNotPredictRestart(t *testing.T) {
+	for name, test := range map[string]struct {
+		info UpDownInfo
+		want string
+	}{
+		"flag": {
+			UpDownInfo{Down: &Down{Since: wentDown}, Flag: "/var/lib/ranet3/down", FlagError: "permission denied",
+				Babel: BabelOrigin{RouterID: "7201020304050607", File: babelState, Limit: new(uint16(523))}},
+			"unknown: permission denied",
+		},
+		"babel state": {
+			UpDownInfo{Down: &Down{Since: wentDown}, Flag: "/var/lib/ranet3/down", Flagged: new(false),
+				Babel: BabelOrigin{RouterID: "7201020304050607", Seqno: 30, File: babelState, Error: "input/output error"}},
+			"limit unknown: input/output error",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out strings.Builder
+			RenderUpDown(&out, test.info)
+			if !strings.Contains(out.String(), "restart outcome unknown") || !strings.Contains(out.String(), test.want) ||
+				strings.Contains(out.String(), "a restart would") || strings.Contains(out.String(), "a restart does not keep") {
+				t.Errorf("unreadable %s rendered %q", name, out.String())
 			}
 		})
 	}

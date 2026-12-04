@@ -293,3 +293,71 @@ func TestDebugRuntimeReadsTheDaemon(t *testing.T) {
 		t.Errorf("debug runtime --json printed %q, %v", out, err)
 	}
 }
+
+type upDownReadSource struct {
+	stubSource
+	info control.UpDownInfo
+}
+
+func (s upDownReadSource) DebugUpDown() control.UpDownInfo { return s.info }
+
+func TestDebugUpDownPrintsReadErrorsBeforeFailing(t *testing.T) {
+	for name, test := range map[string]struct {
+		info control.UpDownInfo
+		want string
+	}{
+		"flag": {
+			control.UpDownInfo{Down: &control.Down{}, Flag: "/state/down", FlagError: "permission denied",
+				Babel: control.BabelOrigin{RouterID: "7201020304050607"}},
+			"permission denied",
+		},
+		"babel state": {
+			control.UpDownInfo{Down: &control.Down{}, Flag: "/state/down", Flagged: new(false),
+				Babel: control.BabelOrigin{RouterID: "7201020304050607", File: "/state/babel.json", Error: "input/output error"}},
+			"input/output error",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			socket := serve(t, upDownReadSource{info: test.info})
+			for _, format := range []string{"text", "json"} {
+				t.Run(format, func(t *testing.T) {
+					args := []string{"debug", "updown", "--control", socket}
+					if format == "json" {
+						args = append(args, "--json")
+					}
+					out, _, err := executeApart(t, nil, args...)
+					if err == nil || !strings.Contains(err.Error(), test.want) || !strings.Contains(out, test.want) {
+						t.Fatalf("read error printed %q and returned %v, want a diagnostic and an error with %q", out, err, test.want)
+					}
+					if format == "text" {
+						if !strings.Contains(out, "restart outcome unknown") || strings.Contains(out, "a restart would") {
+							t.Errorf("the unreadable state predicted a restart in %q", out)
+						}
+					} else if name == "flag" {
+						if !strings.Contains(out, `"flagged": null`) || !strings.Contains(out, `"flag_error":`) {
+							t.Errorf("the JSON did not carry an unknown flag and its error: %q", out)
+						}
+					} else if !strings.Contains(out, `"error": "input/output error"`) || strings.Contains(out, `"limit":`) {
+						t.Errorf("the JSON did not carry an unknown Babel limit and its error: %q", out)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestDebugUpDownPrintsReadableStateAndSucceeds(t *testing.T) {
+	socket := serve(t, upDownReadSource{info: control.UpDownInfo{
+		Flag: "/state/down", Flagged: new(false), Babel: control.BabelOrigin{RouterID: "7201020304050607"},
+	}})
+	for _, format := range []string{"text", "json"} {
+		args := []string{"debug", "updown", "--control", socket}
+		if format == "json" {
+			args = append(args, "--json")
+		}
+		out, _, err := executeApart(t, nil, args...)
+		if err != nil || !strings.Contains(out, "7201020304050607") {
+			t.Errorf("%s of readable state printed %q, returned %v", format, out, err)
+		}
+	}
+}
