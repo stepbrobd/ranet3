@@ -157,12 +157,19 @@ func TestPacketsMeetTheScreensAsTheirLongestClassSays(t *testing.T) {
 		desired := tr.desired()
 		lines := map[uint8][]nftables.Request{}
 		sets := map[uint8]map[string][]nftables.Interval{}
+		untracked := map[uint8]string{}
 		for _, family := range both {
 			none := slices.ContainsFunc(cfg.Classes(family), func(class egress.Class) bool { return class.To.None })
 			if passes := slices.ContainsFunc(desired, func(rule Rule) bool { return rule.Family == family && rule.Passes }); passes && !none {
 				ht.Fatalf("under %v %s, with no class of none, holds a pass, in %v", cfg.Translate, egress.FamilyName(family), desired)
 			}
 			lines[family], _, sets[family] = forwardButLimit(ht, tr, family)
+			for _, rule := range desired {
+				if rule.Family == family && rule.Untracked {
+					untracked[family] = rule.String()
+					break
+				}
+			}
 		}
 		var prefixes []netip.Prefix
 		for _, class := range cfg.Translate {
@@ -189,6 +196,17 @@ func TestPacketsMeetTheScreensAsTheirLongestClassSays(t *testing.T) {
 					packet.ctState = nftables.CTStateInvalid
 				}
 				run := runChain(ht, lines[family], packet)
+				if protocol == unix.IPPROTO_UDP && packet.ctState == nftables.CTStateInvalid && !none {
+					if run.rule < 0 {
+						ht.Fatalf("under %v a packet from %s has no counted untracked verdict", cfg.Translate, source)
+					}
+					selected := lines[family][run.rule]
+					_, _, spec, _, _, _ := nftables.DecodeRule(netlink.Message{Data: selected.Body})
+					actual, decided := runRule(ht, selected.Body, packet)
+					if !decided || spec != untracked[family] || !actual.counted || actual.code != nftables.Drop || actual.rejected != 0 {
+						ht.Fatalf("under %v a packet from %s runs the counted untracked rule %q as %+v, want a counted drop with refusal code 0", cfg.Translate, source, spec, actual)
+					}
+				}
 				if passed := run.accept && !run.counted; passed != none {
 					ht.Fatalf("under %v a packet of protocol %d in ct state %#x from %s, whose longest class is none %v, runs as %+v, in %v", cfg.Translate, protocol, packet.ctState, source, none, run, desired)
 				}
