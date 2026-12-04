@@ -7,9 +7,14 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -18,7 +23,7 @@ import (
 )
 
 // labTrace reads a trace of query off socket into the channel it returns, until the cancel it returns or the test ends
-func labTrace(t *testing.T, socket string, query control.TraceQuery) (<-chan control.TraceLine, context.CancelFunc) {
+func labTrace(t *testing.T, socket string, query control.TraceQuery, report func(error)) (<-chan control.TraceLine, context.CancelFunc) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	lines, done := make(chan control.TraceLine, 1024), make(chan struct{})
@@ -27,6 +32,9 @@ func labTrace(t *testing.T, socket string, query control.TraceQuery) (<-chan con
 		defer close(lines)
 		for line, err := range control.Dial(socket).Trace(ctx, query) {
 			if err != nil {
+				if !errors.Is(err, context.Canceled) || ctx.Err() == nil {
+					report(fmt.Errorf("trace stream failed: %w", err))
+				}
 				return
 			}
 			select {
@@ -35,12 +43,50 @@ func labTrace(t *testing.T, socket string, query control.TraceQuery) (<-chan con
 				return
 			}
 		}
+		if ctx.Err() == nil {
+			report(errors.New("trace stream ended before cancellation"))
+		}
 	}()
 	t.Cleanup(func() {
 		cancel()
 		<-done
 	})
 	return lines, cancel
+}
+
+func TestLabTraceReportsReadErrors(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "control.sock")
+	listener, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "10")
+		w.WriteHeader(http.StatusOK)
+	})}
+	go server.Serve(listener)
+	t.Cleanup(func() { server.Close() })
+
+	failures := make(chan error, 1)
+	lines, _ := labTrace(t, socket, control.TraceQuery{Rate: control.TraceRateDefault}, func(err error) {
+		failures <- err
+	})
+	select {
+	case _, ok := <-lines:
+		if ok {
+			t.Fatal("unexpected trace line")
+		}
+	case <-time.After(convergeBudget):
+		t.Fatal("trace stream did not end")
+	}
+	select {
+	case err := <-failures:
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("trace read error = %v, want unexpected EOF", err)
+		}
+	case <-time.After(convergeBudget):
+		t.Fatal("trace read error was not reported")
+	}
 }
 
 // labRecord takes lines until a record match takes, failing the test where none comes within convergeBudget
@@ -93,8 +139,9 @@ func TestTUNTraceShowsTheMiddleNodesDecisions(t *testing.T) {
 	for _, v := range []int{4, 6} {
 		watched = append(watched, netip.PrefixFrom(lineC[v], lineC[v].BitLen()), lineHold[v])
 	}
-	lines, stop := labTrace(t, socket, control.TraceQuery{Destinations: watched, Rate: control.TraceRateDefault})
-	nothing, stopNothing := labTrace(t, socket, control.TraceQuery{Destinations: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}, Rate: control.TraceRateDefault})
+	report := func(err error) { t.Error(err) }
+	lines, stop := labTrace(t, socket, control.TraceQuery{Destinations: watched, Rate: control.TraceRateDefault}, report)
+	nothing, stopNothing := labTrace(t, socket, control.TraceQuery{Destinations: []netip.Prefix{netip.MustParsePrefix("203.0.113.0/24")}, Rate: control.TraceRateDefault}, report)
 	waitFor(t, convergeBudget, "both traces to open at b", func() bool { return b.client.Mesh.TraceClients() == 2 })
 
 	for _, family := range labFamilies {
