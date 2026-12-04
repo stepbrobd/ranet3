@@ -11,13 +11,77 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"syscall"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
 
+	"ranet3.com/pkgs/ranet3/internal/egress"
 	"ranet3.com/pkgs/ranet3/internal/egress/userspace/raw"
 )
+
+// A leaf's ICMPv6 error behind destination options reaches the sender of a
+// hairpinned datagram, as does a direct error, but a truncated chain does not
+func TestHairpinICMPv6ErrorPastDestinationOptionsReachesSender(t *testing.T) {
+	host := server6
+	h := newRelayHarness(t, func(rt *Runtime, _ *egress.Egress) {
+		holdOnly(rt, host)
+		prepare := rt.Platform.Prepare
+		rt.Platform.Prepare = func(network string, to netip.AddrPort, raw syscall.RawConn) error {
+			if network == "udp6" && !to.IsValid() {
+				var setErr error
+				if err := raw.Control(func(fd uintptr) {
+					setErr = unix.SetsockoptInt(int(fd), unix.IPPROTO_IPV6, unix.IPV6_FREEBIND, 1)
+				}); err != nil {
+					return err
+				}
+				if setErr != nil {
+					return setErr
+				}
+			}
+			return prepare(network, to, raw)
+		}
+	})
+	target := netip.AddrPortFrom(leaf6, freeUDPPort(t, leaf6))
+	sender := netip.AddrPortFrom(other6, freeUDPPort(t, other6))
+	targetPort := h.hairpinning(t, target, host)
+	senderPort := h.hairpinning(t, sender, host)
+	h.x.udp.take(udpDatagram(target, netip.AddrPortFrom(host, senderPort), []byte("lets the sender in")), false)
+	h.x.udp.take(udpDatagram(sender, netip.AddrPortFrom(host, targetPort), []byte("hairpinned")), false)
+	laid := h.waitLaid(t, "hairpinned datagram", func(raw []byte) bool {
+		return isDatagram(raw, netip.AddrPortFrom(host, senderPort), target, []byte("hairpinned"))
+	})
+	direct := leafRefusal(target.Addr(), host, 1, 4, laid)
+	options := append([]byte{protoICMPv6, 0, 0, 0, 0, 0, 0, 0}, direct[40:]...)
+	withOptions := ip6(target.Addr(), host, ipv6DestinationOptions, 64, options)
+	for _, c := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"direct", direct},
+		{"destination options", withOptions},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h.x.handle(h.lane, c.raw)
+			out := h.waitLaid(t, "error to the sender", func(raw []byte) bool {
+				p, ok := parse(raw)
+				return ok && p.protocol == protoICMPv6 && p.dst == sender.Addr()
+			})
+			checkServerError(t, out, netip.AddrPortFrom(host, targetPort), sender, 1, 4, []byte("hairpinned"))
+		})
+	}
+	malformed := bytes.Clone(withOptions)
+	malformed[41] = 255
+	before := h.count(false, reasonMalformed)
+	h.x.handle(h.lane, malformed)
+	if got := h.count(false, reasonMalformed) - before; got != 1 {
+		t.Errorf("dropped %d malformed errors, want one", got)
+	}
+	if got := h.count(true, reasonDestination); got != 0 {
+		t.Errorf("refused %d errors toward the held destination, want none", got)
+	}
+}
 
 // A queued error's sock_extended_err names its type, code and offender, and
 // ee_info in the host's byte order, a too big's MTU. An error the kernel

@@ -1435,8 +1435,8 @@ func (u *udpRelay) hairpinFrom(leaf, to, targetLeaf netip.AddrPort) (*mapping, s
 }
 
 // fastLeafError is whether raw, a packet the lane's judgment delivers, is an
-// ICMP error whole in one packet with no IPv6 extension header, quoting a UDP
-// datagram, as a leaf's error about a datagram a mapping delivered is
+// ICMP error whole in one packet quoting a UDP datagram, as a leaf's error
+// about a datagram a mapping delivered is
 func fastLeafError(raw []byte) bool {
 	switch raw[0] >> 4 {
 	case 4:
@@ -1447,7 +1447,8 @@ func fastLeafError(raw []byte) bool {
 		quote := raw[header+8:]
 		return (raw[header] == 3 || raw[header] == 11 || raw[header] == 12) && quote[0]>>4 == 4 && quote[9] == 17
 	case 6:
-		return raw[6] == 58 && len(raw) >= 40+8+40 && raw[40] >= 1 && raw[40] <= 4 && raw[48]>>4 == 6 && raw[48+6] == 17
+		at, next, fragment, ok := icmp6At(raw)
+		return ok && next == 58 && !fragment && len(raw) >= at+8+40 && raw[at] >= 1 && raw[at] <= 4 && raw[at+8]>>4 == 6 && raw[at+8+6] == 17
 	}
 	return false
 }
@@ -1478,6 +1479,13 @@ func (u *udpRelay) leafError(raw []byte) {
 	header, quotedHeader := 40, 40
 	if version == 4 {
 		header = int(raw[0]&0x0f) * 4
+	} else if version == 6 {
+		at, next, fragment, ok := icmp6At(raw)
+		if !ok || next != 58 || fragment {
+			u.x.counts.drop(reasonMalformed)
+			return
+		}
+		header = at
 	}
 	if version == 0 || len(raw) < header+8+20 {
 		u.x.counts.drop(reasonMalformed)
