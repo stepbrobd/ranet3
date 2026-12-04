@@ -60,6 +60,34 @@ func TestDecrementTTLAgreesWithAFullRecompute(t *testing.T) {
 	})
 }
 
+func TestDecrementTTLWritesZeroRatherThanItsFFFFTwin(t *testing.T) {
+	header := make([]byte, ipv4HeaderLen)
+	header[0] = 0x45
+	header[3] = ipv4HeaderLen
+	binary.BigEndian.PutUint16(header[4:], 0xb9eb)
+	header[8] = 2
+	resum(header)
+	if !HeaderValid(header) {
+		t.Fatal("the input header is invalid")
+	}
+
+	recomputed := bytes.Clone(header)
+	recomputed[8]--
+	resum(recomputed)
+	if got := binary.BigEndian.Uint16(recomputed[10:]); got != 0x0000 {
+		t.Fatalf("the full recompute wrote %#04x, want 0x0000", got)
+	}
+	twin := bytes.Clone(recomputed)
+	binary.BigEndian.PutUint16(twin[10:], 0xffff)
+	if headerSum(twin) != 0xffff {
+		t.Fatal("the 0xffff twin is not a valid header")
+	}
+
+	if !DecrementTTL(header) || !bytes.Equal(header, recomputed) {
+		t.Fatalf("forwarded header %x, full recompute %x (not the 0xffff twin)", header, recomputed)
+	}
+}
+
 // for any bytes a link may deliver, swept in each case over the edges RFC 1812 section 5.2.2's five tests turn on
 // a link of 19, 20, 24, 59 and 60 bytes and one of any length to 120, the versions 3 to 6, every header length
 // a total length either side of the header and of the link and one of any value
