@@ -35,7 +35,12 @@ func FuzzJudge(f *testing.F) {
 		f.Add(c.bytes())
 	}
 	for _, family := range judgeFamilies {
-		f.Add(leafRefusal(family.leaf, family.held, family.unreachable, 3, udpDatagram(netip.AddrPortFrom(family.held, 5300), netip.AddrPortFrom(family.leaf, 40000), []byte("reply"))))
+		raw := leafRefusal(family.leaf, family.held, family.unreachable, 3, udpDatagram(netip.AddrPortFrom(family.held, 5300), netip.AddrPortFrom(family.leaf, 40000), []byte("reply")))
+		f.Add(raw)
+		if family.leaf.Is6() {
+			options := append([]byte{protoICMPv6, 0, 0, 0, 0, 0, 0, 0}, raw[40:]...)
+			f.Add(ip6(family.leaf, family.held, ipv6DestinationOptions, 64, options))
+		}
 	}
 	f.Fuzz(func(t *testing.T, raw []byte) {
 		j := judge(raw, heldByHost)
@@ -83,11 +88,11 @@ func errorAboutDatagram(raw []byte) bool {
 		isError := kind == header.ICMPv4DstUnreachable || kind == header.ICMPv4TimeExceeded || kind == header.ICMPv4ParamProblem
 		return isError && quote[0]>>4 == 4 && quote.Protocol() == protoUDP
 	case 6:
-		ip := header.IPv6(raw)
-		if ip.NextHeader() != protoICMPv6 {
+		at, next, fragment, ok := icmp6At(raw)
+		if !ok || next != protoICMPv6 || fragment {
 			return false
 		}
-		message := header.ICMPv6(raw[header.IPv6MinimumSize:])
+		message := header.ICMPv6(raw[at:])
 		if len(message) < header.ICMPv6MinimumSize+header.IPv6MinimumSize {
 			return false
 		}
