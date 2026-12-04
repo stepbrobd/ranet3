@@ -206,6 +206,7 @@ func (l *fragmentList) appendTo(batches map[*Peer]*peerBatch) {
 type inboundWriteBatch struct {
 	frames [][]byte
 	hold   Hold
+	egress bool
 }
 
 // NewRoutesOnly is a mesh with a forwarding table and no device, for a test
@@ -990,15 +991,28 @@ func completeChecksum(raw []byte) {
 // which keeps each flow's order and lets the kernel take unrelated flows in parallel
 // each frame is TUNHeadroom bytes and then the packet, the mesh's until a lane has written it
 // hold covers their storage as DeliverInboundBatch's does, and each lane handed a group retains it until that group is written
-// the kernel exit writes what it egresses through it, as the mesh writes what it delivers
 func (m *Mesh) WriteHost(frames [][]byte, hold Hold) {
+	m.writeHost(frames, hold, false)
+}
+
+// WriteExitHost hands exit frames to the tun, where a writer drops a queued
+// frame if its family is not ready when the writer admits it
+func (m *Mesh) WriteExitHost(frames [][]byte, hold Hold) {
+	m.writeHost(frames, hold, true)
+}
+
+func (m *Mesh) writeHost(frames [][]byte, hold Hold, egress bool) {
 	if len(frames) == 0 {
 		return
 	}
 	if len(m.queues) == 1 {
 		for len(frames) != 0 {
 			n := min(len(frames), inboundWriteBatchSize)
-			m.writeInbound(0, frames[:n])
+			if egress {
+				m.writeExitInbound(0, frames[:n])
+			} else {
+				m.writeInbound(0, frames[:n])
+			}
 			frames = frames[n:]
 		}
 		return
@@ -1041,7 +1055,7 @@ func (m *Mesh) WriteHost(frames [][]byte, hold Hold) {
 			hold.Retain()
 		}
 		select {
-		case m.inboundWriters[lane] <- inboundWriteBatch{frames: group, hold: hold}:
+		case m.inboundWriters[lane] <- inboundWriteBatch{frames: group, hold: hold, egress: egress}:
 		case <-m.closed:
 			if hold != nil {
 				hold.Release()
@@ -1061,18 +1075,29 @@ func (m *Mesh) startInboundWriters() {
 		m.writerWG.Go(func() {
 			pending := make([][]byte, 0, inboundPendingBatches*inboundWriteBatchSize)
 			holds := make([]Hold, 0, inboundPendingBatches)
+			var next inboundWriteBatch
+			hasNext := false
 			for {
 				var first inboundWriteBatch
-				select {
-				case first = <-queue:
-				case <-m.closed:
-					return
+				if hasNext {
+					first = next
+					hasNext = false
+				} else {
+					select {
+					case first = <-queue:
+					case <-m.closed:
+						return
+					}
 				}
 
-				pending, holds = collectReadyInbound(first, queue, pending, holds)
+				pending, holds, next, hasNext = collectReadyInbound(first, queue, pending, holds)
 				for offset := 0; offset < len(pending); offset += inboundWriteBatchSize {
 					end := min(offset+inboundWriteBatchSize, len(pending))
-					m.writeInbound(lane, pending[offset:end])
+					if first.egress {
+						m.writeExitInbound(lane, pending[offset:end])
+					} else {
+						m.writeInbound(lane, pending[offset:end])
+					}
 				}
 				// a tun write keeps no frame past its return
 				for _, hold := range holds {
@@ -1087,21 +1112,23 @@ func (m *Mesh) startInboundWriters() {
 	}
 }
 
-// collectReadyInbound drains only work that is already available. This keeps
-// the idle-path latency unchanged while giving a busy writer a full batch for
-// the tun write's GRO pass, reducing the number of TUN write syscalls. It
-// appends the hold of each batch it takes to holds.
-func collectReadyInbound(first inboundWriteBatch, queue <-chan inboundWriteBatch, pending [][]byte, holds []Hold) ([][]byte, []Hold) {
+// collectReadyInbound drains only work that is already available. It keeps
+// batches of ordinary host writes separate from exit frames, and appends the
+// hold of each batch it takes to holds.
+func collectReadyInbound(first inboundWriteBatch, queue <-chan inboundWriteBatch, pending [][]byte, holds []Hold) ([][]byte, []Hold, inboundWriteBatch, bool) {
 	pending, holds = appendInbound(first, pending, holds)
 	for len(pending) < inboundWriteBatchSize {
 		select {
 		case batch := <-queue:
+			if batch.egress != first.egress {
+				return pending, holds, batch, true
+			}
 			pending, holds = appendInbound(batch, pending, holds)
 		default:
-			return pending, holds
+			return pending, holds, inboundWriteBatch{}, false
 		}
 	}
-	return pending, holds
+	return pending, holds, inboundWriteBatch{}, false
 }
 
 func appendInbound(batch inboundWriteBatch, pending [][]byte, holds []Hold) ([][]byte, []Hold) {
@@ -1114,6 +1141,30 @@ func appendInbound(batch inboundWriteBatch, pending [][]byte, holds []Hold) ([][
 func (m *Mesh) writeInbound(lane int, frames [][]byte) {
 	if _, err := m.write(lane, frames, TUNHeadroom); err != nil {
 		m.noteFailedWrite(lane, err)
+	}
+}
+
+func (m *Mesh) writeExitInbound(lane int, frames [][]byte) {
+	m.egressWriteMu.RLock()
+	defer m.egressWriteMu.RUnlock()
+
+	ready := m.egressReady.Load()
+	if ready != egressReady4|egressReady6 {
+		kept := frames[:0]
+		for _, frame := range frames {
+			raw := frame[TUNHeadroom:]
+			family := uint8(srv6.NextHeaderIPv6)
+			if raw[0]>>4 == 4 {
+				family = srv6.NextHeaderIPv4
+			}
+			if ready&egressReadyFor(family) != 0 {
+				kept = append(kept, frame)
+			}
+		}
+		frames = kept
+	}
+	if len(frames) != 0 {
+		m.writeInbound(lane, frames)
 	}
 }
 

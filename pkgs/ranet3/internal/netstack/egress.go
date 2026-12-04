@@ -14,9 +14,10 @@ import (
 
 // egressReadiness is the families cap.egress carries out of the mesh, as the exit and the republish last named them, and the exit carrying them
 type egressReadiness struct {
+	egressWriteMu sync.RWMutex
 	// egressReady holds egressReady4 and egressReady6 for the families SetEgressReady last named ready, none at first
 	egressReady atomic.Uint32
-	// advertisedReady holds the same bits for the families SetAdvertisedReady last named ready, none at first
+	// advertisedReady holds the same bits for the families SetAdvertisedReady last named ready
 	advertisedReady atomic.Uint32
 	// exit is the one SetExit handed over, nil before, and read only once a readiness word names a family ready, which the exit's hooks set after SetExit, so it needs no lock
 	exit Exit
@@ -57,7 +58,11 @@ const (
 // translated, from the translator's last pass. An egress result of a family
 // that is not ready is dropped and counted NotReady, and its inner packet may
 // be answered with no route
-func (m *Mesh) SetEgressReady(v4, v6 bool) { m.egressReady.Store(readyBits(v4, v6)) }
+func (m *Mesh) SetEgressReady(v4, v6 bool) {
+	m.egressWriteMu.Lock()
+	m.egressReady.Store(readyBits(v4, v6))
+	m.egressWriteMu.Unlock()
+}
 
 // EgressReady is the families SetEgressReady last named ready
 func (m *Mesh) EgressReady() (v4, v6 bool) {

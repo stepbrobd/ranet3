@@ -206,6 +206,34 @@ func flowPacket(source, destination netip.Addr, port uint16, seq byte) []byte {
 	return raw
 }
 
+func TestExitTUNWriterDropsQueuedFramesAfterWithdrawal(t *testing.T) {
+	m := ownEverything(&Mesh{closed: make(chan struct{})})
+	lanes := pausedLanes(t, m, 2)
+	m.SetEgressReady(true, true)
+
+	frames := laneFlows(2)
+	ordinary := frames[0]
+	exit := slices.Clone(ordinary)
+	exit[len(exit)-1]++
+	m.WriteHost(framed(ordinary), nil)
+	lanes[0].inside(t)
+	hold := newCountedHold()
+	m.WriteExitHost(framed(exit), hold)
+	hold.Release()
+
+	m.SetEgressReady(false, false)
+	lanes[0].pass()
+	if got := lanes[0].wrote(t); len(got) != 1 || !bytes.Equal(got[0], ordinary) {
+		t.Fatalf("the writer wrote %x, want only the ordinary host frame", got)
+	}
+	hold.released(t, "the queued exit frame")
+	select {
+	case <-lanes[0].entered:
+		t.Error("the writer admitted the queued exit frame after withdrawal")
+	default:
+	}
+}
+
 // both egress hand-offs reach the tun's lanes through an exit writing as the kernel exit does, an egress segment's inner packet and the decision's verdict through a prefix cap.egress advertises, in both families
 // each flow reaches the one lane its hash names, in the order it came, its packets counted egressed or delivered
 // and a family whose word is not ready is dropped and counted not ready, the egress segments' word for the first and advertisedReady for the second

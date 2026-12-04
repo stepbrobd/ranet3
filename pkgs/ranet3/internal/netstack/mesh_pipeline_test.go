@@ -497,12 +497,15 @@ func TestCollectReadyInboundCoalescesQueuedDeliveries(t *testing.T) {
 	queue <- inboundWriteBatch{frames: [][]byte{{2}, {3}}}
 	queue <- inboundWriteBatch{frames: [][]byte{{4}}}
 
-	got, _ := collectReadyInbound(
+	got, _, next, hasNext := collectReadyInbound(
 		inboundWriteBatch{frames: [][]byte{{1}}},
 		queue,
 		make([][]byte, 0, inboundWriteBatchSize),
 		nil,
 	)
+	if hasNext || next.frames != nil {
+		t.Fatal("the collector left queued work behind")
+	}
 	if len(got) != 4 {
 		t.Fatalf("collected %d packets, want 4", len(got))
 	}
