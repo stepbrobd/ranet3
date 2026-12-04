@@ -565,18 +565,23 @@ func TestCrossingPeerCandidateDeadlineStartsAtItsLifetime(t *testing.T) {
 					{binary.BigEndian.Uint64(offerOf(t, c.a.pending.inner)[0].SPI), c.b.s.collision.spiR},
 					{binary.BigEndian.Uint64(offerOf(t, c.b.pending.inner)[0].SPI), c.a.s.collision.spiR},
 				}
-				for side, end := range [2]*ikeCrossingEnd{c.a, c.b} {
-					next, ok := m.step(side, crossingSweepUndated)
-					if !ok {
-						t.Fatalf("end %d cannot sweep its undated peer candidate", side)
+				for sweep := range 2 {
+					if sweep == 1 {
+						time.Sleep(retainedContextDeadline + pastRetentionBy)
 					}
-					m = next
-					end.s.expireRetainedContexts(time.Now())
-					current, old, candidate, by, _, _ := crossingDeadlineSnapshot(t, end)
-					if current != end.old || old != nil || candidate == nil ||
-						candidate.spiI != pairs[crossingModelPeer(side)].spiI || !by.IsZero() {
-						t.Fatalf("end %d swept its undated peer candidate: current %p old %p candidate %p deadline %v",
-							side, current, old, candidate, by)
+					for side, end := range [2]*ikeCrossingEnd{c.a, c.b} {
+						next, ok := m.step(side, crossingSweepUndated)
+						if !ok {
+							t.Fatalf("end %d cannot sweep its undated peer candidate", side)
+						}
+						m = next
+						end.s.expireRetainedContexts(time.Now())
+						current, old, candidate, by, _, _ := crossingDeadlineSnapshot(t, end)
+						if current != end.old || old != nil || candidate == nil ||
+							candidate.spiI != pairs[crossingModelPeer(side)].spiI || !by.IsZero() {
+							t.Fatalf("end %d swept its undated peer candidate: current %p old %p candidate %p deadline %v",
+								side, current, old, candidate, by)
+						}
 					}
 				}
 			}
