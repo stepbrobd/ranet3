@@ -265,14 +265,17 @@ func (l *liveSession) keptAgainst(preferred bool) bool { return l.preferred && !
 
 func newSessionSet() *sessionSet {
 	set := &sessionSet{
-		live:       make(map[string]*liveSession),
-		close:      closeSession,
-		active:     (*ike.Session).Active,
-		rekey:      (*ike.Session).RekeyChild,
-		rekeyWait:  control.RekeyWait,
-		probe:      (*ike.Session).Probe,
-		endpoint:   func(sess *ike.Session) string { return sess.Mux().Endpoint().String() },
-		ended:      func(sess *ike.Session) bool { return sess.Mux().IsClosed() },
+		live:      make(map[string]*liveSession),
+		close:     closeSession,
+		active:    (*ike.Session).Active,
+		rekey:     (*ike.Session).RekeyChild,
+		rekeyWait: control.RekeyWait,
+		probe:     (*ike.Session).Probe,
+		endpoint:  func(sess *ike.Session) string { return sess.Mux().Endpoint().String() },
+		ended: func(sess *ike.Session) bool {
+			mux := sess.Mux()
+			return mux == nil || mux.IsClosed()
+		},
 		drop:       (*ike.Session).EndAtInitialContact,
 		handshakes: make(map[*ike.Session]identity.Identity),
 	}

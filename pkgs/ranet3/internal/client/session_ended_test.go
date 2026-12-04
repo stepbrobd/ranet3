@@ -10,6 +10,15 @@ import (
 	"ranet3.com/pkgs/ranet3/ike"
 )
 
+func TestSessionSetMissingTransportDoesNotHoldPath(t *testing.T) {
+	set := newSessionSet()
+	set.active = func(*ike.Session) bool { return true }
+	set.live["path"] = &liveSession{session: &ike.Session{}, preferred: true}
+	if set.holds("path", false) {
+		t.Fatal("a session with no transport stood down the dialer")
+	}
+}
+
 func TestSessionSetReplacesEndedPreferredSessionBeforeRelease(t *testing.T) {
 	set := newSessionSet()
 	first, competing, replacement := &ike.Session{}, &ike.Session{}, &ike.Session{}
