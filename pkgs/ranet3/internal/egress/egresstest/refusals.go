@@ -14,11 +14,8 @@ import (
 	"time"
 )
 
-// icmpNotCarried is RFC 5508 section 7's REQ-10c, which IPv4 alone has: a NAT
-// SHOULD NOT support Source Quench or Information Request and Reply. The
-// leaf's quench quoting the server's datagram and its information request
-// reach the server not at all, and the server's quench to the leaf's mapping
-// reaches the leaf not at all, while an echo still crosses.
+// icmpNotCarried checks RFC 5508 section 7 REQ-10c, which says a NAT SHOULD
+// NOT carry IPv4 Source Quench or Information Request and Reply
 func (r *rows) icmpNotCarried(t *testing.T) {
 	to := netip.AddrPortFrom(r.family.Server, quenchPort)
 	from := netip.AddrPortFrom(r.family.Leaf, leafQuenchPort)
@@ -35,6 +32,7 @@ func (r *rows) icmpNotCarried(t *testing.T) {
 	}{
 		{"the leaf's source quench", icmpError(r.family.Leaf, r.family.Server, quench, datagram(to, from, leafTTL, []byte("the server's datagram")))},
 		{"the leaf's information request", query(r.family.Leaf, r.family.Server, 15, 0, informationID, []byte("an information request"))},
+		{"the leaf's information reply", query(r.family.Leaf, r.family.Server, 16, 0, informationID, nil)},
 	}
 	for _, step := range out {
 		r.exit.hand([][]byte{step.sent})
@@ -44,14 +42,27 @@ func (r *rows) icmpNotCarried(t *testing.T) {
 	}
 
 	back := len(r.network.Back())
-	in := icmpError(r.family.Server, mapping.Addr(), quench, datagram(mapping, to, leafTTL, opened))
-	if _, err := icmp.WriteToIP(in[headerLength(in):], &net.IPAddr{IP: mapping.Addr().AsSlice()}); err != nil {
-		t.Fatalf("send the server's source quench to %s: %v", mapping, err)
+	in := []struct {
+		what string
+		sent []byte
+	}{
+		{"the server's source quench", icmpError(r.family.Server, mapping.Addr(), quench, datagram(mapping, to, leafTTL, opened))},
+		{"the server's information request", query(r.family.Server, mapping.Addr(), 15, 0, informationID, nil)},
+		{"the server's information reply", query(r.family.Server, mapping.Addr(), 16, 0, informationID, nil)},
+	}
+	for _, step := range in {
+		if _, err := icmp.WriteToIP(step.sent[headerLength(step.sent):], &net.IPAddr{IP: mapping.Addr().AsSlice()}); err != nil {
+			t.Fatalf("send %s to %s: %v", step.what, mapping, err)
+		}
 	}
 	time.Sleep(quietPeriod)
 	for _, packet := range r.network.Back()[back:] {
-		if p, ok := parse(packet); ok && p.protocol == syscall.IPPROTO_ICMP && len(p.payload) > 0 && p.payload[0] == 4 {
-			t.Errorf("the server's source quench to the leaf's mapping %s reached the leaf from %s", mapping, p.src)
+		if p, ok := parse(packet); ok && p.protocol == syscall.IPPROTO_ICMP && len(p.payload) > 0 {
+			for _, step := range in {
+				if p.payload[0] == step.sent[headerLength(step.sent)] {
+					t.Errorf("%s to the leaf's mapping %s reached the leaf from %s", step.what, mapping, p.src)
+				}
+			}
 		}
 	}
 	r.echoTo(t, r.family.Server, quenchEchoID)
