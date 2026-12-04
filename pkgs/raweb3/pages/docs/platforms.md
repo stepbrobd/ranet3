@@ -4,7 +4,7 @@
 title: "Platforms"
 description: "What differs between Linux, macOS and other platforms: the tun, the route reconciler, the underlay socket, the sockets connected to 1 peer, moving hosts and path MTU."
 created: 2026-09-21
-updated: 2026-11-30
+updated: 2026-12-04
 order: 100
 ---
 
@@ -357,8 +357,9 @@ its table and to the tun never count. When the default or an address differs
 from the reading last acted on, every session is asked to prove its path at
 once, as `ranet3 debug probe` asks it, and every dialer that is waiting out its
 reconnect delay, or the wait after a dial the host had no route for, dials
-again. A change of links alone probes no session and wakes no dialer, and wakes
-the reconciler only under [`cap.exit`](routing.md#exit-mode-on-linux). Either
+again. A change of links alone probes no session and wakes no dialer. On Linux
+it wakes the reconciler when `cap.exit` or
+[`cap.table.sourced`](routing.md#sourced-routing-on-linux) is active. Either
 change is recorded as a `network.changed` event naming what moved. A dialer that
 finds its session healthy stands down as it does after any wake, and so does one
 behind a [`preferred`](control-socket.md#requests-and-answers) session its own
