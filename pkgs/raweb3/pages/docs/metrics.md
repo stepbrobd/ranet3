@@ -331,10 +331,10 @@ sealed for a peer that closed before taking it raises the counter without a
 rest climbing on a live session without that warning is a budget refusing: a
 burst, a CPU that cannot keep the peer's sender running, or a transport that
 stopped taking packets for longer than the budget lasts.
-`ranet3_peer_send_failed_total` stays apart from all of these: those
-packets were sealed and the transport lost them, which is the link failing
-rather than this node choosing, and their warning names `send_failed_total`. A
-peer writes 1 of the 2 warnings at most once every 10 seconds.
+`ranet3_peer_send_failed_total` stays apart from all of these: those packets
+were sealed and the transport lost them, which is the link failing rather than
+this node choosing, and their warning names `send_failed_total`. A peer writes 1
+of the 2 warnings at most once every 10 seconds.
 
 ## How a peer sends
 
@@ -348,9 +348,10 @@ taken, each once it is sealed. 3 histograms show how it goes, per session, and
   A wait for the socket inside the transport does not end a release.
 - `ranet3_peer_send_head_wait_seconds` counts how long the sender waited for the
   batch at the head of its queue to be sealed. A wait on an empty queue is none.
-- `ranet3_peer_send_seal_seconds` counts how long a data batch took from its
-  reservation to its seal, the wait for an encryption worker included. Babel's
-  packets are left out.
+- `ranet3_peer_send_seal_seconds` records how long a data batch took from its
+  reservation to its seal, the wait for an encryption worker included, when the
+  sender takes it. A sealed batch closed before the sender takes it is not
+  counted. Babel's packets are left out.
 
 A head wait holds back every batch reserved after the head, sealed or not, and
 the release that follows carries the head and the batches behind it until the
