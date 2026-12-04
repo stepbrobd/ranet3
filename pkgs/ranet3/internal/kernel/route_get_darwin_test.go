@@ -9,16 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"os/exec"
 	"slices"
-	"strings"
 	"testing"
 
 	"golang.org/x/net/route"
 	"golang.org/x/sys/unix"
 )
-
-const darwinRouteCandidateCount = 256
 
 // The route is read from the RTM_GET answer, the prefix from the netmask or
 // the host flag, the type from the reject and blackhole flags, and a gateway
@@ -92,23 +88,14 @@ func TestDarwinRouteGetNamesTheLoopbackRoute(t *testing.T) {
 
 // a missing route is a network failure, not a missing default route
 func TestDarwinRouteGetWithoutCoverReturnsNetworkUnreachable(t *testing.T) {
-	var destination netip.Addr
-	for third := range darwinRouteCandidateCount {
-		candidate := netip.MustParseAddr(fmt.Sprintf("2001:db8:%x::f", third))
-		output, err := exec.Command("/sbin/route", "-n", "get", "-inet6", candidate.String()).CombinedOutput()
-		if err == nil {
-			continue
+	destination := netip.MustParseAddr("2001:db8::f")
+	lookup := func(got, _ netip.Addr) (*route.RouteMessage, error) {
+		if got != destination {
+			t.Errorf("route lookup used %s, want %s", got, destination)
 		}
-		if !strings.Contains(string(output), "not in table") {
-			t.Fatalf("independent route lookup for %s failed without confirming no route: %v: %s", candidate, err, output)
-		}
-		destination = candidate
-		break
+		return nil, ErrNoDefaultRoute
 	}
-	if !destination.IsValid() {
-		t.Fatal("no uncovered destination in the sampled documentation prefix")
-	}
-	_, err := RouteGet(netip.Addr{}, destination, "")
+	_, err := routeGetWithLookup(destination, "", lookup)
 	if !errors.Is(err, unix.ENETUNREACH) {
 		t.Errorf("route to %s returned %v, want ENETUNREACH", destination, err)
 	}

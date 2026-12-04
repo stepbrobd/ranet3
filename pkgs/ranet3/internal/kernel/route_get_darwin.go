@@ -20,10 +20,18 @@ const routeGetTakesSource = false
 // enter it and a packet arriving on iif is refused rather than answered as
 // this host's own
 func routeGet(_, dst netip.Addr, iif string) (MatchedRoute, error) {
+	return routeGetWithLookup(dst, iif, routeRequest)
+}
+
+func routeGetWithLookup(
+	dst netip.Addr,
+	iif string,
+	lookup func(netip.Addr, netip.Addr) (*route.RouteMessage, error),
+) (MatchedRoute, error) {
 	if iif != "" {
 		return MatchedRoute{}, fmt.Errorf("%w: darwin looks up the route of this host's own packet only, not of one arriving on %s", ErrUnsupported, iif)
 	}
-	answer, err := routeRequest(dst, netip.Addr{})
+	answer, err := lookup(dst, netip.Addr{})
 	if errors.Is(err, ErrNoDefaultRoute) {
 		return MatchedRoute{}, fmt.Errorf("kernel: look up the route to %s: %w", dst, unix.ENETUNREACH)
 	}
