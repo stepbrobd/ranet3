@@ -313,9 +313,10 @@ Its `applied` lists the blocks the reload changed among `auth.aliases.local`,
 `cap.route`, `cap.segment`, `cap.table`, `link.listen`, `link.mtu` and
 `overlay`, comma separated, such as `applied=cap.table` for one that changed the
 table. A reload that changed only the trust document or the peers dialed carries
-no `applied`. A refused reload carries `err` instead. `cap.route` is listed when
-`announce` changed. `cap.transit` is never listed, since a reload that would
-change it is refused.
+no `applied`. A refusal before publication carries `err` without `applied`. If
+setting the tun MTU fails after publication, the event carries both `applied`
+and `err`. `cap.route` is listed when `announce` changed. `cap.transit` is never
+listed, since a reload that would change it is refused.
 
 The speaker records a `babel.config.applied` with the intervals, the cost and
 the margin it took, and a `babel.neighbor.extra` for each neighbor whose amount

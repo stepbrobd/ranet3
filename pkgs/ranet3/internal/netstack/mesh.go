@@ -218,6 +218,13 @@ func NewRoutesOnly() *Mesh {
 	return &Mesh{Routes: NewRouteTable(), closed: make(chan struct{}), done: make(chan struct{})}
 }
 
+// NewRoutesOnlyWithMTU injects a tun MTU setter into a device-free mesh for reload tests
+func NewRoutesOnlyWithMTU(set func(string, int) error) *Mesh {
+	m := NewRoutesOnly()
+	m.setMTU = set
+	return m
+}
+
 // NewOnDevice is NewRoutesOnly writing what it delivers to dev, for a test
 // outside this package that must see a packet the mesh hands to the host
 // without the root a tun needs. It starts no reader or forward pipeline, so a

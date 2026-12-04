@@ -237,13 +237,13 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	// every live session's search takes the new link.mtu and the steering table in force
 	// each session made from here on takes them too
 	c.sessions.relink(cfg.Link.SessionMTU(), tun.tables, tun.steering)
+	applied = changedCapabilities(old, cfg)
 	// SetMTU fails only for a device that is gone
 	// and by then everything else here has applied
 	if tunErr != nil {
 		return tunErr
 	}
 	nodes := len(x.Nodes())
-	applied = changedCapabilities(old, cfg)
 	slog.Info(fmt.Sprintf("reloaded %s: %d peers, %d nodes in the trust document", path, len(peers), nodes))
 	warnUnbordered(cfg.Border(), hostForwarding)
 	warnForwardedUnderExit(cfg, hostForwarding, c.events)

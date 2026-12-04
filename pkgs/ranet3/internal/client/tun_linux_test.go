@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,8 @@ import (
 
 	"ranet3.com/pkgs/ranet3/control"
 	"ranet3.com/pkgs/ranet3/esp"
+	"ranet3.com/pkgs/ranet3/identity"
+	"ranet3.com/pkgs/ranet3/ike"
 	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/events"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
@@ -147,6 +150,43 @@ func TestTUNFollowsAReloadOfLinkMTUOrTheSteering(t *testing.T) {
 				t.Errorf("the tun holds %d bytes after the reload, want %d", got, move.to)
 			}
 		})
+	}
+}
+
+func TestReloadReportsAppliedLinkMTUWhenSetterFails(t *testing.T) {
+	c, path, _, bus := reloadOf(t, func(cfg *config.Config) {
+		cfg.Dial.To = nil
+		cfg.Link.Listen = true
+	})
+	refused := errors.New("tun mtu refused")
+	c.Mesh = netstack.NewRoutesOnlyWithMTU(func(_ string, _ int) error { return refused })
+	t.Cleanup(c.Mesh.Close)
+	search := newPathDriver(nil, nil, c.events, &c.probes, defaultProbeTimeout, confirmInterval)
+	search.peer = sinkPeer(t, "example/gateway:1@0")
+	remote := identity.MustParse("example/gateway:1")
+	key, err := c.index().Key(remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.sessions.live[search.peer.ID] = &liveSession{session: &ike.Session{}, peer: remote, key: key, pmtu: search}
+	defer delete(c.sessions.live, search.peer.ID)
+	old := c.config()
+	next := *old
+	next.Link.MTU = 2000
+	writeConfig(t, path, &next)
+
+	err = c.ReloadFrom(path)
+	if !errors.Is(err, refused) {
+		t.Fatalf("reload answered %v, want the tun setter error", err)
+	}
+	if c.config() == old || c.config().Link.MTU != next.Link.MTU {
+		t.Errorf("reload did not serve link.mtu %d", next.Link.MTU)
+	}
+	if got := search.link.Load(); got == nil || got.mtu != next.Link.SessionMTU() {
+		t.Errorf("live session was relinked to %+v, want link.mtu %d", got, next.Link.SessionMTU())
+	}
+	if got := lastReload(t, bus); got["applied"] != "link.mtu" || !strings.Contains(got["err"], refused.Error()) {
+		t.Errorf("reload event was %v, want link.mtu applied with setter error", got)
 	}
 }
 
