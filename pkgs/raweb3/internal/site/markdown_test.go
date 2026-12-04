@@ -6,6 +6,7 @@ package site
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ import (
 // renderPages renders the site of the pages in files.
 func renderPages(t *testing.T, files map[string]string) map[string][]byte {
 	t.Helper()
-	ps, err := loadPages(writePages(t, files))
+	ps, err := loadPages(os.DirFS(writePages(t, files)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,11 +120,11 @@ func TestRenderListsEveryDocsPageAtTheRoot(t *testing.T) {
 }
 
 func TestLoadPagesRefusesALinkItCannotRewrite(t *testing.T) {
-	_, err := loadPages(writePages(t, map[string]string{
+	_, err := loadPages(os.DirFS(writePages(t, map[string]string{
 		"index.md":  landing,
 		"docs/a.md": front + "[x][1]\n\n[1]: b.md\n",
 		"docs/b.md": front + "[x](<a.md>)\n",
-	}))
+	})))
 	for _, want := range []string{`docs/a.md: link "b.md" is not written as [text](destination)`, `docs/b.md: link "a.md" is not written as`} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("loadPages error %v, want one containing %s", err, want)

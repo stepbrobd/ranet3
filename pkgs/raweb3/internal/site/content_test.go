@@ -76,7 +76,7 @@ func TestLoadPagesPointsLinksAtServedPaths(t *testing.T) {
 		"docs/design/d.png": "",
 		"docs/design/x.md":  front + "## Heading one\n\n[back](../index.md)\n",
 	})
-	ps, err := loadPages(dir)
+	ps, err := loadPages(os.DirFS(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestLoadPagesHighlightsCodeBlocks(t *testing.T) {
 			"```nix\n{\n  networking.ranet3.enable = true;\n  imports = [ inputs.x ];\n}\n```\n\n" +
 			"```\n<plain> & \"text\"\n```\n",
 	})
-	ps, err := loadPages(dir)
+	ps, err := loadPages(os.DirFS(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestCodeBlocksEscapeHTML(t *testing.T) {
 			"```html\n<script>alert(2)</script>\n```\n\n" +
 			"<strong>authored markup</strong>\n",
 	})
-	ps, err := loadPages(dir)
+	ps, err := loadPages(os.DirFS(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +150,7 @@ func TestLoadPagesPlacesComponentsNamedByEmptyElements(t *testing.T) {
 	dir := writePages(t, map[string]string{
 		"index.md": landing + "<div class=\"text-[13px]\">\n<ui-ascii-mark></ui-ascii-mark>\n</div>\n",
 	})
-	ps, err := loadPages(dir)
+	ps, err := loadPages(os.DirFS(dir))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,7 +251,7 @@ func TestLoadPagesRefusesBrokenSources(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := loadPages(writePages(t, tc.files))
+			_, err := loadPages(os.DirFS(writePages(t, tc.files)))
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("loadPages error %v, want one containing %q", err, tc.want)
 			}
@@ -260,10 +260,10 @@ func TestLoadPagesRefusesBrokenSources(t *testing.T) {
 }
 
 func TestRenderListsEveryPageInTheSitemapThatRobotsNames(t *testing.T) {
-	ps, err := loadPages(writePages(t, map[string]string{
+	ps, err := loadPages(os.DirFS(writePages(t, map[string]string{
 		"index.md":      landing,
 		"docs/index.md": front,
-	}))
+	})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,10 +294,10 @@ func TestRenderListsEveryPageInTheSitemapThatRobotsNames(t *testing.T) {
 }
 
 func TestRenderRefusesLinksThatLeadNowhere(t *testing.T) {
-	ps, err := loadPages(writePages(t, map[string]string{
+	ps, err := loadPages(os.DirFS(writePages(t, map[string]string{
 		"index.md":      landing + "<a href=\"/nope/\">x</a> <a href=\"/docs/#nope\">x</a> <a href=\"docs/\">x</a> <a href=\"/docs/#a\">x</a> <a href=\"/favicon.svg\">x</a> <a href=\"/style.css\">x</a> <a href=\"//example.com/\">x</a>\n",
 		"docs/index.md": front + "## A\n",
-	}))
+	})))
 	if err != nil {
 		t.Fatal(err)
 	}

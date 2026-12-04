@@ -81,6 +81,7 @@ func Build(ctx context.Context, root, out string, tools Tools) error {
 	if err != nil {
 		return err
 	}
+	defer s.Close()
 	files, err := s.Render(ctx)
 	if err != nil {
 		return err

@@ -14,9 +14,7 @@ import (
 	_ "image/png"
 	"io/fs"
 	"net/url"
-	"os"
 	"path"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -117,27 +115,23 @@ var components = map[string]templ.Component{
 
 var componentTag = regexp.MustCompile(`<ui-([a-z0-9-]+)></ui-([a-z0-9-]+)>`)
 
-// loadPages reads and renders every page under dir. Every page is parsed
+// loadPages reads and renders every page in files. Every page is parsed
 // before any is rendered, since a link is checked against the headings of the
-// page it names. A file under dir that is no page is served as it is, and a
+// page it names. A file in files that is no page is served as it is, and a
 // hidden file or directory is skipped.
-func loadPages(dir string) ([]*page, error) {
+func loadPages(files fs.FS) ([]*page, error) {
 	var ps []*page
 	var errs []error
-	err := filepath.WalkDir(dir, func(p string, e fs.DirEntry, err error) error {
+	err := fs.WalkDir(files, ".", func(src string, e fs.DirEntry, err error) error {
 		switch {
 		case err != nil:
 			return err
-		case p != dir && strings.HasPrefix(e.Name(), ".") && e.IsDir():
+		case src != "." && strings.HasPrefix(e.Name(), ".") && e.IsDir():
 			return fs.SkipDir
-		case strings.HasPrefix(e.Name(), ".") || e.IsDir() || !strings.HasSuffix(p, pageSuffix):
+		case strings.HasPrefix(e.Name(), ".") || e.IsDir() || !strings.HasSuffix(src, pageSuffix):
 			return nil
 		}
-		rel, err := filepath.Rel(dir, p)
-		if err != nil {
-			return err
-		}
-		pg, err := parsePage(filepath.ToSlash(rel), p)
+		pg, err := parsePage(src, files)
 		if err != nil {
 			errs = append(errs, err)
 			return nil
@@ -158,9 +152,8 @@ func loadPages(dir string) ([]*page, error) {
 		bySrc[pg.src] = pg
 	}
 	if byPath["/"] == nil {
-		errs = append(errs, fmt.Errorf("%s: no %s%s for the front page", dir, pageIndex, pageSuffix))
+		errs = append(errs, fmt.Errorf("%s: no %s%s for the front page", pagesDir, pageIndex, pageSuffix))
 	}
-	files := os.DirFS(dir)
 	for _, pg := range ps {
 		errs = append(errs, pg.render(bySrc, files)...)
 	}
@@ -187,8 +180,8 @@ func order(p *page) int {
 }
 
 // parsePage reads one page and parses its frontmatter and markdown.
-func parsePage(src, file string) (*page, error) {
-	b, err := os.ReadFile(file)
+func parsePage(src string, files fs.FS) (*page, error) {
+	b, err := fs.ReadFile(files, src)
 	if err != nil {
 		return nil, err
 	}

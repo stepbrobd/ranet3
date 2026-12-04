@@ -47,19 +47,35 @@ type Site struct {
 	pages []*page
 	// static and files hold the files served as they are, from the static
 	// and the pages directories
+	root   *os.Root
 	static fs.FS
 	files  fs.FS
 }
 
 // Load reads site.yaml and every page under root. It reports every source
-// that does not hold up rather than the first.
+// that does not hold up rather than the first. The caller must close the Site.
 func Load(root string) (*Site, error) {
-	c, cerr := loadConfig(filepath.Join(root, configFile))
-	ps, perr := loadPages(filepath.Join(root, pagesDir))
-	if err := errors.Join(cerr, perr); err != nil {
+	r, err := os.OpenRoot(root)
+	if err != nil {
 		return nil, err
 	}
-	s := &Site{static: os.DirFS(filepath.Join(root, staticDir)), files: os.DirFS(filepath.Join(root, pagesDir)), pages: ps, ui: ui.Site{
+	c, cerr := loadConfig(filepath.Join(root, configFile))
+	static, err := fs.Sub(r.FS(), staticDir)
+	if err != nil {
+		r.Close()
+		return nil, err
+	}
+	files, err := fs.Sub(r.FS(), pagesDir)
+	if err != nil {
+		r.Close()
+		return nil, err
+	}
+	ps, perr := loadPages(files)
+	if err := errors.Join(cerr, perr); err != nil {
+		r.Close()
+		return nil, err
+	}
+	s := &Site{root: r, static: static, files: files, pages: ps, ui: ui.Site{
 		Name:      c.Title,
 		URL:       c.URL,
 		Analytics: c.Analytics,
@@ -74,6 +90,11 @@ func Load(root string) (*Site, error) {
 		s.ui.Feed = "/" + feedFile
 	}
 	return s, nil
+}
+
+// Close releases the site root after rendering or serving has finished.
+func (s *Site) Close() error {
+	return s.root.Close()
 }
 
 func loadConfig(path string) (config, error) {

@@ -28,6 +28,7 @@ func Handler(root string, tools Tools) http.Handler {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		defer s.Close()
 		file := servedFile(r.URL.Path)
 		// only the image asked for is drawn, as each takes a resvg run
 		if image, ok := s.Images()[file]; ok {
