@@ -10,9 +10,11 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
 	"os/exec"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -1162,6 +1164,58 @@ func TestNetlinkFallbackTableListsAsNftsOwnAndOutlivesItsWriter(t *testing.T) {
 	DeleteFallback(nil)
 	if read, err := plat.readFallback(fallbackSample); read.fault != "its chains are missing" || err != nil {
 		t.Errorf("after a start with no reconciler the switch reads back with %q (err %v)", read.fault, err)
+	}
+}
+
+func TestFallbackStartWithoutNetAdminWarnsOnEarlierSwitch(t *testing.T) {
+	const child = "RANET3_TEST_FALLBACK_NO_ADMIN"
+	if os.Getenv(child) == "1" {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		header := unix.CapUserHeader{Version: unix.LINUX_CAPABILITY_VERSION_3}
+		var data [2]unix.CapUserData
+		if err := unix.Capget(&header, &data[0]); err != nil {
+			t.Fatal(err)
+		}
+		bit := uint32(1) << unix.CAP_NET_ADMIN
+		data[0].Effective &^= bit
+		data[0].Permitted &^= bit
+		data[0].Inheritable &^= bit
+		if err := unix.Capset(&header, &data[0]); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Capget(&header, &data[0]); err != nil || data[0].Effective&bit != 0 {
+			t.Fatalf("the child still has CAP_NET_ADMIN: %v, %v", data[0].Effective&bit, err)
+		}
+		said := logged(t)
+		DeleteFallback(nil)
+		if line := said.String(); !strings.Contains(line, "kernel could not delete a kill switch an earlier instance may have left") ||
+			!strings.Contains(line, "operation not permitted") ||
+			!strings.Contains(line, tableForm.where) || !strings.Contains(line, tableForm.fix) {
+			t.Errorf("the capability-restricted start logged %q, want the earlier switch warning and the refusal", line)
+		}
+		return
+	}
+
+	plat := rootRulePlatform(t, "ranetsw0")
+	t.Cleanup(func() {
+		if err := plat.deleteFallback(); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := plat.writeFallback(fallbackSample, false); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := plat.holdsFallback(); err != nil || !held {
+		t.Fatalf("the earlier switch is held: %t, %v", held, err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestFallbackStartWithoutNetAdminWarnsOnEarlierSwitch$", "-test.count=1", "-test.v")
+	cmd.Env = append(os.Environ(), child+"=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the capability-restricted start failed: %v\n%s", err, out)
+	}
+	if held, err := plat.holdsFallback(); err != nil || !held {
+		t.Errorf("the capability-restricted start left the earlier switch held: %t, %v", held, err)
 	}
 }
 
