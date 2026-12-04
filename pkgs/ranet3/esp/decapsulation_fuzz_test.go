@@ -5,6 +5,7 @@ package esp
 
 import (
 	"bytes"
+	"encoding/binary"
 	"testing"
 )
 
@@ -23,6 +24,17 @@ func FuzzDecapsulation(f *testing.F) {
 		f.Fatal(err)
 	}
 	f.Add(packet)
+	for i, trailer := range [][]byte{
+		{0, 0, 2, NextHeaderIPv4},
+		{0, 0, 255, NextHeaderIPv4},
+	} {
+		frame := make([]byte, headerLen+out.params.IVLen)
+		binary.BigEndian.PutUint32(frame[:4], child.RemoteSPI)
+		binary.BigEndian.PutUint32(frame[4:8], uint32(i+2))
+		binary.BigEndian.PutUint64(frame[headerLen:], uint64(i+2))
+		nonce := append(bytes.Clone(out.salt), frame[headerLen:]...)
+		f.Add(out.aead.Seal(frame, nonce, trailer, frame[:headerLen]))
+	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > 512 {
@@ -38,8 +50,31 @@ func FuzzDecapsulation(f *testing.F) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if plain, _, err := in.Open(data); err != nil && plain != nil {
+		results := in.AuthenticateBatchInPlace([][]byte{bytes.Clone(data)}, nil)
+		malformed := false
+		if results[0].Err == nil {
+			raw := results[0].plain
+			malformed = len(raw) < 2 || len(raw)%4 != 0
+			if !malformed {
+				padLen := int(raw[len(raw)-2])
+				malformed = padLen+2 > len(raw)
+				if !malformed {
+					for i, value := range raw[len(raw)-2-padLen : len(raw)-2] {
+						if value != byte(i+1) {
+							malformed = true
+							break
+						}
+					}
+				}
+			}
+		}
+		CommitBatch(results)
+		plain, _, err := results[0].Plaintext()
+		if err != nil && plain != nil {
 			t.Fatal("rejected datagram yielded plaintext")
+		}
+		if malformed && (err == nil || plain != nil) {
+			t.Fatal("authenticated malformed trailer yielded plaintext")
 		}
 		in, err = NewInbound(child)
 		if err != nil {
