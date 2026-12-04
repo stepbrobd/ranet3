@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,19 +26,26 @@ func unpinnable(err error) bool {
 
 // pinFallback records whether sends to an endpoint left the pin it arrived with, and why
 type pinFallback struct {
+	mu sync.Mutex
 	// unpinned records a fallback that worked and is never cleared
 	unpinned atomic.Bool
-	// unroutedUntil is when unroutedHold ends after the kernel refused the pin with EHOSTUNREACH
-	// it is nil before such a refusal, and set before unpinned
+	// unroutedUntil is when unroutedHold ends after the first fallback from EHOSTUNREACH
+	// it is nil before such a fallback, and published before unpinned
 	unroutedUntil atomic.Pointer[time.Time]
 }
 
-// unpin records a fallback from the pin the kernel refused with refused, and reports whether it is the endpoint's first
+// unpin records the first fallback's refusal and reports whether it won
 func (f *pinFallback) unpin(refused error) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.unpinned.Load() {
+		return false
+	}
 	if errors.Is(refused, unix.EHOSTUNREACH) {
 		f.unroutedUntil.Store(new(time.Now().Add(unroutedHold)))
 	}
-	return f.unpinned.CompareAndSwap(false, true)
+	f.unpinned.Store(true)
+	return true
 }
 
 // arrival is control while it tells the endpoint apart from others: before a fallback, and until unroutedUntil after one from EHOSTUNREACH
