@@ -565,6 +565,15 @@ func fillBlocks(node *yaml.Node, target reflect.Value, path string) error {
 	if decodesItself(target.Type()) {
 		return nil
 	}
+	if node.Tag == "!!null" {
+		if path == "overlay" {
+			return fmt.Errorf("line %d: %s is null", node.Line, path)
+		}
+		switch target.Kind() {
+		case reflect.Map, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+			return fmt.Errorf("line %d: %s is null", node.Line, path)
+		}
+	}
 	if target.Kind() == reflect.Pointer {
 		// A pointer to a scalar is left alone. An explicit null there asks for
 		// the default rather than for a zero, and TOML cannot write a key with

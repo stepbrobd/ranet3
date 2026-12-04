@@ -57,6 +57,49 @@ func TestExtraCostRefusals(t *testing.T) {
 	}
 }
 
+func TestExplicitNullInValueIsRefused(t *testing.T) {
+	yamlBase := nodeYAML + "cap:\n  babel:\n    cost:\n      extra:\n        foreign: 1024\n        org: {other: 2048}\n"
+	jsonBase := `{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json"},` +
+		`"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},` +
+		`"dial":{"to":["example/gateway"]},` +
+		`"cap":{"babel":{"cost":{"extra":{"foreign":1024,"org":{"other":2048}}}}}}`
+	for name, file := range map[string]struct{ extension, body, key string }{
+		"yaml amount":  {".yaml", strings.Replace(yamlBase, "foreign: 1024", "foreign: null", 1), "cap.babel.cost.extra.foreign"},
+		"json amount":  {".json", strings.Replace(jsonBase, `"foreign":1024`, `"foreign":null`, 1), "cap.babel.cost.extra.foreign"},
+		"yaml table":   {".yaml", strings.Replace(yamlBase, "org: {other: 2048}", "org: null", 1), "cap.babel.cost.extra.org"},
+		"json table":   {".json", strings.Replace(jsonBase, `"org":{"other":2048}`, `"org":null`, 1), "cap.babel.cost.extra.org"},
+		"yaml port":    {".yaml", strings.Replace(nodeYAML, "port: 13000", "port: null", 1), "link.port"},
+		"json port":    {".json", strings.Replace(jsonBase, `"port":13000`, `"port":null`, 1), "link.port"},
+		"yaml overlay": {".yaml", nodeYAML + "overlay: null\n", "overlay"},
+		"json overlay": {".json", strings.Replace(jsonBase, `"cap":`, `"overlay":null,"cap":`, 1), "overlay"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := load(t, file.extension, file.body)
+			if err == nil || !strings.Contains(err.Error(), file.key+" is null") {
+				t.Errorf("the file was answered with %v, want a refusal naming %s", err, file.key)
+			}
+		})
+	}
+	for name, file := range map[string]struct{ extension, body string }{
+		"yaml pointer defaults": {".yaml", nodeYAML + "cap:\n  babel:\n    cost:\n      rx: null\n      rtt: {weight: null}\n"},
+		"json pointer defaults": {".json", strings.Replace(jsonBase, `"extra":{"foreign":1024,"org":{"other":2048}}`, `"rx":null,"rtt":{"weight":null}`, 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, err := load(t, file.extension, file.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cost := cfg.Babel().Cost
+			if cost.Rx != nil || cost.RTT.Weight != nil {
+				t.Errorf("null pointer settings became rx %v and weight %v, want defaults", cost.Rx, cost.RTT.Weight)
+			}
+			if got, want := cost.Params(), babel.DefaultCostParams(); got.RxCost != want.RxCost || got.RTT.Weight != want.RTT.Weight {
+				t.Errorf("cost defaults became %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 // a key of the block that is not text is refused by its path, as every other string of a configuration is, since no file can write it
 func TestExtraCostKeyThatIsNotTextIsRefused(t *testing.T) {
 	cfg := fullConfig()
