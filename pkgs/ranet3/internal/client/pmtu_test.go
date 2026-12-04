@@ -654,11 +654,11 @@ func TestTransmitHandsARefusalToTheSearch(t *testing.T) {
 // it records that it went under the floor and sends no probe
 func TestSessionStartingUnderTheFloorFragmentsAtOnce(t *testing.T) {
 	r := newPathRig(t, loopbackHub(t), "127.0.0.1:4500", 1500, esp.Inner(1300, 20), math.MaxInt)
+	waitFor(t, pathWait, "the session under the floor to let its family's sends fragment", func() bool { return !r.mux.DontFragment() })
 	if got := r.driver.peer.MTU(); got != floor {
 		t.Errorf("the session under the floor starts with a budget of %d, want the floor", got)
 	}
-	waitFor(t, pathWait, "the session under the floor to let its family's sends fragment", func() bool { return !r.mux.DontFragment() })
-	want := []string{"under the floor true"}
+	want := []string{"under the floor true", "1400 to 1280 by floor"}
 	waitFor(t, pathWait, fmt.Sprintf("the search to record %q", want), func() bool { return slices.Equal(searchRecord(r.bus), want) })
 	if sent := r.probes.Load(); sent != 0 {
 		t.Errorf("a search under the floor sent %d probes", sent)

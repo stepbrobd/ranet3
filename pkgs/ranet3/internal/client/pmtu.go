@@ -23,6 +23,8 @@ import (
 // a path too narrow for it in one datagram carries it in outer fragments
 const floor = srv6.MinimumIPv6MTU
 
+var errPathDegraded = errors.New("client: path MTU is degraded until fragmentation is enabled")
+
 // why a session's budget moved, as pmtu.changed names it
 const (
 	movedByProbe    = "probe"
@@ -369,11 +371,13 @@ func (s *pathSearch) relinked(link int, now time.Time) {
 // pathDriver runs one session's search on the session's goroutine and owns the session's budget
 // the transmit's path reports, the speaker's Acks, a reload's sweep and IKE's endpoint changes reach it through its inbox
 type pathDriver struct {
-	mux    *transport.Mux
-	peer   *netstack.Peer
-	probe  func(peer *netstack.Peer, size int, nonce uint16) error
-	events *events.Bus
-	totals *probeTotals
+	mux      *transport.Mux
+	fragment func(bool) error
+	peer     *netstack.Peer
+	probe    func(peer *netstack.Peer, size int, nonce uint16) error
+	events   *events.Bus
+	totals   *probeTotals
+	blocked  atomic.Bool
 	// steering is the steering table in force at the session's start or the one a reload last handed it, whose longest segment list a steered 1280-byte packet carries
 	// the start sets it before serve runs, and serve replaces it under mu
 	steering *srv6.SteerTable
@@ -422,12 +426,15 @@ type probeTotals struct{ acked, lost atomic.Uint64 }
 // timeout is how long one waits for its Ack
 // interval is how often a settled search confirms its budget
 func newPathDriver(mux *transport.Mux, probe func(peer *netstack.Peer, size int, nonce uint16) error, bus *events.Bus, totals *probeTotals, timeout, interval time.Duration) *pathDriver {
-	return &pathDriver{mux: mux, probe: probe, events: bus, totals: totals, timeout: timeout, interval: interval,
+	return &pathDriver{mux: mux, fragment: mux.Fragment, probe: probe, events: bus, totals: totals, timeout: timeout, interval: interval,
 		acks: make(chan uint16, maxProbes), reports: make(chan *transport.PathMTUError, 1), nudges: make(chan struct{}, 1)}
 }
 
 // transmit is the peer's transmit, which hands a path report to the search
 func (d *pathDriver) transmit(packets [][]byte) error {
+	if d.blocked.Load() {
+		return errPathDegraded
+	}
 	err := d.mux.SendESPBatch(packets)
 	if err == nil {
 		return nil
@@ -465,7 +472,11 @@ func (d *pathDriver) open() int {
 func (d *pathDriver) start(link int, steering *srv6.SteerTable, route int) {
 	d.steering = steering
 	d.search = newPathSearch(link, route, d.timeout, d.interval, time.Now())
-	d.peer.SetMTU(d.search.budget)
+	if d.search.phase == underFloor {
+		d.blocked.Store(true)
+	} else {
+		d.peer.SetMTU(d.search.budget)
+	}
 }
 
 func (d *pathDriver) serve(results <-chan sessionResult) sessionResult {
@@ -473,7 +484,6 @@ func (d *pathDriver) serve(results <-chan sessionResult) sessionResult {
 	d.mu.Lock()
 	timer := time.NewTimer(d.search.deadline().Sub(now))
 	defer timer.Stop()
-	// the start carries the session's first budget, which no event reports
 	d.apply(pathSearch{phase: confirming, budget: d.search.budget}, now, timer)
 	d.mu.Unlock()
 	for {
@@ -493,7 +503,12 @@ func (d *pathDriver) serve(results <-chan sessionResult) sessionResult {
 		case <-d.nudges:
 			event = d.nudged
 		case <-timer.C:
-			event = func(now time.Time) { d.search.timer(now, d.peer.TakeSent(), d.reread) }
+			event = func(now time.Time) {
+				if d.blocked.Load() && d.search.phase == underFloor {
+					return
+				}
+				d.search.timer(now, d.peer.TakeSent(), d.reread)
+			}
 		}
 		d.mu.Lock()
 		before, now := d.search, time.Now()
@@ -524,21 +539,36 @@ func (d *pathDriver) nudged(now time.Time) {
 func (d *pathDriver) apply(before pathSearch, now time.Time, timer *time.Timer) {
 	s := &d.search
 	under := s.phase == underFloor
-	// before the budget moves, so a datagram of the floor never meets a refusal
-	// and on every event under the floor, which hands the fragmenting to an endpoint the session moved to
+	// no floor budget is published until the socket can fragment it
+	if under && before.phase != underFloor {
+		d.blocked.Store(true)
+	}
 	if under || before.phase == underFloor {
-		if err := d.mux.Fragment(under); err != nil {
+		wasBlocked := d.blocked.Load()
+		if err := d.fragment(under); err != nil {
 			slog.Warn(fmt.Sprintf("peer %s: fragmenting the sends of a path under the floor %v: %v", d.peer.ID, under, err))
+			if under {
+				s.raise = now.Add(s.timeout)
+				d.totals.acked.Add(s.tally.acked - before.tally.acked)
+				d.totals.lost.Add(s.tally.lost - before.tally.lost)
+				timer.Reset(s.deadline().Sub(now))
+				return
+			}
+		} else {
+			if under && wasBlocked && before.phase == underFloor {
+				s.raise = now.Add(raiseInterval)
+			}
+			d.blocked.Store(false)
+			if under && wasBlocked || !under && !wasBlocked {
+				d.events.Emit("pmtu.floor", d.peer.ID, slog.String("endpoint", d.endpoint.String()), slog.Bool("under", under))
+			}
 		}
 	}
-	if under != (before.phase == underFloor) {
-		d.events.Emit("pmtu.floor", d.peer.ID, slog.String("endpoint", d.endpoint.String()), slog.Bool("under", under))
-	}
-	if s.budget != before.budget {
+	if was := d.peer.MTU(); s.budget != was {
 		d.peer.SetMTU(s.budget)
 		d.events.Emit("pmtu.changed", d.peer.ID, slog.String("endpoint", d.endpoint.String()),
-			slog.Int("budget", s.budget), slog.Int("budget_was", before.budget), slog.String("reason", s.why))
-		d.changed = budgetChange{from: before.budget, to: s.budget, why: s.why, at: now}
+			slog.Int("budget", s.budget), slog.Int("budget_was", was), slog.String("reason", s.why))
+		d.changed = budgetChange{from: was, to: s.budget, why: s.why, at: now}
 	}
 	// a node that steers nothing needs the floor, which no budget falls under
 	// a search confirming or climbing has not found what its path carries, so a fall waits while it confirms or climbs and a rise while it confirms
