@@ -158,8 +158,9 @@ let
   serviceExample = block 1 "service.md" "nix" [ "networking.ranet3" ] "the module example";
   serviceModule = builtins.toFile "service-configuration.nix" (
     (lib.head (
-      matchLine 1 "service.md" ".*`([{][^`]*inputs[^`]*[}]:)`.*"
-        "the arguments configuration.nix takes" (read "service.md")
+      matchLine 1 "service.md" ".*`([{][^`]*inputs[^`]*[}]:)`.*" "the arguments configuration.nix takes" (
+        read "service.md"
+      )
     ))
     + "\n"
     + serviceExample
@@ -258,7 +259,12 @@ let
     let
       flake = flakeFor name;
     in
-    if switched == [ "alpha" "bravo" ] then
+    if
+      switched == [
+        "alpha"
+        "bravo"
+      ]
+    then
       (flake.outputs (lib.mapAttrs standIn flake.inputs)).nixosConfigurations.${name}
         or (throw "step 1, service.md: the host's flake has no configuration ${name}, which quick-start.md's switch command names")
     else
@@ -310,8 +316,9 @@ let
     "BRAVO_PUBLIC_KEY"
   ] "the authored document for the 2 nodes";
   authorityKey = pkgs.writeText "authority-key.sh" (
-    block 1 "quick-start.md" "sh" [ "ranet3 key generate --type ed25519 --out authority.pem" ]
-      "the signing authority key command"
+    block 1 "quick-start.md" "sh" [
+      "ranet3 key generate --type ed25519 --out authority.pem"
+    ] "the signing authority key command"
   );
   quickSigning = pkgs.writeText "quick-signing.sh" (
     block 1 "quick-start.md" "sh" [
@@ -319,8 +326,9 @@ let
       "ranet3 trust init document.canonical.json --key authority.pem --out trust.cose"
     ] "the canonicalization and signing commands"
   );
-  quickVerify = block 1 "quick-start.md" "sh" [ "ranet3 trust verify trust.cose --authority AUTHORITY_PUBLIC_KEY" ]
-    "the signed snapshot verification command";
+  quickVerify = block 1 "quick-start.md" "sh" [
+    "ranet3 trust verify trust.cose --authority AUTHORITY_PUBLIC_KEY"
+  ] "the signed snapshot verification command";
   quickCLI = pkgs.writeText "quick-cli.sh" (
     block 5 "quick-start.md" "sh" [
       "sudo ranet3 status"
@@ -338,15 +346,16 @@ let
     builtins.fromJSON trustText
   );
   trustKeys = pkgs.writeText "trust-keys.sh" (
-    "cd trust-recipe\n"
-    + block 1 "trust.md" "sh" [ "openssl genpkey" ] "the node-key commands"
+    "cd trust-recipe\n" + block 1 "trust.md" "sh" [ "openssl genpkey" ] "the node-key commands"
   );
   trustAuthority = pkgs.writeText "trust-authority.sh" (
     block 1 "trust.md" "sh" [ "ranet3 key generate --type ed25519" ] "the authority-key command"
   );
   trustSigning = pkgs.writeText "trust-signing.sh" (
-    block 1 "trust.md" "sh" [ "ranet3 trust init" "ranet3 trust verify" ]
-      "the signing and verification commands"
+    block 1 "trust.md" "sh" [
+      "ranet3 trust init"
+      "ranet3 trust verify"
+    ] "the signing and verification commands"
   );
   # trust.md's key placeholders and membership must agree with the quick start's installed snapshot
   required =
@@ -405,11 +414,22 @@ let
   # the booted system already includes the topology that its switch must retain
   node =
     name: n:
-    { config, lib, pkgs, utils, ... }:
+    {
+      config,
+      lib,
+      pkgs,
+      utils,
+      ...
+    }:
     {
       imports = hostModules name n ++ [ forwarding ];
+      system.switch.enable = true;
       networking.ranet3.settings.cap.route.announce = lib.mkForce (
-        (configuration n { inherit inputs pkgs; config = { }; }).networking.ranet3.settings.cap.route.announce ++ adds n
+        (configuration n {
+          inherit inputs pkgs;
+          config = { };
+        }).networking.ranet3.settings.cap.route.announce
+        ++ adds n
       );
       systemd.services.ranet3 = {
         unitConfig.ConditionPathExists = "/var/lib/ranet3/config.toml";
@@ -580,6 +600,7 @@ testers.runNixOSTest {
           assert service["endpoints"] == [{"serial": "0", "family": "ip4"}], "service.md: the module must name the documented endpoint"
           for name, machine in mesh.items():
               toplevel = plan["nodes"][name]["toplevel"]
+              machine.wait_for_unit("multi-user.target")
               run(machine, "quick-start.md", f"sudo {toplevel}/bin/switch-to-configuration switch")
               run(machine, "quick-start.md", f"test \"$(readlink -f /run/current-system)\" = {toplevel}")
 
