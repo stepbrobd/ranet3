@@ -74,11 +74,14 @@ func TestSteeredPacketWithNoRouteIsCounted(t *testing.T) {
 	m, dev := recordingMesh(t)
 	m.SetSteering(table)
 	read := udpPacket(segAddr("3fff:a::17"), segAddr("2001:db8:c::9"), 100, false)
-	_, written := classifyOne(m, dev, read)
+	b, written := classifyOne(m, dev, read)
 	if len(written) != 1 {
 		t.Fatalf("a steered packet with nowhere to go put %d packets into the tun, want its answer", len(written))
 	}
 	checkICMPv6(t, written[0], read, segAddr("2001:db8:c::9"), 1, 0, 0)
+	if len(b.peerOrder) != 0 {
+		t.Errorf("a steered packet with no route was queued for %d peers, want none", len(b.peerOrder))
+	}
 	// Unrouted rather than Dropped: this is a packet of this node's own that
 	// its steering could not deliver, not one a peer addressed to a segment
 	// here, and status reports the two on different lines.
@@ -88,6 +91,30 @@ func TestSteeredPacketWithNoRouteIsCounted(t *testing.T) {
 	}
 	if counters.Dropped != 0 {
 		t.Errorf("this node's own steering was counted against its segment table %d times", counters.Dropped)
+	}
+	if transit := m.TransitCounters(); transit != (TransitCounters{NoRoute: 1, Answered: 1}) {
+		t.Errorf("the read was counted %+v, want no_route and its answer", transit)
+	}
+}
+
+// a path with only a covering route to its first segment has no route to its waypoint
+func TestSteeredPathWithoutWaypointRouteQueuesNoPeer(t *testing.T) {
+	m, dev := recordingMesh(t)
+	m.Routes.Set(netip.Prefix{}, hostPrefix(pathSource), Local)
+	m.SetSteering(pathSteering(t))
+	peer := (&recordingPeer{}).peer(t, "covering")
+	m.Routes.Set(netip.Prefix{}, segPrefix("3fff:7::/64"), peer)
+	read := udpPacket(pathSource, edgeInternet[6], 100, false)
+	b, written := classifyOne(m, dev, read)
+	if len(written) != 1 {
+		t.Fatalf("a steered path with no waypoint route put %d packets into the tun, want its answer", len(written))
+	}
+	checkICMPv6(t, written[0], read, edgeInternet[6], 1, 0, 0)
+	if len(b.peerOrder) != 0 {
+		t.Errorf("a steered path with no waypoint route was queued for %d peers, want none", len(b.peerOrder))
+	}
+	if counters := m.SegmentCounters(); counters.Unrouted != 1 || counters.Steered != 1 {
+		t.Errorf("the path was counted %+v, want one unrouted steer", counters)
 	}
 	if transit := m.TransitCounters(); transit != (TransitCounters{NoRoute: 1, Answered: 1}) {
 		t.Errorf("the read was counted %+v, want no_route and its answer", transit)
