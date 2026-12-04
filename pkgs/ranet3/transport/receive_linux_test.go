@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-
-	"ranet3.com/pkgs/ranet3/internal/netnstest"
 )
 
 func TestUDPSourceEndpointOwnsAddress(t *testing.T) {
@@ -43,8 +41,7 @@ func TestUDPSourceEndpointOwnsAddress(t *testing.T) {
 const socketCloseWait = time.Second
 
 func TestUDPReaderCloseInterruptsIdleRead(t *testing.T) {
-	netnstest.EnterEmpty(t)
-	conn, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		t.Fatal(err)
 	}
