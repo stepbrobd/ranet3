@@ -272,6 +272,7 @@ func TestIKEProposalWithAnSPIOfAnotherSizeIsUnacceptable(t *testing.T) {
 		for name, sizes := range map[string][]int{
 			"a proposal with a 4-octet SPI alone":          {4},
 			"a proposal with a 4-octet SPI before another": {4, 8},
+			"a proposal with a 9-octet SPI alone":          {9},
 		} {
 			s := answeringSession(t, mux, SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, PRFID: PRF_HMAC_SHA2_384, DHGroup: DH_CURVE25519},
 				ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, LocalSPI: 21, RemoteSPI: 22}, 0, Suites{})
