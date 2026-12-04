@@ -72,7 +72,10 @@ runCommand "ranet3-tree"
     cd tree
 
     # assigned first, so a file gofmt cannot parse fails the check as well
-    unformatted="$(gofmt -l . | tee /dev/stderr)"
+    unformatted="$(
+      set -o pipefail
+      gofmt -l . | tee /dev/stderr
+    )"
     test -z "$unformatted"
     deno fmt --check readme.md pkgs/ranet3/examples/config.json pkgs/raweb3
     templ fmt -fail pkgs/raweb3
