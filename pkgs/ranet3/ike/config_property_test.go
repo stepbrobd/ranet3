@@ -189,7 +189,9 @@ func referenceRefusal(r Rekey) string {
 		case lifetime.on == 0:
 		case margin == 0:
 			broken = append(broken, fmt.Sprintf("ike: cap.crypto rekey margin must be positive beside rekey %s, since a rekey due at the end of the SA's lifetime can never replace it", lifetime.name))
-		case lifetime.on < margin+jitter+lifetime.peerSpacing:
+		case lifetime.on >= 0 && margin >= 0 && jitter >= 0 &&
+			(margin > lifetime.on || jitter > lifetime.on-margin ||
+				lifetime.peerSpacing > lifetime.on-margin-jitter):
 			broken = append(broken, fmt.Sprintf("ike: cap.crypto rekey %s %s is shorter than rekey margin %s plus jitter %s plus %s", lifetime.name, lifetime.on, margin, jitter, lifetime.peerSpacing))
 		}
 	}
@@ -215,4 +217,16 @@ func TestCryptoRefusesRekeyTimingsAsTheReferenceStates(t *testing.T) {
 			ht.Fatalf("%+v was answered %v, want %q", r, err, want)
 		}
 	})
+}
+
+func TestCryptoRefusesRekeyTimingsNearDurationLimit(t *testing.T) {
+	r := Rekey{
+		Margin: at(time.Duration(1<<63 - 1)),
+		Jitter: at(time.Nanosecond),
+	}
+	want := referenceRefusal(r)
+	err := (Crypto{Rekey: r}).Validate()
+	if want == "" || err == nil || err.Error() != want {
+		t.Fatalf("%+v was answered %v, want %q", r, err, want)
+	}
 }
