@@ -4,14 +4,14 @@
 title: "A site behind each node"
 description: "Carrying traffic between the LANs behind 2 nodes: the announcements, forwarding, routes back and a check."
 created: 2026-11-29
-updated: 2026-12-02
+updated: 2026-12-04
 order: 28
 ---
 
 This page carries traffic between 2 sites, the LAN behind node A,
 `example/alpha`, and the LAN behind node B, `example/bravo`. It starts from the
 2 NixOS hosts in [quick start](quick-start.md), with `cap.table`, that hold a
-session and announce their own addresses, `203.0.113.10` and `203.0.113.11`.
+session and announce their assigned addresses, `203.0.113.1` and `203.0.113.2`.
 Both read [the trust document for 2 nodes](trust.md#a-document-for-2-nodes).
 Site A is `198.51.100.0/25` on A's link `lan0`, where A holds `198.51.100.1`,
 and site B is `198.51.100.128/25` on B's `lan0`, where B holds `198.51.100.129`.
@@ -20,15 +20,15 @@ takes the exemption [a gateway's site](antispoof.md#a-gateways-site) shows.
 
 ## Announcing each site
 
-Each node adds its site's prefix to `cap.route.announce`, beside its own
-address. On node A:
+Keep every address assigned through `cap.table.addresses` in
+`cap.route.announce` when adding the site's prefix. On node A:
 
 ```toml
 [cap.route]
-announce = ["203.0.113.10/32", "198.51.100.0/25"]
+announce = ["203.0.113.1/32", "198.51.100.0/25"]
 ```
 
-Node B announces `203.0.113.11/32` and `198.51.100.128/25`. Each node then holds
+Node B announces `203.0.113.2/32` and `198.51.100.128/25`. Each node then holds
 the other's site in its kernel table as a route out of the tun, and its own site
 as a throw, which hands a lookup toward its own LAN on to the rules after it, as
 [what it installs](routing.md#what-it-installs) gives.
