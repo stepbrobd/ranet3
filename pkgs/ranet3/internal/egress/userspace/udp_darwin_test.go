@@ -5,6 +5,7 @@ package userspace
 
 import (
 	"encoding/binary"
+	"errors"
 	"net"
 	"net/netip"
 	"syscall"
@@ -12,7 +13,34 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"ranet3.com/pkgs/ranet3/internal/underlay"
 )
+
+func TestSocketBoundMTUOnConnectedLoopback(t *testing.T) {
+	loopback, err := net.InterfaceByName("lo0")
+	if err != nil {
+		t.Skipf("no loopback interface: %v", err)
+	}
+	dialer := net.Dialer{Control: func(_, _ string, raw syscall.RawConn) error {
+		return underlay.Scope(raw, false, loopback.Index)
+	}}
+	socket, err := dialer.Dial("udp4", "127.0.0.1:9")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn := socket.(*net.UDPConn)
+	defer conn.Close()
+	if got, err := socketBoundMTU(conn, false); err != nil || got != loopback.MTU {
+		t.Errorf("socketBoundMTU = %d, %v, want %d, nil", got, err, loopback.MTU)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := socketBoundMTU(conn, false); !errors.Is(err, net.ErrClosed) {
+		t.Errorf("socketBoundMTU on closed socket = %v, want net.ErrClosed", err)
+	}
+}
 
 // A datagram sent after an ICMP error left its errno on its destination's
 // socket reaches its server: XNU fails the write with the error's errno
