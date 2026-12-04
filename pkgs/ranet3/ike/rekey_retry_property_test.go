@@ -147,12 +147,17 @@ func testRekeyRetryModel(t *testing.T) {
 			go func() { m.runs[i] <- s.Run(run) }()
 		}
 		stopESP := make(chan struct{})
-		espDone := make(chan struct{})
+		espDone := make(chan error, 1)
 		go func() {
-			defer close(espDone)
+			var firstESP error
+			defer func() { espDone <- firstESP }()
 			for {
-				_ = espPasses(m.initiator, m.responder)
-				_ = espPasses(m.responder, m.initiator)
+				if err := espPasses(m.initiator, m.responder); err != nil && firstESP == nil {
+					firstESP = err
+				}
+				if err := espPasses(m.responder, m.initiator); err != nil && firstESP == nil {
+					firstESP = err
+				}
 				select {
 				case <-stopESP:
 					return
@@ -162,7 +167,7 @@ func testRekeyRetryModel(t *testing.T) {
 		}()
 		defer func() {
 			close(stopESP)
-			<-espDone
+			espErr := <-espDone
 			m.initiator.Mux().Close()
 			m.responder.Mux().Close()
 			stop()
@@ -173,6 +178,9 @@ func testRekeyRetryModel(t *testing.T) {
 				if op != nil {
 					<-op
 				}
+			}
+			if espErr != nil {
+				ht.Fatalf("ESP flow failed: %v", espErr)
 			}
 		}()
 
