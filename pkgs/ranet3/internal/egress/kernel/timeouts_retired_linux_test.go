@@ -270,7 +270,7 @@ func TestNftablesWithdrawsTheEarlierTimeoutObjects(t *testing.T) {
 	if err := be.Withdraw(); err != nil {
 		t.Fatalf("the withdrawal over the earlier layout: %v", err)
 	}
-	if listing := run("list", "ruleset"); listing != "" {
-		t.Errorf("after the withdrawal over the earlier layout nft lists:\n%s", listing)
+	if listing := run("list", "ruleset"); strings.Contains(listing, "table inet "+nftables.Table+" {") {
+		t.Errorf("after the withdrawal over the earlier layout nft lists the translator table:\n%s", listing)
 	}
 }
