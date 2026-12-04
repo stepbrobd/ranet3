@@ -70,7 +70,7 @@ func Load(root string) (*Site, error) {
 		r.Close()
 		return nil, err
 	}
-	ps, perr := loadPages(os.DirFS(filepath.Join(root, pagesDir)))
+	ps, perr := loadPages(files)
 	if err := errors.Join(cerr, perr); err != nil {
 		r.Close()
 		return nil, err

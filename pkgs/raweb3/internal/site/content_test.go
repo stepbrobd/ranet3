@@ -277,6 +277,36 @@ func TestLoadPagesRefusesSymlinkedMarkdownEntry(t *testing.T) {
 	}
 }
 
+func TestLoadRefusesSymlinkedPagesDirectory(t *testing.T) {
+	root := writePages(t, map[string]string{
+		"site.yaml": `title: Example
+url: https://example.com
+metas:
+  go-import: example.com git https://example.com/repo
+  go-source: example.com https://example.com/repo https://example.com/tree https://example.com/blob
+analytics:
+  src: https://example.com/analytics
+  domain: example.com
+cta:
+  title: Home
+  href: /
+footer:
+  title: Example
+`,
+	})
+	outside := writePages(t, map[string]string{"index.md": landing})
+	if err := os.Symlink(outside, filepath.Join(root, pagesDir)); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(root)
+	if s != nil {
+		s.Close()
+	}
+	if err == nil {
+		t.Fatal("Load accepted a symlinked pages directory")
+	}
+}
+
 func TestRenderListsEveryPageInTheSitemapThatRobotsNames(t *testing.T) {
 	ps, err := loadPages(os.DirFS(writePages(t, map[string]string{
 		"index.md":      landing,
