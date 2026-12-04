@@ -77,10 +77,9 @@ func abortSocket(conn *net.TCPConn) error {
 type holdPhase uint8
 
 const (
-	// holdWatch reads the socket's state again. A socket in CLOSING or
-	// LAST_ACK, whose last bytes may be unacknowledged, is never aborted while
-	// the exit runs, only at its stop, and one in a FIN_WAIT state or an
-	// earlier one is aborted at its deadline.
+	// holdWatch keeps readable CLOSING and LAST_ACK sockets until their state changes
+	// unreadable sockets are aborted, with their slots kept for the margin
+	// FIN_WAIT and earlier states have a deadline
 	holdWatch holdPhase = iota
 	// holdTimeWait aborts a socket read in TIME_WAIT at its deadline, twice
 	// the MSL from that read. The abort sends the server a reset wherever the
@@ -247,7 +246,8 @@ func (h *hostHolds) end(s *heldSocket) {
 // aborts each socket past its hold, and acts on each watched socket's state
 // before any deadline: TIME_WAIT starts a hold of twice the MSL, CLOSING and
 // LAST_ACK stay watched, a closed socket is closed and its slot given back,
-// and a FIN_WAIT state or an earlier one is aborted at or past its deadline.
+// an unreadable socket is aborted at once, and a FIN_WAIT state or an earlier
+// one is aborted at or past its deadline.
 // It takes the list under h.mu and acts on its sockets with h.mu given up, as
 // nothing else changes a listed socket, then lists those kept ahead of the
 // ones the end step added meanwhile. Run's end stops the sweep before Close
@@ -290,7 +290,8 @@ func (h *hostHolds) step(s *heldSocket, now time.Time, msl time.Duration) bool {
 	case s.phase == holdWatch:
 		state, err := h.state(s.conn)
 		if err != nil {
-			state = hostOther
+			h.end(s)
+			return false
 		}
 		switch state {
 		case hostClosed:
