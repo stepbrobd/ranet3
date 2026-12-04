@@ -113,3 +113,51 @@ func TestExitEventsFollowThePassesRouteWrites(t *testing.T) {
 		t.Errorf("the pass recorded %v, want %v", got, want)
 	}
 }
+
+func TestUnresolvedPathPublishesAfterRouteDeletesBeforeExitEvents(t *testing.T) {
+	bus := events.New()
+	network := &hostNetwork{state: exitPassHost()}
+	network.state.IPv4.Default = DefaultRoute{}
+	network.state.IPv6.Default = DefaultRoute{}
+	mode := &ExitMode{Via: []schema.Addr{schema.AddrFrom(waypointSID)}, Forward: []string{"eth*"}}
+	table := netstack.NewRouteTable()
+	table.Set(netip.Prefix{}, netip.PrefixFrom(waypointSID, 128), learned)
+	k := newRecording(t)
+	r := newReconciler(Table{}.WithMode(mode).WithPathSource(steeredSource).Normalized(),
+		Runtime{Interface: "ranet0", Overlay: steeredOverlay, Network: network.read, Events: bus}, nil, table, k)
+	if err := r.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if got := countedHeld(k.fakeKernel, steeredOverlay); !sameRules(got, steered()) {
+		t.Fatalf("the resolved path holds %v, want the steered defaults", got)
+	}
+
+	var timeline []string
+	seen := len(k.taken())
+	watch := false
+	_, sub := bus.Subscribe(func(kind, _ string, _ []slog.Attr) bool {
+		if !watch || kind != "kernel.path" && kind != "kernel.forward" && kind != "kernel.exit" {
+			return false
+		}
+		writes := k.taken()
+		for _, write := range writes[seen:] {
+			if write.op == "delete route" {
+				timeline = append(timeline, write.op+" "+write.route.Destination.String())
+			}
+		}
+		seen = len(writes)
+		timeline = append(timeline, kind)
+		return false
+	}, 0)
+	defer sub.Close()
+	watch = true
+	table.Remove(netip.Prefix{}, netip.PrefixFrom(waypointSID, 128))
+	network.set(exitPassHost())
+	if err := r.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"delete route 0.0.0.0/0", "delete route ::/0", "delete route " + netip.PrefixFrom(waypointSID, 128).String(), "kernel.path", "kernel.forward"}
+	if !slices.Equal(timeline, want) {
+		t.Errorf("the unresolved pass wrote and reported %v, want %v", timeline, want)
+	}
+}
