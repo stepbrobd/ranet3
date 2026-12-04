@@ -456,7 +456,8 @@ ranet3 key generate --type ed25519 --out authority.pem > authority.pub
 Sign the authored document and verify the resulting snapshot:
 
 ```sh
-ranet3 trust init document.json --key authority.pem --out trust.cose
+mkdir publisher backup
+ranet3 trust init document.json --key authority.pem --out trust.cose --publisher publisher --backup backup
 ranet3 trust verify trust.cose --authority "$(cat authority.pub)"
 ```
 
