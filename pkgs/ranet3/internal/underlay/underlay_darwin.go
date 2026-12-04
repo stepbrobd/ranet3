@@ -34,6 +34,7 @@ func Scope(raw syscall.RawConn, ipv6 bool, index int) error {
 // receives is left unscoped. The option follows the socket's family as network
 // names it, since Go opens a socket toward an IPv4-mapped destination as
 // AF_INET.
+// a selection change leaves an existing socket scoped to its original link
 func Bound(interfaceOf func(netip.Addr) (index int, generation uint64)) Prepare {
 	return func(network string, to netip.AddrPort, raw syscall.RawConn) error {
 		if !to.Addr().IsValid() {

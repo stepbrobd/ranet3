@@ -88,6 +88,22 @@ func TestBoundScopesEachSocketToTheSelectedInterface(t *testing.T) {
 	}
 }
 
+func TestBoundRetainsTheSocketScopeAfterSelectionMoves(t *testing.T) {
+	index := loopbackIndex(t)
+	selected := index
+	prepare := Bound(func(netip.Addr) (int, uint64) { return selected, uint64(selected) })
+	to := netip.MustParseAddrPort("127.0.0.1:9")
+	conn, err := dialPrepared("udp4", to, prepare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	selected = index + 1
+	if got := scopeOf(t, conn.(syscall.Conn), false); got != index {
+		t.Errorf("socket scope after selection moved is %d, want the original interface %d", got, index)
+	}
+}
+
 // a destination the selection names no interface for is refused with ENETUNREACH before the socket connects
 func TestBoundRefusesADestinationTheSelectionNamesNoInterfaceFor(t *testing.T) {
 	var asked []netip.Addr

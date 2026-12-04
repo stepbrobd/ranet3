@@ -10,6 +10,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -73,6 +74,9 @@ type udpRelay struct {
 	// drained is nil but in a test, which hands failed an answer of its own in
 	// place of whether the socket's queue held an error
 	drained func(queued bool) bool
+	// boundMTU reads the interface scoped to a Darwin socket after a failed
+	// write, nil on platforms where the socket's path MTU is available
+	boundMTU func(*net.UDPConn, bool) (int, error)
 
 	mu sync.RWMutex
 	// mappings holds each leaf address and port's mappings, one on each
@@ -192,7 +196,11 @@ const (
 )
 
 func newUDPRelay(x *Exit) *udpRelay {
-	return &udpRelay{x: x, now: time.Now, mappings: map[netip.AddrPort][]*mapping{}, ports: map[netip.AddrPort]*mapping{}}
+	u := &udpRelay{x: x, now: time.Now, mappings: map[netip.AddrPort][]*mapping{}, ports: map[netip.AddrPort]*mapping{}}
+	if runtime.GOOS == "darwin" {
+		u.boundMTU = socketBoundMTU
+	}
+	return u
 }
 
 // datagram is a UDP datagram as take reads it from its packet: the leaf's
@@ -820,17 +828,53 @@ func (u *udpRelay) failed(dst *destination, raw []byte, d datagram, err error, w
 	return writeAgain, 0
 }
 
-// pathMTU is the MTU of the path dst's socket sends by, as the kernel learned
-// it where it keeps one per socket, else the MTU of the link the platform
-// routes dst's server by, 0 where it reads neither
+// pathMTU reads the socket's learned path MTU, else its scoped interface's
+// MTU on Darwin and the current route's MTU on other platforms
 func (u *udpRelay) pathMTU(dst *destination) int {
-	if mtu, err := socketPathMTU(dst.conn, dst.to.Addr().Is6()); err == nil {
+	ipv6 := dst.to.Addr().Is6()
+	if mtu, err := socketPathMTU(dst.conn, ipv6); err == nil {
 		return mtu
+	}
+	if u.boundMTU != nil {
+		mtu, err := u.boundMTU(dst.conn, ipv6)
+		if err == nil {
+			return mtu
+		}
+		if dst.conn.RemoteAddr() != nil {
+			return 0
+		}
 	}
 	if link, ok, err := u.x.rt.Platform.Route(dst.to.Addr()); err == nil && ok {
 		return link.MTU
 	}
 	return 0
+}
+
+func socketBoundMTU(conn *net.UDPConn, ipv6 bool) (int, error) {
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		return 0, err
+	}
+	level, option := unix.IPPROTO_IP, 25 // XNU IP_BOUND_IF
+	if ipv6 {
+		level, option = unix.IPPROTO_IPV6, 125 // XNU IPV6_BOUND_IF
+	}
+	var index int
+	var readErr error
+	if err := raw.Control(func(fd uintptr) { index, readErr = unix.GetsockoptInt(int(fd), level, option) }); err != nil {
+		return 0, err
+	}
+	if readErr != nil {
+		return 0, readErr
+	}
+	if index == 0 {
+		return 0, syscall.ENETUNREACH
+	}
+	iface, err := net.InterfaceByIndex(index)
+	if err != nil {
+		return 0, err
+	}
+	return iface.MTU, nil
 }
 
 // icmpErrno is whether err is an errno a socket hands for an ICMP error it was
