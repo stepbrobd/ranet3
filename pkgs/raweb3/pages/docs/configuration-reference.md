@@ -61,10 +61,9 @@ nest the same names. A key not listed here is refused when the file loads.
   `link.endpoints`.
 - At startup and on every reload, the selected signed document must name the
   node and list this node's `link.endpoints` in their configured families. The
-  public halves of every `auth.keys` entry must match a key of that algorithm
-  in the node's `key` or `keys` member.
-  [Trust order](trust.md#order-and-refusals) gives which snapshot is checked and
-  when a refusal stops the load.
+  public halves of every `auth.keys` entry must match a key of that algorithm in
+  the node's `key` or `keys` member. [Trust order](trust.md#order-and-refusals)
+  gives which snapshot is checked and when a refusal stops the load.
 - `overlay` is a top-level key, so TOML writes it above the first table. Every
   platform loads it. Written, it turns on [the antispoof filter](antispoof.md),
   which [`cap.antispoof`](#capantispoof) only exempts from. On macOS it turns pf

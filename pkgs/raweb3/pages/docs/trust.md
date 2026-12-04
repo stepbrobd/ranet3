@@ -344,16 +344,16 @@ names that endpoint by several IDs.
 
 ## Key files
 
-`auth.keys` is a nonempty list of PKCS8 PEM private key files, one file for
-each distinct algorithm. Ed25519 matches the legacy `key` or an entry of `keys`.
-An ML-DSA-44, -65 or -87 seed-form key matches an entry of `keys` with the
-same algorithm. Expanded-only and seed-plus-expanded ML-DSA files are refused.
-Each file has one PEM `PRIVATE KEY` block and is bounded to 65536 bytes.
-ML-DSA enrollment does not enable ML-DSA IKE authentication: IKE still uses
-Ed25519, and a node with ML-DSA keys alone cannot complete IKE_AUTH.
-GOFIPS140=v1.0.0 refuses ML-DSA local keys and enrolled public keys because
-that cryptographic module does not provide ML-DSA. GOFIPS140=v1.26.0 supports
-all three parameter sets.
+`auth.keys` is a nonempty list of PKCS8 PEM private key files, one file for each
+distinct algorithm. Ed25519 matches the legacy `key` or an entry of `keys`. An
+ML-DSA-44, -65 or -87 seed-form key matches an entry of `keys` with the same
+algorithm. Expanded-only and seed-plus-expanded ML-DSA files are refused. Each
+file has one PEM `PRIVATE KEY` block and is bounded to 65536 bytes. ML-DSA
+enrollment does not enable ML-DSA IKE authentication: IKE still uses Ed25519,
+and a node with ML-DSA keys alone cannot complete IKE_AUTH. GOFIPS140=v1.0.0
+refuses ML-DSA local keys and enrolled public keys because that cryptographic
+module does not provide ML-DSA. GOFIPS140=v1.26.0 supports all three parameter
+sets.
 
 `auth.authority` holds the public key of a signer of the COSE_Sign1 file, not
 the node's private key. Its keys are canonical padded base64 DER
@@ -373,10 +373,10 @@ Encode `pub.der` as padded base64 for the node's `key` field.
 
 The `auth.keys` configuration and the binary must move together. Older binaries
 refuse `auth.keys`, and newer binaries refuse `auth.key`. Older trust decoders
-refuse a snapshot using the `keys` member, including its CBOR map key 5, so
-do not publish one until every reader is upgraded. Enrollment alone does not
-rotate a running node's key material: a reload adding or removing a local key
-is refused and needs a restart.
+refuse a snapshot using the `keys` member, including its CBOR map key 5, so do
+not publish one until every reader is upgraded. Enrollment alone does not rotate
+a running node's key material: a reload adding or removing a local key is
+refused and needs a restart.
 
 ## Keep it private
 
