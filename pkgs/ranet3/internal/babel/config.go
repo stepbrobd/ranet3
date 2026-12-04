@@ -166,7 +166,7 @@ func (c Config) Validate() error {
 // ProbeAcked that hears nothing.
 func (r Runtime) resolve() (Runtime, error) {
 	if r.RouterID == ([8]byte{}) {
-		rand.Read(r.RouterID[:])
+		r.RouterID = randomRouterID(rand.Read)
 	}
 	if !r.LinkLocalAddr.IsValid() {
 		r.LinkLocalAddr = randomLinkLocal()
@@ -186,6 +186,16 @@ func (r Runtime) resolve() (Runtime, error) {
 		return r, fmt.Errorf("babel: packet size must be between 63 and %d", 65535-udpHeaderLen)
 	}
 	return r, nil
+}
+
+func randomRouterID(read func([]byte) (int, error)) [8]byte {
+	var id [8]byte
+	for {
+		read(id[:])
+		if ValidRouterID(id) {
+			return id
+		}
+	}
 }
 
 func randomLinkLocal() netip.Addr {
