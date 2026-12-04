@@ -3154,19 +3154,22 @@ MTU
 REQ-13), and counted as `udp unsent` where the exit reads no MTU. Within the MTU
 the exit reads, `EMSGSIZE` is written again as any other errno an ICMP error
 hands, see [limits](limits.md#the-userspace-exit). On Linux the MTU is the path
-MTU the destination's socket holds. On macOS, where the exit reads no socket's
-path MTU, it is the MTU of the interface the route names. XNU refuses a plain
-IPv4 datagram against that same MTU, and against a figure that can be lower in
-two cases: an IPv4 datagram on an interface where it translates IPv4 to IPv6
-(CLAT46), against the link's IPv6 MTU less the translation's overhead
-([`ip_output`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet/ip_output.c#L1639-L1652)),
-and an IPv6 one, against the link's MTU
+MTU the destination's socket holds. On macOS, the exit reads the path MTU from a
+connected IPv6 socket and falls back to the route's link MTU if that read fails.
+IPv4 uses the route's link MTU because XNU has no equivalent socket option
+(`pkgs/ranet3/internal/egress/userspace/udp_darwin.go:36-50`,
+`pkgs/ranet3/internal/egress/userspace/udp.go:823-833`). XNU refuses a plain
+IPv4 datagram against that interface MTU. On a CLAT46 interface, it can refuse
+an IPv4 datagram against a lower figure, the link's IPv6 MTU less the
+translation's overhead
+([`ip_output`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet/ip_output.c#L1639-L1652)).
+It also refuses an IPv6 datagram against the link's MTU
 ([`ip6_output`](https://github.com/apple-oss-distributions/xnu/blob/xnu-12377.121.6/bsd/netinet6/ip6_output.c#L1781)),
-which a router's advertisement can set below the interface's. In those two cases
-a datagram between the figure XNU refuses against and the interface's MTU is
-written twice, counted as `udp unsent` and answered nothing. A narrower hop past
-the link sends its own error, which reaches the leaf with that router's MTU,
-unless that router answers from an address the mesh refuses as a source.
+which a router's advertisement can set below the interface's. In the CLAT46
+case, a datagram between the lower figure and the interface's MTU is written
+twice, counted as `udp unsent` and answered nothing. A narrower hop past the
+link sends its own error, which reaches the leaf with that router's MTU, unless
+that router answers from an address the mesh refuses as a source.
 
 The exit relays no error whose offender is an address
 [the mesh refuses as a source](../routing.md#transit): a link-local address a
@@ -3183,10 +3186,11 @@ Packet Too Big at that MTU for the leaf's next datagram past the path's MTU that
 may not be fragmented, one with DF set or an IPv6 one the leaf did not cut,
 whose write fails with `EMSGSIZE`. A datagram the exit may fragment, an IPv4 one
 with DF clear or one its stack reassembled, draws no answer and arrives whole,
-cut by the exit's socket. On macOS the exit reads no socket's path MTU, so its
-own answer carries the interface's MTU and comes only for a datagram past that,
-and a datagram between the router's MTU and the interface's is counted as
-`udp unsent` and answered nothing. Every other error from such an offender,
+cut by the exit's socket. On macOS, where XNU supplies the lower IPv6 socket
+path MTU, the exit answers a datagram between that MTU and the interface MTU
+with Packet Too Big at the socket MTU, instead of counting it as `udp unsent`
+with no answer (`pkgs/ranet3/internal/egress/userspace/udp.go:806-812`). IPv4
+still uses the route's interface MTU. Every other error from such an offender,
 Destination Unreachable, Time Exceeded and Parameter Problem in both families
 and an ICMPv6 error of a type RFC 4443 does not name among them, is lost.
 
