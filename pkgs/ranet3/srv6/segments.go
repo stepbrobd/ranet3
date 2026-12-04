@@ -124,6 +124,15 @@ func (s Segments) Tables(overlay []schema.Prefix) (*LocalTable, *SteerTable, err
 	if err != nil {
 		return nil, nil, err
 	}
+	for _, entry := range s.Steer {
+		source, field := s.Source, "cap.segment source"
+		if entry.Source.IsValid() {
+			source, field = entry.Source, "cap.segment steer source"
+		}
+		if !slices.ContainsFunc(overlay, func(prefix schema.Prefix) bool { return prefix.Contains(source.Addr) }) {
+			return nil, nil, fmt.Errorf("srv6: %s %s lies outside overlay, so every segment refuses its packets by their outer source", field, source)
+		}
+	}
 	return local, steering, nil
 }
 

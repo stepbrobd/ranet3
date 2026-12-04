@@ -677,6 +677,7 @@ func TestReloadHandsALiveSessionTheNewLinkMTU(t *testing.T) {
 	// bravo answers and never dials, so the one session is the one alpha dials and no resolution replaces it
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
+	quiet.Overlay = overlayOf(bravo.prefix.String(), alpha.prefix.String(), "3fff:b:0:100::/64")
 	quiet.Link.MTU = started
 	setServingConfig(bravo.client, &quiet)
 	run(t, alpha, bravo)

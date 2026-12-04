@@ -1040,7 +1040,10 @@ func TestReloadInstallsTheSegmentTablesItBuilds(t *testing.T) {
 
 // a steering whose longest list needs another tun MTU applies in place, the device moving with it
 func TestReloadAppliesASteeringThatNeedsAnotherMTU(t *testing.T) {
-	c, path, _, bus := reloadOf(t, func(old *config.Config) { old.Cap.Segment = steering("3fff:b:0:206::1") })
+	c, path, _, bus := reloadOf(t, func(old *config.Config) {
+		old.Overlay = overlayOf("3fff::/20")
+		old.Cap.Segment = steering("3fff:b:0:206::1")
+	})
 	segmentsOf(t, c)
 	for _, via := range [][]string{
 		{"3fff:b:0:206::1", "3fff:b:0:406::1"},
@@ -1090,6 +1093,7 @@ func TestReloadPlansTheTUNAtLinkMTULessTheLongestList(t *testing.T) {
 	header := func(segments int) int { return 40 + 8 + 16*segments }
 	node := func(mtu uint16, via ...string) func(*config.Config) {
 		return func(c *config.Config) {
+			c.Overlay = overlayOf("3fff::/20")
 			c.Link.MTU = mtu
 			c.Cap.Segment = nil
 			if len(via) > 0 {

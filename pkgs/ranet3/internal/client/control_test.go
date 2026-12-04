@@ -475,6 +475,7 @@ func TestSteerSelectorWithHostBitsIsRefused(t *testing.T) {
 			Via:  []schema.Addr{schema.MustAddr("3fff:b:0:206::1")},
 		}},
 	})
+	cfg.Overlay = overlayOf("3fff::/20")
 	if err := cfg.Validate(); err == nil {
 		t.Error("a selector with bits below its prefix length was accepted")
 	}

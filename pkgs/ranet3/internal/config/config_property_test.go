@@ -248,6 +248,14 @@ func segmentAddresses() hegel.Generator[schema.Addr] {
 	return hegel.Map(hegel.Filter(hegel.IPAddresses().IPv6(), srv6.Usable), schema.AddrFrom)
 }
 
+// steeringSources draws an outer source inside every overlay used below
+func steeringSources() hegel.Generator[schema.Addr] {
+	return hegel.SampledFrom([]schema.Addr{
+		schema.MustAddr("3fff:c::1"),
+		schema.MustAddr("3fff:a::1"),
+	})
+}
+
 // announcements draws one cap.route announce entry: a default or a prefix of
 // either family, an IPv6 one sometimes carrying the source it is offered to.
 func announcements() hegel.Generator[schema.Announce] {
@@ -389,7 +397,7 @@ func steering(inherited bool) hegel.Generator[srv6.Steer] {
 			entry.From = hegel.Draw(tc, prefixOf(v6, true))
 		}
 		if !inherited || hegel.Draw(tc, hegel.Booleans()) {
-			entry.Source = hegel.Draw(tc, segmentAddresses())
+			entry.Source = hegel.Draw(tc, steeringSources())
 		}
 		// four is the longest list the default device carries above the 1280
 		// bytes IPv6 requires of every link
@@ -427,7 +435,7 @@ func segments() hegel.Generator[srv6.Segments] {
 	return hegel.Composite(func(tc hegel.TestCase) srv6.Segments {
 		var block srv6.Segments
 		if hegel.Draw(tc, hegel.Booleans()) {
-			block.Source = hegel.Draw(tc, segmentAddresses())
+			block.Source = hegel.Draw(tc, steeringSources())
 		}
 		block.Local = hegel.Draw(tc, hegel.Lists(local).MaxSize(3))
 		block.Steer = hegel.Draw(tc, hegel.Lists(steering(block.Source.IsValid())).MaxSize(2))
@@ -1123,10 +1131,11 @@ func TestValidatedRouteSpeakerAndSegmentsReadBackFromTheirFile(t *testing.T) {
 // and with a cap.segment steering one source through segments waypoints when segments is above zero
 func mtuNode(mtu uint16, segments int) Config {
 	c := Config{
-		Node: identity.MustParse("example/laptop"),
-		Auth: Auth{Key: "key.pem", Trust: "trust.json"},
-		Link: Link{Port: 13000, Endpoints: []Endpoint{{Serial: "0", Family: "ip4"}}, MTU: mtu},
-		Dial: Dial{All: true},
+		Node:    identity.MustParse("example/laptop"),
+		Auth:    Auth{Key: "key.pem", Trust: "trust.json"},
+		Link:    Link{Port: 13000, Endpoints: []Endpoint{{Serial: "0", Family: "ip4"}}, MTU: mtu},
+		Dial:    Dial{All: true},
+		Overlay: []schema.Prefix{schema.MustPrefix("3fff::/20")},
 	}
 	if segments == 0 {
 		return c

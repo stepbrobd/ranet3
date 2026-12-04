@@ -444,6 +444,7 @@ func TestSteeringReloadWarnsASessionItLeavesTooNarrow(t *testing.T) {
 	// bravo answers and never dials, so its one session is the one alpha dials
 	quiet := *bravo.cfg
 	quiet.Dial.To = nil
+	quiet.Overlay = overlayOf(bravo.prefix.String(), alpha.prefix.String(), "3fff:b:0:100::/64")
 	setServingConfig(bravo.client, &quiet)
 	run(t, alpha, bravo)
 	var d *pathDriver

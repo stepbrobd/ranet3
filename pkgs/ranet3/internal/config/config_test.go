@@ -673,7 +673,7 @@ func TestEveryListRefusesANullEntry(t *testing.T) {
 // and the refusal names the field, the value written and the bound it misses
 func TestLinkMTURefusalsNameTheFieldUnderEitherDecoder(t *testing.T) {
 	const (
-		twoSegmentsYAML = "cap:\n  segment:\n    source: \"3fff:b:0:100::1\"\n    steer: [{ from: \"3fff:a::1/128\", via: [\"3fff:b::1\", \"3fff:b::2\"] }]\n"
+		twoSegmentsYAML = "overlay: [3fff::/20]\ncap:\n  segment:\n    source: \"3fff:b:0:100::1\"\n    steer: [{ from: \"3fff:a::1/128\", via: [\"3fff:b::1\", \"3fff:b::2\"] }]\n"
 		twoSegmentsTOML = "[cap.segment]\nsource = \"3fff:b:0:100::1\"\nsteer = [{ from = \"3fff:a::1/128\", via = [\"3fff:b::1\", \"3fff:b::2\"] }]\n"
 	)
 	for name, refusal := range map[string]struct {
@@ -688,7 +688,7 @@ func TestLinkMTURefusalsNameTheFieldUnderEitherDecoder(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for extension, body := range map[string]string{
 				".yaml": strings.Replace(nodeYAML, "  port: 13000\n", "  port: 13000\n  mtu: "+refusal.mtu+"\n", 1) + refusal.yaml,
-				".toml": strings.Replace(nodeTOML, "port = 13000\n", "port = 13000\nmtu = "+refusal.mtu+"\n", 1) + refusal.toml,
+				".toml": strings.Replace("overlay = [\"3fff::/20\"]\n"+nodeTOML, "port = 13000\n", "port = 13000\nmtu = "+refusal.mtu+"\n", 1) + refusal.toml,
 			} {
 				_, err := load(t, extension, body)
 				if err == nil {
@@ -989,7 +989,7 @@ func TestTOMLRefusesAKeyThatDiffersOnlyInCase(t *testing.T) {
 	}
 	// The same keys spelled right are still taken, so the check refuses the
 	// case rather than the key.
-	if _, err := loadTOML(t, nodeTOML+"[cap.segment]\nsource = \"3fff:b:0:100::1\"\nsteer = [{ from = \"3fff:a::1/128\", via = [\"3fff:b::1\"] }]\n[cap.crypto.rekey]\nchild = \"1h\"\n"); err != nil {
+	if _, err := loadTOML(t, "overlay = [\"3fff::/20\"]\n"+nodeTOML+"[cap.segment]\nsource = \"3fff:b:0:100::1\"\nsteer = [{ from = \"3fff:a::1/128\", via = [\"3fff:b::1\"] }]\n[cap.crypto.rekey]\nchild = \"1h\"\n"); err != nil {
 		t.Errorf("the keys as the tags spell them were refused: %v", err)
 	}
 }

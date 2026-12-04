@@ -550,6 +550,9 @@ traffic and any traffic the host forwards into the mesh.
   such as `0.0.0.0/1` or `2000::/3`:
   `config: cap.segment steer to 0.0.0.0/1 counts as a default, which is cap.exit via: write the path there`.
 - An entry with no `source` and no `cap.segment.source` is refused.
+- The effective outer `source`, from the entry or `cap.segment.source`, must lie
+  inside `overlay`. [Segment routing](segment-routing.md) explains why every SID
+  refuses a packet from outside it.
 - `via` holds 1 to 16 segments. At the default `link.mtu` of 1400 bytes, a list
   of more than 4 segments, here or in `cap.exit.via`, leaves the tun under 1280
   bytes and is refused.

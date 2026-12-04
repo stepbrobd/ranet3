@@ -27,10 +27,11 @@ func TestDeviceStartsAtLinkMTULessTheLongestSteeringList(t *testing.T) {
 	check := func(tb testing.TB, mtu uint16, segments int) {
 		tb.Helper()
 		cfg := &config.Config{
-			Node: identity.MustParse("example/node"),
-			Auth: config.Auth{Key: "key.pem", Trust: "trust.json"},
-			Link: config.Link{Port: 13000, Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}, MTU: mtu},
-			Dial: config.Dial{All: true},
+			Node:    identity.MustParse("example/node"),
+			Auth:    config.Auth{Key: "key.pem", Trust: "trust.json"},
+			Link:    config.Link{Port: 13000, Endpoints: []config.Endpoint{{Serial: "0", Family: "ip4"}}, MTU: mtu},
+			Dial:    config.Dial{All: true},
+			Overlay: []schema.Prefix{schema.MustPrefix("3fff::/20")},
 		}
 		// an outer IPv6 header, the fixed part of the segment routing header and 16 bytes a segment, RFC 8754
 		header := 0
