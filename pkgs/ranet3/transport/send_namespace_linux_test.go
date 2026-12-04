@@ -4,6 +4,7 @@
 package transport
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/binary"
 	"errors"
@@ -296,6 +297,155 @@ func TestKernelSendsWithoutDFWhatTheRouteCarriesWhileIPv4Fragments(t *testing.T)
 	}
 }
 
+func TestIKEReplyUsesTheReceivedSecondaryLink(t *testing.T) {
+	netnstest.EnterEmpty(t)
+	near, err := unix.Open("/proc/thread-self/ns/net", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("open this namespace: %v", err)
+	}
+	t.Cleanup(func() { _ = unix.Close(near) })
+	netlink, err := openRouteNetlink()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(netlink.close)
+
+	const peerPort = 4500
+	primaryReady := make(chan farEnd, 1)
+	go func() { primaryReady <- openFarEndOnPort(near, 1, farAddresses, peerPort) }()
+	primary := <-primaryReady
+	if primary.err != nil {
+		t.Fatal(primary.err)
+	}
+	t.Cleanup(primary.close)
+	primaryLink, err := net.InterfaceByName("near")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.rename(primaryLink.Index, "primary"); err != nil {
+		t.Fatalf("name the primary link: %v", err)
+	}
+
+	secondaryReady := make(chan farEnd, 1)
+	go func() { secondaryReady <- openFarEndOnPort(near, 1, farAddresses, peerPort) }()
+	secondary := <-secondaryReady
+	if secondary.err != nil {
+		t.Fatal(secondary.err)
+	}
+	t.Cleanup(secondary.close)
+	secondaryLink, err := net.InterfaceByName("near")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := netlink.rename(secondaryLink.Index, "secondary"); err != nil {
+		t.Fatalf("name the secondary link: %v", err)
+	}
+	if err := netlink.configure(primaryLink.Index, pairElsewhere); err != nil {
+		t.Fatalf("configure the primary link: %v", err)
+	}
+	if err := netlink.configure(secondaryLink.Index, nearAddresses); err != nil {
+		t.Fatalf("configure the secondary link: %v", err)
+	}
+	for _, peer := range farAddresses {
+		route := netip.PrefixFrom(peer.Addr(), peer.Addr().BitLen())
+		if err := netlink.routeOver(primaryLink.Index, route, 0, unix.RT_TABLE_MAIN); err != nil {
+			t.Fatalf("route %s over the primary link: %v", route, err)
+		}
+		if peer.Addr().Is6() {
+			if err := netlink.routeOver(secondaryLink.Index, route, 0, deviceTable); err != nil {
+				t.Fatalf("route %s over the secondary link: %v", route, err)
+			}
+			if err := netlink.steer(unix.AF_INET6, deviceTable, 0, attribute(unix.FRA_OIFNAME, cString("secondary"))); err != nil {
+				t.Fatalf("route IPv6 sends pinned to the secondary link: %v", err)
+			}
+		}
+	}
+
+	hub, err := NewHub(0, Runtime{Prepare: testPrepare()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = hub.Close() })
+	unclaimed := hub.Listen()
+	for i, family := range []struct {
+		name        string
+		local, peer netip.Prefix
+	}{
+		{"IPv4", nearAddresses[0], farAddresses[0]},
+		{"IPv6", nearAddresses[1], farAddresses[1]},
+	} {
+		t.Run(family.name, func(t *testing.T) {
+			secondaryPeer := secondary.listeners[i]
+			primaryPeer := primary.listeners[i]
+			remote := netip.AddrPortFrom(family.peer.Addr(), uint16(secondaryPeer.LocalAddr().(*net.UDPAddr).Port))
+			to := netip.AddrPortFrom(family.local.Addr(), hub.port)
+			request := make([]byte, 28)
+			binary.BigEndian.PutUint64(request, uint64(i+1))
+			if _, err := secondaryPeer.WriteToUDP(withMarker(request), net.UDPAddrFromAddrPort(to)); err != nil {
+				t.Fatalf("send IKE to the secondary address: %v", err)
+			}
+			var received Unclaimed
+			select {
+			case received = <-unclaimed:
+			case <-time.After(arrivalBudget):
+				t.Fatal("the IKE request did not arrive")
+			}
+			if got := received.Endpoint.AddrPort(); got != remote {
+				t.Fatalf("the request arrived from %s, want %s", got, remote)
+			}
+			reply := []byte("response")
+			if err := hub.SendIKETo(reply, received.Endpoint); err != nil {
+				t.Fatalf("reply through the received endpoint: %v", err)
+			}
+			wireReply := withMarker(reply)
+			var buf [readBufferSize]byte
+			var from netip.AddrPort
+			if i == 0 {
+				from = readFrom(t, secondaryPeer, wireReply)
+			} else {
+				if err := secondaryPeer.SetReadDeadline(time.Now().Add(arrivalBudget)); err != nil {
+					t.Fatal(err)
+				}
+				for {
+					n, got, err := secondaryPeer.ReadFromUDPAddrPort(buf[:])
+					if err != nil {
+						if netErr, ok := err.(net.Error); ok && netErr.Timeout() {
+							if err := primaryPeer.SetReadDeadline(time.Now().Add(pairPoll)); err != nil {
+								t.Fatal(err)
+							}
+							n, wrong, primaryErr := primaryPeer.ReadFromUDPAddrPort(buf[:])
+							if primaryErr == nil {
+								if bytes.Equal(buf[:n], wireReply) {
+									t.Fatalf("the reply arrived at the primary peer from %s, not the secondary: %v", wrong, err)
+								}
+								t.Fatalf("the reply did not arrive on the secondary: %v, primary received %q from %s", err, buf[:n], wrong)
+							}
+							t.Fatalf("the reply did not arrive on the secondary: %v, primary read: %v", err, primaryErr)
+						}
+						t.Fatalf("read the secondary peer: %v", err)
+					}
+					if bytes.Equal(buf[:n], wireReply) {
+						from = netip.AddrPortFrom(got.Addr().Unmap(), got.Port())
+						break
+					}
+				}
+			}
+			want := netip.AddrPortFrom(family.local.Addr(), hub.port)
+			if from != want {
+				t.Errorf("the reply arrived from %s, want the received destination and listener port %s", from, want)
+			}
+			if err := primaryPeer.SetReadDeadline(time.Now().Add(pairPoll)); err != nil {
+				t.Fatal(err)
+			}
+			if _, from, err := primaryPeer.ReadFromUDPAddrPort(buf[:]); err == nil {
+				t.Errorf("the reply also arrived at the primary peer from %s", from)
+			} else if netErr, ok := err.(net.Error); !ok || !netErr.Timeout() {
+				t.Errorf("reading the primary peer answered %v, want a timeout", err)
+			}
+		})
+	}
+}
+
 // lockedFarEnd opens the far end in a network namespace of its own and gives the test's thread one of its own, joined by a veth pair
 // it routes each far address by the send's mark, its pinned source and its pinned interface into a table whose route locks the path at lockedPathMTU
 // and it returns the far end and the test's end of the pair
@@ -568,6 +718,10 @@ func (f farEnd) reassembled() (ipv4, ipv6 uint64, err error) {
 // it locks its thread and never unlocks it, and the runtime retires the thread with the goroutine
 // nothing else runs in the namespace, which lives on in the listeners' sockets
 func openFarEnd(near, peers int, addresses []netip.Prefix) farEnd {
+	return openFarEndOnPort(near, peers, addresses, 0)
+}
+
+func openFarEndOnPort(near, peers int, addresses []netip.Prefix, port int) farEnd {
 	runtime.LockOSThread()
 	if err := netnstest.EnterEmptyNetwork(); err != nil {
 		return farEnd{err: err}
@@ -593,7 +747,7 @@ func openFarEnd(near, peers int, addresses []netip.Prefix) farEnd {
 	var end farEnd
 	for _, network := range []string{"udp4", "udp6"} {
 		for range peers {
-			listener, err := net.ListenUDP(network, &net.UDPAddr{})
+			listener, err := net.ListenUDP(network, &net.UDPAddr{Port: port})
 			if err != nil {
 				end.close()
 				return farEnd{err: fmt.Errorf("listen on the far end: %w", err)}
@@ -676,6 +830,11 @@ func (n routeNetlink) configure(index int, addresses []netip.Prefix) error {
 		}
 	}
 	return n.request(unix.RTM_NEWLINK, 0, linkMessage(index, unix.IFF_UP))
+}
+
+func (n routeNetlink) rename(index int, name string) error {
+	body := slices.Concat(linkMessage(index, 0), attribute(unix.IFLA_IFNAME, cString(name)))
+	return n.request(unix.RTM_NEWLINK, 0, body)
 }
 
 // lockPathMTU routes to an address over link index in table with a path MTU that path MTU discovery cannot change
