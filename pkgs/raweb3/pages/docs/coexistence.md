@@ -4,7 +4,7 @@
 title: "Sharing a host"
 description: "Sharing a host with other routing daemons, firewalls and VPNs."
 created: 2026-09-12
-updated: 2026-12-03
+updated: 2026-12-04
 order: 110
 ---
 
@@ -365,9 +365,11 @@ rest, keep the chain's IPv4 check off that traffic.
 
 Under `cap.exit.fallback = "none"`
 [the kill switch](routing.md#the-kill-switch-on-linux) adds 5445 and 5450 to the
-second block and writes the chains `fallback` and `output` in the table
-`inet ranet3`, which filter at `postrouting` and at `output` at priority
-2147483646, over the reach that page gives.
+second block and writes three chains in `inet ranet3`. At priority 2147483646,
+`fallback` filters at `postrouting`, `output` at `output` and `routed` at
+`forward`. The routed chain checks forwarded packets before postrouting source
+translation, so later masquerade cannot pass a packet from an own prefix on an
+unlisted link to a public destination.
 
 - **A firewall's author.** A chain at 2147483647 at postrouting sees only what
   the switch passed and can drop or count, since a filter chain
@@ -893,7 +895,7 @@ holds [the source guard](exit-nodes.md#the-nftables-chains) in
 | Writer                                                                                     | Chains                                                                                                                                                                | Sets and objects                                                                                                                                                                                                  |
 | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | [the antispoof filter](antispoof.md#where-it-runs), on every node                          | `entry`, filter at postrouting, priority 110, and with `overlay` `antispoof`, filter at prerouting, priority -300                                                     | the interval sets `carved4`, `carved6`, `owned4`, `owned6`, `none4` and `none6`                                                                                                                                   |
-| [the kill switch](routing.md#the-kill-switch-on-linux), under `cap.exit.fallback = "none"` | `fallback`, filter at postrouting, and `output`, filter at output, both at priority 2147483646                                                                        | the sets `forwarded`, `lan4`, `lan6`, `self4`, `self6`, `tcpports` and `udpports`                                                                                                                                 |
+| [the kill switch](routing.md#the-kill-switch-on-linux), under `cap.exit.fallback = "none"` | `fallback`, filter at postrouting, `output`, filter at output, and `routed`, filter at forward, all at priority 2147483646                                            | the nine sets `forwarded`, `from4`, `from6`, `lan4`, `lan6`, `self4`, `self6`, `tcpports` and `udpports`                                                                                                          |
 | [the translator](exit-nodes.md#the-nftables-chains), under `cap.egress`                    | `postrouting`, nat at postrouting, priority 99, `forward`, filter at forward, priority 0, the regular chain `forward6`, which `forward`'s first line sends IPv6 on to | for each family it translates the set `flows4` or `flows6`, the interval set `untranslated4` or `untranslated6` and 3 timeout objects, `udp4`, `tcp4` and `icmp4` in IPv4, and `udp6`, `tcp6` and `icmp6` in IPv6 |
 
 Each writer reads back, rewrites and deletes only what its names give, beyond
