@@ -6,6 +6,7 @@ package kernel
 import (
 	"context"
 	"log/slog"
+	"net/netip"
 	"slices"
 	"sync"
 	"testing"
@@ -267,6 +268,101 @@ func TestStoppedTranslatorHoldsItsStoppedRulesUntilItIsStartedAgain(t *testing.T
 	before = passes()
 	tr.SetEnabled(true)
 	await("the start", before, func() bool { return slices.Equal(be.specs(), running) && len(tr.Announce()) == 1 })
+}
+
+// a changed table withdraws its advertised default before readiness goes away
+// a failed repair cannot advertise it again until a later pass is ready
+func TestChangedTableWithdrawsBeforeReportingUnready(t *testing.T) {
+	bus := events.New()
+	be := &fakeBackend{changed: make(chan struct{}, 1)}
+	announced := make(chan []netip.Prefix, 4)
+	unready := make(chan []netip.Prefix, 1)
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	var tr *Translator
+	rt := Runtime{
+		Events: bus,
+		Ready: func(v4, v6, _ bool) {
+			if !v4 && !v6 {
+				unready <- tr.Announce()
+				<-resume
+			}
+		},
+		Republish: func() { announced <- tr.Announce() },
+	}
+	tr = translator(t, egress.Egress{Advertise: prefixes(t, "0.0.0.0/0"), Sweep: schema.Duration(lateSweep)}, rt, be)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- tr.Run(ctx) }()
+	t.Cleanup(func() {
+		release()
+		cancel()
+		<-done
+	})
+	select {
+	case got := <-announced:
+		if len(got) != 1 {
+			t.Fatalf("the first pass announced %v, want the default", got)
+		}
+	case <-time.After(PassWait):
+		t.Fatal("the first pass did not announce the default")
+	}
+
+	be.mu.Lock()
+	be.held = nil
+	be.failApply = true
+	be.mu.Unlock()
+	be.changed <- struct{}{}
+	select {
+	case got := <-unready:
+		if len(got) != 0 {
+			t.Errorf("the exit reported unready while still announcing %v", got)
+		}
+	case <-time.After(PassWait):
+		t.Fatal("the changed table did not report unready")
+	}
+	select {
+	case got := <-announced:
+		if len(got) != 0 {
+			t.Errorf("the changed table republished %v, want a withdrawal", got)
+		}
+	default:
+		t.Error("the changed table did not withdraw before reporting unready")
+	}
+
+	release()
+	for deadline := time.Now().Add(PassWait); ; time.Sleep(passPoll) {
+		passes := bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "egress.pass" }, 0)
+		if len(passes) >= 2 {
+			if passes[1].Attrs["trigger"] != "changed" || passes[1].Attrs["err"] == "" {
+				t.Fatalf("the repair pass was %+v, want a failed changed pass", passes[1])
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the changed table did not run its repair pass")
+		}
+	}
+	if got := tr.Announce(); len(got) != 0 {
+		t.Errorf("the failed repair announced %v", got)
+	}
+	select {
+	case got := <-announced:
+		t.Errorf("the failed repair republished %v", got)
+	default:
+	}
+	be.mu.Lock()
+	be.failApply = false
+	be.mu.Unlock()
+	be.changed <- struct{}{}
+	select {
+	case got := <-announced:
+		if !slices.Equal(got, []netip.Prefix{netip.MustParsePrefix("0.0.0.0/0")}) {
+			t.Errorf("the repaired table announced %v, want the default", got)
+		}
+	case <-time.After(PassWait):
+		t.Fatal("the repaired table did not reannounce the default")
+	}
 }
 
 // a start whose pass a sweep ran before its wake was read still ends the record of the last stop

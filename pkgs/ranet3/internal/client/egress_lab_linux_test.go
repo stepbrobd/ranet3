@@ -652,11 +652,9 @@ func TestSetEgressReadyMovesTheMeshBeforeTheAnnouncement(t *testing.T) {
 }
 
 // egress through an advertised default waits on the exit's Ready as well as
-// on its announcement: a family Ready takes away stops before the
-// announcement is rebuilt, though Announce still answers it, as after another
-// writer's change until the exit's next pass, and a family Announce leaves out
-// stops though Ready holds it, the mesh's word read by what the exit writes to
-// the device the mesh writes to
+// on its announcement. When Ready becomes false, egress stops even if
+// Announce still answers that family. Omitting a ready family's announcement
+// stops egress through its prefix too.
 func TestAdvertisedEgressWaitsOnReadyAndTheAnnouncement(t *testing.T) {
 	both := []netip.Prefix{labDefaults[4], labDefaults[6]}
 	c, _, _, _ := reloadOf(t, func(cfg *config.Config) {

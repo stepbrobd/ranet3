@@ -157,10 +157,12 @@ func (s *Shell) setReady(r Readiness, level slog.Level) {
 		slog.String("reason", s.unready), slog.String("skipped", r.Skipped))
 }
 
-// SetUnready records both families not ready for why, with nothing skipped. It
-// is a judgment and takes the first pass as SetReady does, so an exit that is
-// stopped does not call it.
-func (s *Shell) SetUnready(why string) { s.SetReady(Readiness{Why4: why, Why6: why}) }
+// SetUnready withdraws the announcement before reporting both families not
+// ready, so a Ready hook cannot republish the old prefixes
+func (s *Shell) SetUnready(why string) {
+	s.Publish(nil)
+	s.SetReady(Readiness{Why4: why, Why6: why})
+}
 
 // Unready is why the families not ready are not, as SetReady or Retract last
 // recorded
