@@ -231,6 +231,21 @@ func (tun *NativeTun) Read(slab []byte, packets []ReadPacket) (int, error) {
 		if n < 4 {
 			return 0, cmp.Or(err, ErrInvalidFrame)
 		}
+		if n == 4 || buf[0] != 0 || buf[1] != 0 || buf[2] != 0 {
+			return 0, ErrInvalidFrame
+		}
+		switch buf[4] >> 4 {
+		case 4:
+			if buf[3] != unix.AF_INET {
+				return 0, ErrInvalidFrame
+			}
+		case 6:
+			if buf[3] != unix.AF_INET6 {
+				return 0, ErrInvalidFrame
+			}
+		default:
+			return 0, ErrInvalidFrame
+		}
 		packets[0].Offset = ReadPacketSpacing
 		packets[0].Size = n - 4
 		return 1, err
