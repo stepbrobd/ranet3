@@ -47,6 +47,10 @@ func Darwin(interfaceOf func(netip.Addr) (index int, generation uint64), held fu
 			}
 			return held(address, link)
 		},
+		selectionGeneration: func(address netip.Addr) uint64 {
+			_, generation := interfaceOf(address)
+			return generation
+		},
 		Raw:         raw,
 		hostSockets: xnuHostSockets(),
 	}

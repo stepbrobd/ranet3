@@ -62,6 +62,9 @@ type Platform struct {
 	// sends from: on link itself where the platform sends from no other
 	// link's, and on any of its links where it does or link is empty
 	Held func(address netip.Addr, link string) bool
+	// selectionGeneration names the route snapshot used by Route, when the
+	// platform's selection can change independently of Held
+	selectionGeneration func(netip.Addr) uint64
 	// Raw is the raw ICMP socket the leaves' own errors are sent to a server
 	// through, nil where the process may open none
 	Raw Raw
@@ -466,43 +469,63 @@ func (x *Exit) pass() {
 // carried, since an unknown route is not a known absence, so the family
 // withdraws the egress SIDs while it is not ready.
 func (x *Exit) readiness(family uint8) (ready, routed bool, why string) {
-	type read struct {
-		prefix netip.Prefix
-		link   string
-	}
-	var reads []read
-	for _, prefix := range x.cfg.ReadPrefixes(family) {
-		failed := ""
-		address, _ := egress.ReadAddress(prefix)
-		if link, found, err := x.rt.Platform.Route(address); err != nil {
-			routed = true
-			failed = "the route lookup of " + address.String() + " for " + prefix.String() + " failed: " + err.Error()
-		} else if !found {
-			failed = "no link outside the mesh reaches " + address.String() + " for " + prefix.String()
-		} else {
-			routed = true
-			reads = append(reads, read{prefix, link.Name})
+retry:
+	for range 2 {
+		type read struct {
+			prefix     netip.Prefix
+			address    netip.Addr
+			link       string
+			generation uint64
 		}
-		if why == "" {
-			why = failed
-		}
-	}
-	if why != "" {
-		return false, routed, why
-	}
-	for _, class := range x.cfg.Classes(family) {
-		named := class.To.Addr
-		if !named.IsValid() {
-			continue
-		}
-		if !x.rt.Platform.Held(named, "") {
-			return false, routed, "this host does not hold " + named.String() + ", an address cap.egress translate names"
-		}
-		for _, r := range reads {
-			if !x.rt.Platform.Held(named, r.link) {
-				return false, routed, "this host does not hold " + named.String() + ", an address cap.egress translate names, on " + r.link + ", the link this host reaches " + r.prefix.String() + " by"
+		var reads []read
+		routed, why = false, ""
+		for _, prefix := range x.cfg.ReadPrefixes(family) {
+			failed := ""
+			address, _ := egress.ReadAddress(prefix)
+			var generation uint64
+			if x.rt.Platform.selectionGeneration != nil {
+				generation = x.rt.Platform.selectionGeneration(address)
+			}
+			link, found, err := x.rt.Platform.Route(address)
+			if x.rt.Platform.selectionGeneration != nil && x.rt.Platform.selectionGeneration(address) != generation {
+				continue retry
+			}
+			if err != nil {
+				routed = true
+				failed = "the route lookup of " + address.String() + " for " + prefix.String() + " failed: " + err.Error()
+			} else if !found {
+				failed = "no link outside the mesh reaches " + address.String() + " for " + prefix.String()
+			} else {
+				routed = true
+				reads = append(reads, read{prefix, address, link.Name, generation})
+			}
+			if why == "" {
+				why = failed
 			}
 		}
+		if why != "" {
+			return false, routed, why
+		}
+		for _, class := range x.cfg.Classes(family) {
+			named := class.To.Addr
+			if !named.IsValid() {
+				continue
+			}
+			if !x.rt.Platform.Held(named, "") {
+				return false, routed, "this host does not hold " + named.String() + ", an address cap.egress translate names"
+			}
+			for _, r := range reads {
+				if !x.rt.Platform.Held(named, r.link) {
+					return false, routed, "this host does not hold " + named.String() + ", an address cap.egress translate names, on " + r.link + ", the link this host reaches " + r.prefix.String() + " by"
+				}
+			}
+		}
+		for _, r := range reads {
+			if x.rt.Platform.selectionGeneration != nil && x.rt.Platform.selectionGeneration(r.address) != r.generation {
+				continue retry
+			}
+		}
+		return true, routed, ""
 	}
-	return true, routed, ""
+	return false, true, "the underlay selection changed during readiness"
 }
