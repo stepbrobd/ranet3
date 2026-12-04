@@ -6,6 +6,7 @@
 package netstack
 
 import (
+	"encoding/binary"
 	"net/netip"
 	"testing"
 
@@ -206,4 +207,29 @@ func TestTUNReadCarriedPacketMeetsExactlyTheChecksItMeetsReadItself(t *testing.T
 			}
 		}
 	})
+}
+
+func TestTUNReadDropsMalformedCarriedIPv4(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		damage func([]byte)
+	}{
+		{"version_zero", func(inner []byte) { inner[0] = 0x05 }},
+		{"ihl_below_five", func(inner []byte) { inner[0] = 0x44 }},
+		{"total_length_past_buffer", func(inner []byte) {
+			binary.BigEndian.PutUint16(inner[2:4], uint16(len(inner)+1))
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m, _ := carriedLeaf(t)
+			read := encapsulated(transitOwn[6], edgeOtherSID, udpPacket(transitOwn[4], transitFar[4], 100, false))
+			c.damage(read[40:])
+			if went := classifiedTo(m, read)[0]; went != nil {
+				t.Errorf("malformed carried IPv4 packet forwarded to %s", went.ID)
+			}
+			if got := m.TransitCounters(); got != (TransitCounters{Invalid: 1}) {
+				t.Errorf("malformed carried IPv4 packet counted %+v, want one invalid drop", got)
+			}
+		})
+	}
 }
