@@ -347,3 +347,35 @@ func TestHoldsAreCutAroundTheirLiveRoutesWithinTheBudget(t *testing.T) {
 		}
 	})
 }
+
+// Splitting at a zero key and then at one of its halves must leave every
+// address of the original tun routes covered, including full-length routes
+func TestCutAroundKeepsTheFinalTunRouteUnion(t *testing.T) {
+	pbt.Check(t, func(ht *hegel.T) {
+		for _, depth := range []int{0, 1, -1} {
+			var routes []Route
+			var keys []netip.Prefix
+			for _, zero := range []netip.Addr{netip.IPv4Unspecified(), netip.IPv6Unspecified()} {
+				address := hegel.Draw(ht, hegel.IPAddresses().IPv4())
+				if zero.Is6() {
+					address = hegel.Draw(ht, hegel.IPAddresses().IPv6())
+				}
+				bits := depth
+				if bits < 0 {
+					bits = zero.BitLen()
+				}
+				routes = append(routes, Route{Destination: netip.PrefixFrom(address, bits).Masked()})
+				keys = append(keys, netip.PrefixFrom(zero, 0), netip.PrefixFrom(zero, 1))
+				bits = hegel.Draw(ht, pbt.Spanning(0, zero.BitLen()))
+				routes = append(routes, Route{Destination: netip.PrefixFrom(address, bits).Masked()})
+				keys = append(keys, netip.PrefixFrom(address, bits).Masked(), netip.PrefixFrom(address, zero.BitLen()))
+			}
+			got, _ := cutAround(routes, keys, nil, nil, func(Route) bool { return false }, hostTable{}, func(rs []Route) ([]Route, []Hole) {
+				return rs, nil
+			})
+			if !sameRouteUnion(got, routes) {
+				ht.Fatalf("the final tun routes %v cover %v, want %v from %v at keys %v", got, routeUnion(got), routeUnion(routes), routes, keys)
+			}
+		}
+	})
+}

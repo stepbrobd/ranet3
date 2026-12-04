@@ -10,6 +10,7 @@ import (
 	"maps"
 	"math/big"
 	"net/netip"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -96,6 +97,43 @@ func modelLast(prefix netip.Prefix) netip.Addr {
 	last := new(big.Int).Add(first, span.Sub(span, big.NewInt(1))).FillBytes(make([]byte, prefix.Addr().BitLen()/8))
 	address, _ := netip.AddrFromSlice(last)
 	return address
+}
+
+type addressRun struct {
+	first, last *big.Int
+}
+
+// routeUnion merges each family's address ranges without using prefix operations
+func routeUnion(routes []Route) [2][]addressRun {
+	var runs [2][]addressRun
+	for _, route := range routes {
+		prefix := route.Destination.Masked()
+		family := 0
+		if prefix.Addr().Is6() {
+			family = 1
+		}
+		first := new(big.Int).SetBytes(prefix.Addr().AsSlice())
+		last := new(big.Int).Lsh(big.NewInt(1), uint(prefix.Addr().BitLen()-prefix.Bits()))
+		last.Add(last, first).Sub(last, big.NewInt(1))
+		runs[family] = append(runs[family], addressRun{first, last})
+	}
+	for family := range runs {
+		slices.SortFunc(runs[family], func(a, b addressRun) int { return a.first.Cmp(b.first) })
+		merged := runs[family][:0]
+		for _, run := range runs[family] {
+			if len(merged) == 0 || run.first.Cmp(new(big.Int).Add(merged[len(merged)-1].last, big.NewInt(1))) > 0 {
+				merged = append(merged, run)
+			} else if run.last.Cmp(merged[len(merged)-1].last) > 0 {
+				merged[len(merged)-1].last = run.last
+			}
+		}
+		runs[family] = merged
+	}
+	return runs
+}
+
+func sameRouteUnion(a, b []Route) bool {
+	return reflect.DeepEqual(routeUnion(a), routeUnion(b))
 }
 
 // holds reports each address of inner lying in outer, both masked: its first and its last
