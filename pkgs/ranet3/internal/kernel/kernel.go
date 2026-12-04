@@ -1779,7 +1779,7 @@ func (r *Reconciler) reconcile() (err error) {
 	}
 	// a pass missing a rule or a hold would find its own fault, which err reports
 	if err == nil {
-		r.lookUp()
+		err = r.lookUp()
 	}
 	if err == nil {
 		err = r.observeSourced(sourcedDesired)

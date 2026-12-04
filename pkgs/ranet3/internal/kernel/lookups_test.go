@@ -168,8 +168,8 @@ func TestPassAsksEveryLiveEndpointUnderTheMark(t *testing.T) {
 	sends := bareSends(addr("2001:db8:a::7"), addr("203.0.113.70"), addr("198.51.100.7"), addr("2001:db8:a::7"), addr("203.0.113.70"))
 	bus := events.New()
 	reconciler, _, look := lookingHarness(t, Table{}, Runtime{Sends: func() []Send { return sends }, Events: bus})
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with taken underlay lookups reported success")
 	}
 	var want []RouteRead
 	for _, endpoint := range []string{"198.51.100.7", "203.0.113.70", "2001:db8:a::7"} {
@@ -183,8 +183,8 @@ func TestPassAsksEveryLiveEndpointUnderTheMark(t *testing.T) {
 	}
 
 	sends = bareSends(addr("198.51.100.7"), addr("2001:db8:a::7"))
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with taken underlay lookups reported success")
 	}
 	if got := reconciler.Stats().Lookups; len(got) != 2 {
 		t.Errorf("with 2 endpoints live the pass published %+v", got)
@@ -240,8 +240,8 @@ func TestPinnedSendIsAskedWithItsSourceAndInterface(t *testing.T) {
 		}
 		return answer
 	}
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with taken underlay lookups reported success")
 	}
 	want := []RouteRead{
 		{Destination: bare.Destination, Mark: schema.UnderlayMark},
@@ -269,8 +269,8 @@ func TestSendsToOneAddressAreAskedOncePerPin(t *testing.T) {
 	first := Send{Destination: addr("2001:db8:400::7"), Source: addr("2001:db8:a::10"), Interface: 2}
 	second := Send{Destination: addr("2001:db8:400::7"), Source: addr("2001:db8:b::10"), Interface: 3}
 	reconciler, _, look := lookingHarness(t, Table{}, Runtime{Sends: func() []Send { return []Send{second, first, second, first} }})
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with taken underlay lookups reported success")
 	}
 	want := []RouteRead{
 		{Source: first.Source, Destination: first.Destination, OIF: 2, Mark: schema.UnderlayMark},
@@ -294,8 +294,8 @@ func TestSendsOfOneSourceAreAskedOncePerInterface(t *testing.T) {
 	bus := events.New()
 	reconciler, _, look := lookingHarness(t, Table{}, Runtime{Sends: func() []Send { return sends }, Events: bus})
 	look.answer = func(RouteRead) BatchAnswer { return answeredBy(300, "ranet0") }
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with taken underlay lookups reported success")
 	}
 	want := []RouteRead{
 		{Source: first.Source, Destination: first.Destination, OIF: 2, Mark: schema.UnderlayMark},
@@ -305,8 +305,8 @@ func TestSendsOfOneSourceAreAskedOncePerInterface(t *testing.T) {
 		t.Fatalf("the pass asked %v, want %v", look.asked, want)
 	}
 	sends = []Send{second}
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with taken underlay lookups reported success")
 	}
 	reported := []string{"2001:db8:400::7 2001:db8:a::10 2 true", "2001:db8:400::7 2001:db8:a::10 3 true", "2001:db8:400::7 2001:db8:a::10 2 false"}
 	if got := takenEvents(bus); !slices.Equal(got, reported) {
@@ -321,8 +321,8 @@ func TestSendsOfOneLookupAreAskedAsItsPairs(t *testing.T) {
 	pair := shared
 	pair.Pair = true
 	reconciler, _, look := lookingHarness(t, Table{}, Runtime{Sends: func() []Send { return []Send{shared, pair, shared} }})
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with taken underlay lookups reported success")
 	}
 	want := []RouteRead{{Source: shared.Source, Destination: shared.Destination, OIF: 2, Pair: true, Mark: schema.UnderlayMark}}
 	if len(look.asked) != 1 || !slices.Equal(look.asked[0], want) {
@@ -347,8 +347,8 @@ func TestSendWhosePinFellBackIsAnotherLookup(t *testing.T) {
 		}
 		return answeredBy(uint32(schema.TableMain), "eth0")
 	}
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with taken underlay lookups reported success")
 	}
 	sends = []Send{{Destination: pinned.Destination}}
 	if err := reconciler.reconcile(); err != nil {
@@ -399,8 +399,8 @@ func TestEveryEndpointWhoseMarkedLookupLeavesThroughTheTunIsTaken(t *testing.T) 
 				table.Set(netip.Prefix{}, prefix(entry), nil)
 			}
 			look.answer = func(read RouteRead) BatchAnswer { return test.answers[slices.Index(endpoints, read.Destination)] }
-			if err := reconciler.reconcile(); err != nil {
-				t.Fatal(err)
+			if err := reconciler.reconcile(); err == nil {
+				t.Fatal("the pass with taken underlay lookups reported success")
 			}
 			lookups := reconciler.Stats().Lookups
 			if len(lookups) != len(endpoints) {
@@ -432,12 +432,12 @@ func TestMovedEndpointIsReportedByItsAddress(t *testing.T) {
 	endpoint := addr("203.0.113.70")
 	bus := events.New()
 	reconciler, _, _ := lookingHarness(t, Table{}, Runtime{Sends: func() []Send { return bareSends(endpoint) }, Events: bus})
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with a taken underlay lookup reported success")
 	}
 	endpoint = addr("203.0.113.71")
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with a taken underlay lookup reported success")
 	}
 	var got []string
 	for _, event := range bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "kernel.taken" }, 0) {
@@ -460,8 +460,10 @@ func TestTakenLookupIsReportedOncePerChange(t *testing.T) {
 		refused(syscall.EHOSTUNREACH), refused(syscall.EHOSTUNREACH),
 	} {
 		look.answer = func(RouteRead) BatchAnswer { return answer }
-		if err := reconciler.reconcile(); err != nil {
-			t.Fatal(err)
+		err := reconciler.reconcile()
+		taken := answer.Route.Table == 51820 || answer.Route.Table == 52
+		if (err != nil) != taken || (reconciler.Stats().Err != "") != taken {
+			t.Fatalf("answer %+v: pass error %v and recorded error %q, want taken %v", answer, err, reconciler.Stats().Err, taken)
 		}
 	}
 	var got []string
@@ -484,8 +486,8 @@ func TestFailedPassAsksNothingAndKeepsTheLastAnswers(t *testing.T) {
 	bus := events.New()
 	reconciler, _, look := lookingHarness(t, Table{}, Runtime{Overlay: prefixes(prefix("192.0.2.0/24")), Events: bus})
 	look.answer = func(RouteRead) BatchAnswer { return answeredBy(51820, "wg0") }
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with a taken overlay lookup reported success")
 	}
 	before := reconciler.Stats().Lookups
 	rule := (*reconciler.derived.Load())[0]
@@ -514,22 +516,22 @@ func TestFailedBatchKeepsTheLastAnswersAndWarnsOnce(t *testing.T) {
 	logs := captureKernelLogs(t)
 	reconciler, _, look := lookingHarness(t, Table{}, Runtime{Overlay: prefixes(prefix("192.0.2.0/24"))})
 	look.answer = func(RouteRead) BatchAnswer { return answeredBy(51820, "wg0") }
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with a taken overlay lookup reported success")
 	}
 	before := reconciler.Stats().Lookups
 	look.err = errors.New("netlink says no")
 	for range 3 {
-		if err := reconciler.reconcile(); err != nil {
-			t.Fatal(err)
+		if err := reconciler.reconcile(); !errors.Is(err, look.err) {
+			t.Fatalf("failed lookup batch: got %v, want %v", err, look.err)
 		}
 		if got := reconciler.Stats().Lookups; !slices.Equal(got, before) || len(got) != 1 || !got[0].Taken {
 			t.Fatalf("a pass whose batch failed published %+v, want the last answers %+v", got, before)
 		}
 	}
 	look.err = nil
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with a taken overlay lookup reported success")
 	}
 	for _, msg := range []string{
 		"kernel could not ask where its overlay and underlay lookups end",
@@ -541,12 +543,48 @@ func TestFailedBatchKeepsTheLastAnswersAndWarnsOnce(t *testing.T) {
 	}
 }
 
+// a failed batch keeps the last answer as history, while its pass is not ready,
+// and a later clean answer replaces it and clears the error
+func TestLookupFailureKeepsHistoryUntilCleanPass(t *testing.T) {
+	reconciler, _, look := lookingHarness(t, Table{}, Runtime{Overlay: prefixes(prefix("192.0.2.0/24"))})
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if got := reconciler.Stats().Err; got != "" {
+		t.Fatalf("clean lookup recorded error %q", got)
+	}
+	look.answer = func(RouteRead) BatchAnswer { return answeredBy(51820, "wg0") }
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("taken lookup reported success")
+	}
+	taken := slices.Clone(reconciler.Stats().Lookups)
+	if len(taken) != 1 || !taken[0].Taken || reconciler.Stats().Err == "" {
+		t.Fatalf("taken lookup recorded %+v", reconciler.Stats())
+	}
+	batchErr := errors.New("batch failed")
+	look.err = batchErr
+	if err := reconciler.reconcile(); !errors.Is(err, batchErr) {
+		t.Fatalf("failed batch returned %v, want %v", err, batchErr)
+	}
+	if got := reconciler.Stats(); got.Err == "" || !slices.Equal(got.Lookups, taken) {
+		t.Fatalf("failed batch recorded %+v, want error and last answers %+v", got, taken)
+	}
+	look.err = nil
+	look.answer = func(RouteRead) BatchAnswer { return answeredBy(200, "ranet0") }
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if got := reconciler.Stats(); got.Err != "" || len(got.Lookups) != 1 || got.Lookups[0].Taken {
+		t.Fatalf("clean lookup recorded %+v, want ready and not taken", got)
+	}
+}
+
 // a stop reports nothing taken
 func TestWithdrawalClearsTheLookups(t *testing.T) {
 	reconciler, _, look := lookingHarness(t, Table{}, Runtime{Overlay: prefixes(prefix("192.0.2.0/24"))})
 	look.answer = func(RouteRead) BatchAnswer { return answeredBy(51820, "wg0") }
-	if err := reconciler.reconcile(); err != nil {
-		t.Fatal(err)
+	if err := reconciler.reconcile(); err == nil {
+		t.Fatal("the pass with a taken overlay lookup reported success")
 	}
 	if got := reconciler.Stats().Lookups; len(got) != 1 || !got[0].Taken {
 		t.Fatalf("the pass published %+v, want the hold taken, so this proves nothing", got)

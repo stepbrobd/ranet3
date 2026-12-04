@@ -79,9 +79,9 @@ type fibLooker interface {
 	judge(prefix netip.Prefix, answer BatchAnswer) (string, bool)
 }
 
-func (r *Reconciler) lookUp() {
+func (r *Reconciler) lookUp() error {
 	if r.look == nil {
-		return
+		return nil
 	}
 	routed := r.fib != nil
 	var asked []Lookup
@@ -110,7 +110,7 @@ func (r *Reconciler) lookUp() {
 				slog.Warn("kernel could not ask where its overlay and underlay lookups end", "err", err)
 			}
 			r.lookFailed = true
-			return
+			return fmt.Errorf("kernel: lookups: %w", err)
 		}
 		if r.lookFailed {
 			slog.Info("kernel can ask where its overlay and underlay lookups end again")
@@ -128,6 +128,12 @@ func (r *Reconciler) lookUp() {
 		}
 	}
 	r.report(asked)
+	for _, lookup := range asked {
+		if lookup.Taken {
+			return fmt.Errorf("kernel: lookup of %s is taken by %s", lookup.Address, lookup.Answer)
+		}
+	}
+	return nil
 }
 
 func (r *Reconciler) report(asked []Lookup) {

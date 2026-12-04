@@ -42,6 +42,8 @@ const (
 	holdBird  = 12
 	// holdHelperReady names, in the crash helper's environment, the file it writes once its first pass took the down set
 	holdHelperReady = "RANET3_HOLD_LAB_READY"
+	holdHelperTaken = "RANET3_HOLD_LAB_TAKEN"
+	holdOwnAhead    = "own table at 1000 ahead of 5100"
 	// holdNeighborPort is the port the leaf's neighbor on the uplink listens on, and holdDialWait how long the leaf waits for its answer,
 	// which on a veth comes at once
 	holdNeighborPort = 42901
@@ -137,7 +139,7 @@ func holdForms() []holdForm {
 		{"uplink's own network covering the prefix", func(n netnstest.Netlink, family int) error {
 			return n.AddAddresses(rulesUplink, holdHost[family].uplinkCover)
 		}, [8]string{holdUplinkLink, holdTun, holdUplinkLink, holdUplinkLink, holdUplinkLink, holdUplinkLink, holdTun, holdUplinkLink}, 0},
-		{"own table at 1000 ahead of 5100", rule(1000), [8]string{holdAltTable, holdAltTable, holdAltTable, holdAltTable, holdAltTable, holdAltTable, holdAltTable, holdAltTable}, 2},
+		{holdOwnAhead, rule(1000), [8]string{holdAltTable, holdAltTable, holdAltTable, holdAltTable, holdAltTable, holdAltTable, holdAltTable, holdAltTable}, 2},
 		{"own table at 6000 behind ranet3's", rule(6000), [8]string{holdAltTable, holdTun, holdRefused, holdAltTable, holdAltTable, holdAltTable, holdTun, holdRefused}, 2},
 		{"own table at 32800 behind main", rule(32800), shorter(holdUplink), 2},
 		{"BIRD's leaf route in main", route(leaf, main, zero, holdBird), operator, 2},
@@ -528,7 +530,8 @@ func TestNodeGoingDownHoldsTheOverlayAgainstEachOperatorRoute(t *testing.T) {
 			d.stop()
 
 			ready := filepath.Join(t.TempDir(), "ready")
-			kill := startExitHelper(t, leaf, "TestNodeGoingDownHoldsTheOverlayCrashHelper", holdHelperReady+"="+ready)
+			kill := startExitHelper(t, leaf, "TestNodeGoingDownHoldsTheOverlayCrashHelper",
+				holdHelperReady+"="+ready, fmt.Sprintf("%s=%t", holdHelperTaken, form.name == holdOwnAhead))
 			waitFor(t, convergeBudget, "the crash helper's first pass to take the down set", func() bool {
 				_, err := os.Stat(ready)
 				return err == nil
@@ -674,7 +677,21 @@ func TestNodeGoingDownHoldsTheOverlayCrashHelper(t *testing.T) {
 	d := startHoldDaemon(t, leaf, t.TempDir(), true)
 	waitFor(t, convergeBudget, "the first pass to take the down set", func() bool {
 		stats := d.routes.Stats()
-		return !stats.At.IsZero() && stats.Err == "" && stats.Held == 0
+		if stats.At.IsZero() || stats.Held != 0 {
+			return false
+		}
+		if os.Getenv(holdHelperTaken) != "true" {
+			return stats.Err == ""
+		}
+		if len(stats.Lookups) != 2 {
+			return false
+		}
+		for _, lookup := range stats.Lookups {
+			if !lookup.Taken || lookup.Answer != "table 300 dev "+holdAlt {
+				return false
+			}
+		}
+		return stats.Err == fmt.Sprintf("kernel: lookup of %s is taken by %s", stats.Lookups[0].Address, stats.Lookups[0].Answer)
 	})
 	if err := os.WriteFile(ready, nil, 0o600); err != nil {
 		t.Fatal(err)

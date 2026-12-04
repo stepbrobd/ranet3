@@ -697,10 +697,9 @@ func TestNetlinkLookupsReportAnotherProgramsRuleAhead(t *testing.T) {
 
 	pass := func(arm string) []string {
 		t.Helper()
-		if err := reconciler.reconcile(); err != nil {
-			t.Fatalf("%s: the pass failed: %v", arm, err)
-		}
-		lookups := reconciler.Stats().Lookups
+		err := reconciler.reconcile()
+		stats := reconciler.Stats()
+		lookups := stats.Lookups
 		t.Logf("%s: %+v", arm, lookups)
 		if len(lookups) != 2+len(sends) {
 			t.Errorf("%s: the pass asked %+v, want both holds and every live send", arm, lookups)
@@ -718,6 +717,10 @@ func TestNetlinkLookupsReportAnotherProgramsRuleAhead(t *testing.T) {
 				what += " oif " + lookup.Interface
 			}
 			taken = append(taken, what+" "+lookup.Answer)
+		}
+		failed := len(taken) > 0
+		if (err != nil) != failed || (stats.Err != "") != failed || err != nil && !strings.Contains(err.Error(), "kernel: lookup of ") {
+			t.Errorf("%s: pass error %v and recorded error %q, want taken %v", arm, err, stats.Err, failed)
 		}
 		return taken
 	}

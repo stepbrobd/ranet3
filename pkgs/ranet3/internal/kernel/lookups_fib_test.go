@@ -121,8 +121,8 @@ func TestFIBPlatformAsksTheOverlayAloneAndJudgesByRoute(t *testing.T) {
 		}, 0},
 	} {
 		k.answer = step.answer
-		if err := reconciler.reconcile(); err != nil {
-			t.Fatal(err)
+		if err := reconciler.reconcile(); (err != nil) != (step.taken != 0) {
+			t.Fatalf("%s: pass error %v, want taken %d", step.name, err, step.taken)
 		}
 		lookups := reconciler.Stats().Lookups
 		taken := 0
