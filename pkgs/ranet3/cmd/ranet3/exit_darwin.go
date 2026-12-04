@@ -8,6 +8,7 @@ package main
 import (
 	"errors"
 	"log/slog"
+	"math"
 
 	"ranet3.com/pkgs/ranet3/internal/client"
 	"ranet3.com/pkgs/ranet3/internal/config"
@@ -30,11 +31,7 @@ func newExit(cfg *config.Config, node *client.Client, bus *events.Bus) (egress.E
 	if selection == nil {
 		return nil, errors.New("egress: the userspace exit scopes its sockets by the underlay's selection, and this node's transport selects none")
 	}
-	host, err := userspace.HostMemory()
-	if err != nil {
-		return nil, err
-	}
-	limits, err := userspace.Within(userspace.Memory{GoLimit: node.GivenMemoryLimit(), Physical: host.Physical, Node: node.NodeHeap()}, userspace.Files())
+	limits, err := exitLimits(node.GivenMemoryLimit(), node.NodeHeap(), userspace.Files(), userspace.HostMemory)
 	if err != nil {
 		return nil, err
 	}
@@ -60,4 +57,16 @@ func newExit(cfg *config.Config, node *client.Client, bus *events.Bus) (egress.E
 		return nil, err
 	}
 	return exit, nil
+}
+
+func exitLimits(limit, node int64, files uint64, hostMemory func() (userspace.Memory, error)) (userspace.Limits, error) {
+	memory := userspace.Memory{GoLimit: limit, Node: node}
+	if limit <= 0 || limit == math.MaxInt64 {
+		host, err := hostMemory()
+		if err != nil {
+			return userspace.Limits{}, err
+		}
+		memory.Physical = host.Physical
+	}
+	return userspace.Within(memory, files)
 }
