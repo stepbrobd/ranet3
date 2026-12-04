@@ -6,10 +6,14 @@ package transport
 
 import (
 	"encoding/binary"
+	"errors"
 	"net"
 	"testing"
+	"time"
 
 	"golang.org/x/sys/unix"
+
+	"ranet3.com/pkgs/ranet3/internal/netnstest"
 )
 
 func TestUDPSourceEndpointOwnsAddress(t *testing.T) {
@@ -33,6 +37,67 @@ func TestUDPSourceEndpointOwnsAddress(t *testing.T) {
 		if endpoint.Port != 4500 || !endpoint.IP.Equal(want) || endpoint.Zone != zone {
 			t.Fatalf("saved IKE endpoint changed after receive-buffer reuse: %v", endpoint)
 		}
+	}
+}
+
+const socketCloseWait = time.Second
+
+func TestUDPReaderCloseInterruptsIdleRead(t *testing.T) {
+	netnstest.EnterEmpty(t)
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	raw, err := conn.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := receiveVector(1)
+	messages[0].Buffers[0] = make([]byte, readBufferSize)
+	reader := newUDPReader(raw, messages)
+	parked := make(chan struct{}, 1)
+	recv := reader.receive
+	reader.receive = func(fd uintptr) bool {
+		done := recv(fd)
+		if !done {
+			select {
+			case parked <- struct{}{}:
+			default:
+			}
+		}
+		return done
+	}
+	result := make(chan error, 1)
+	finished := make(chan struct{})
+	go func() {
+		_, err := reader.read()
+		result <- err
+		close(finished)
+	}()
+	t.Cleanup(func() {
+		_ = conn.Close()
+		select {
+		case <-finished:
+		case <-time.After(socketCloseWait):
+			t.Error("idle reader did not end during cleanup")
+		}
+	})
+	select {
+	case <-parked:
+	case <-time.After(socketCloseWait):
+		t.Fatal("the idle reader did not enter recvmmsg")
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-result:
+		if !errors.Is(err, net.ErrClosed) {
+			t.Errorf("read after close returned %v, want net.ErrClosed", err)
+		}
+	case <-time.After(socketCloseWait):
+		t.Fatal("closing the socket did not wake the idle read")
 	}
 }
 
