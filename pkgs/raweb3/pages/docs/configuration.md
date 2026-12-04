@@ -5,7 +5,7 @@
 title: "Configuration"
 description: "The configuration file: the node, its links, and the capabilities it turns on."
 created: 2026-08-17
-updated: 2026-12-02
+updated: 2026-12-04
 order: 30
 ---
 
@@ -218,6 +218,11 @@ what the larger blocks do.
 `node` names this node as `organization/name`: the organization and common name
 the trust document holds it under. The node's endpoints are its `link.endpoints`
 entries, so `node` written as an endpoint is refused.
+
+The organization and common name each take 1 to 64 characters. An endpoint
+serial takes 1 to 64 PrintableString characters. Values outside these bounds
+are refused when the configuration loads. The same bounds apply to the
+[trust document](trust.md#node).
 
 A `dial.to` entry names a peer the same way. `organization/name:serial` names 1
 endpoint of a peer and dials that endpoint alone. A node name dials the first

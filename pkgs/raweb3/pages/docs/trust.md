@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-03
+updated: 2026-12-04
 order: 38
 ---
 
@@ -129,6 +129,10 @@ initiator claiming its own node even when the key is shared. The `ranet3 status`
 output counts every node record whose key appears in more than 1 record. A node
 without a key cannot authenticate. A node's full name follows
 [configuration](configuration.md#names).
+
+The organization and common name each take 1 to 64 characters. An endpoint
+serial takes 1 to 64 PrintableString characters. Values outside these bounds
+are refused when the trust document loads.
 
 ### Endpoint
 
