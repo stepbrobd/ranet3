@@ -126,9 +126,13 @@ func (p *netlinkPlatform) Rules() ([]Rule, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kernel: dump rules: %w", err)
 	}
+	decoded, err := decodeRuleDump(replies)
+	if err != nil {
+		return nil, err
+	}
 	var out []Rule
-	for _, reply := range replies {
-		if rule, ok := p.decodeRule(reply); ok {
+	for _, held := range decoded {
+		if rule, ok := p.ownedRule(held); ok {
 			// Reserved sourced priorities are never ordinary rules, even
 			// after key removal: the ordinary decoder cannot distinguish
 			// their foreign unread-selector lookalikes for safe deletion.
@@ -151,11 +155,9 @@ func (p *netlinkPlatform) SourcedRules() ([]DumpedRule, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kernel: dump sourced rules: %w", err)
 	}
-	out := make([]DumpedRule, 0, len(replies))
-	for _, reply := range replies {
-		if rule, ok := decodeDumpedRule(reply); ok {
-			out = append(out, rule)
-		}
+	out, err := decodeRuleDump(replies)
+	if err != nil {
+		return nil, err
 	}
 	p.rememberSourcedPeers(out)
 	return out, nil
@@ -168,7 +170,14 @@ func (p *netlinkPlatform) SourcedRules() ([]DumpedRule, error) {
 // drops is never withdrawn.
 func (p *netlinkPlatform) decodeRule(message netlink.Message) (Rule, bool) {
 	held, ok := decodeDumpedRule(message)
-	if !ok || held.Protocol != p.table.Proto || held.Priority == 0 {
+	if !ok {
+		return Rule{}, false
+	}
+	return p.ownedRule(held)
+}
+
+func (p *netlinkPlatform) ownedRule(held DumpedRule) (Rule, bool) {
+	if held.Protocol != p.table.Proto || held.Priority == 0 {
 		return Rule{}, false
 	}
 	rule := Rule{

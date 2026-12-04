@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/unix"
@@ -18,6 +19,89 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/schema"
 )
+
+func TestInvalidFRAAddressRefused(t *testing.T) {
+	tests := []struct {
+		name   string
+		family byte
+		kind   uint16
+		bits   byte
+		value  []byte
+	}{
+		{"short destination", unix.AF_INET, unix.FRA_DST, 24, []byte{192, 0, 2}},
+		{"wrong destination family", unix.AF_INET, unix.FRA_DST, 24, make([]byte, 16)},
+		{"short source", unix.AF_INET6, unix.FRA_SRC, 32, make([]byte, 4)},
+		{"wrong source family", unix.AF_INET6, unix.FRA_SRC, 32, make([]byte, 3)},
+		{"destination prefix too long", unix.AF_INET, unix.FRA_DST, 33, []byte{192, 0, 2, 0}},
+		{"source prefix too long", unix.AF_INET6, unix.FRA_SRC, 129, make([]byte, 16)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body := make([]byte, sizeofFibRuleHdr)
+			body[0] = tt.family
+			if tt.kind == unix.FRA_DST {
+				body[1] = tt.bits
+			} else {
+				body[2] = tt.bits
+			}
+			body[7] = unix.FR_ACT_TO_TBL
+			body = netlink.PutAttr(body, tt.kind, tt.value)
+			if rule, ok := decodeDumpedRule(netlink.Message{Data: body}); ok {
+				t.Fatalf("malformed FRA address was read as %+v", rule)
+			}
+			valid := make([]byte, sizeofFibRuleHdr)
+			valid[0] = unix.AF_INET
+			rules, err := decodeRuleDump([]netlink.Message{{Data: valid}, {Data: body}})
+			name := "FRA_SRC"
+			if tt.kind == unix.FRA_DST {
+				name = "FRA_DST"
+			}
+			if err == nil || !strings.Contains(err.Error(), name) || rules != nil {
+				t.Fatalf("malformed %s returned rules %v and error %v", name, rules, err)
+			}
+		})
+	}
+}
+
+func TestRuleReadbacksRefuseInvalidFRAAddress(t *testing.T) {
+	plat, conn := writePlatform(t)
+	valid := plat.ruleMessage(Rule{Family: FamilyIPv4, Table: 200, Priority: 100})
+	for _, tc := range []struct {
+		name      string
+		rule      Rule
+		byteIndex int
+		bits      byte
+	}{
+		{"FRA_DST", Rule{Family: FamilyIPv4, To: schema.MustPrefix("192.0.2.0/24"), Table: 200, Priority: 101}, 1, 33},
+		{"FRA_SRC", Rule{Family: FamilyIPv6, From: schema.MustPrefix("2001:db8::/32"), Table: 201, Priority: prioritySourcedMain}, 2, 129},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			malformed := plat.ruleMessage(tc.rule)
+			malformed[tc.byteIndex] = tc.bits
+			conn.replies = []netlink.Message{
+				{Kind: unix.RTM_NEWRULE, Data: valid},
+				{Kind: unix.RTM_NEWRULE, Data: malformed},
+			}
+			for name, read := range map[string]func() (bool, error){
+				"Rules": func() (bool, error) {
+					rules, err := plat.Rules()
+					return rules == nil, err
+				},
+				"SourcedRules": func() (bool, error) {
+					rules, err := plat.SourcedRules()
+					return rules == nil, err
+				},
+			} {
+				t.Run(name, func(t *testing.T) {
+					empty, err := read()
+					if !empty || err == nil || !strings.Contains(err.Error(), "kernel: dump rules: invalid "+tc.name) {
+						t.Fatalf("mixed dump returned nil=%t, error=%v", empty, err)
+					}
+				})
+			}
+		})
+	}
+}
 
 // A dump reads every policy rule, whoever wrote it and whatever it does: the
 // kernel's own, the reconciler's, another writer's, one taking a packet to no

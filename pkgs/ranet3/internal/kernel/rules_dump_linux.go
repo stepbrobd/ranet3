@@ -29,9 +29,17 @@ func DumpRules() ([]DumpedRule, error) {
 	if err != nil {
 		return nil, fmt.Errorf("kernel: dump rules: %w", err)
 	}
+	return decodeRuleDump(replies)
+}
+
+func decodeRuleDump(replies []netlink.Message) ([]DumpedRule, error) {
 	out := make([]DumpedRule, 0, len(replies))
 	for _, reply := range replies {
-		if rule, ok := decodeDumpedRule(reply); ok {
+		rule, ok, err := decodeDumpedRuleChecked(reply)
+		if err != nil {
+			return nil, fmt.Errorf("kernel: dump rules: %w", err)
+		}
+		if ok {
 			out = append(out, rule)
 		}
 	}
@@ -45,10 +53,16 @@ const (
 )
 
 // decodeDumpedRule reads one rule of either family, whatever its owner and
-// action, and reports false for a message too short to be one
+// action, and reports false for a message too short to be one or a malformed
+// address selector
 func decodeDumpedRule(message netlink.Message) (DumpedRule, bool) {
+	rule, ok, _ := decodeDumpedRuleChecked(message)
+	return rule, ok
+}
+
+func decodeDumpedRuleChecked(message netlink.Message) (DumpedRule, bool, error) {
 	if len(message.Data) < sizeofFibRuleHdr {
-		return DumpedRule{}, false
+		return DumpedRule{}, false, nil
 	}
 	var rule DumpedRule
 	switch message.Data[0] {
@@ -57,9 +71,13 @@ func decodeDumpedRule(message netlink.Message) (DumpedRule, bool) {
 	case unix.AF_INET6:
 		rule.Family = FamilyIPv6
 	default:
-		return DumpedRule{}, false
+		return DumpedRule{}, false, nil
 	}
 	dstLen, srcLen := int(message.Data[1]), int(message.Data[2])
+	addressLen := 4
+	if rule.Family == FamilyIPv6 {
+		addressLen = 16
+	}
 	// the one byte table field, which FRA_TABLE overrides for a table past 255
 	rule.Table = uint32(message.Data[4])
 	rule.Action = actionName(message.Data[7])
@@ -89,13 +107,17 @@ func decodeDumpedRule(message netlink.Message) (DumpedRule, bool) {
 				}
 			}
 		case unix.FRA_DST:
-			if address, ok := addressFromBytes(value); ok {
-				rule.To = netip.PrefixFrom(address, dstLen)
+			if len(value) != addressLen || dstLen > addressLen*8 {
+				return DumpedRule{}, false, fmt.Errorf("invalid FRA_DST in %s rule", rule.Family)
 			}
+			address, _ := addressFromBytes(value)
+			rule.To = netip.PrefixFrom(address, dstLen)
 		case unix.FRA_SRC:
-			if address, ok := addressFromBytes(value); ok {
-				rule.From = netip.PrefixFrom(address, srcLen)
+			if len(value) != addressLen || srcLen > addressLen*8 {
+				return DumpedRule{}, false, fmt.Errorf("invalid FRA_SRC in %s rule", rule.Family)
 			}
+			address, _ := addressFromBytes(value)
+			rule.From = netip.PrefixFrom(address, srcLen)
 		case unix.FRA_IIFNAME:
 			rule.IIF = unix.ByteSliceToString(value)
 		case unix.FRA_OIFNAME:
@@ -128,7 +150,7 @@ func decodeDumpedRule(message netlink.Message) (DumpedRule, bool) {
 	if message.Data[3] != 0 {
 		rule.Unread |= SelectorDSCP
 	}
-	return rule, true
+	return rule, true, nil
 }
 
 // actionName is the action as `ip rule` spells it
