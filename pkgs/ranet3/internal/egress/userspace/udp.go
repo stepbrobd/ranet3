@@ -73,6 +73,8 @@ type udpRelay struct {
 	// drained is nil but in a test, which hands failed an answer of its own in
 	// place of whether the socket's queue held an error
 	drained func(queued bool) bool
+	// afterLeafErrorSelect pauses a test between choosing a mapping and sending
+	afterLeafErrorSelect func()
 
 	mu sync.RWMutex
 	// mappings holds each leaf address and port's mappings, one on each
@@ -1477,6 +1479,14 @@ func (u *udpRelay) leafError(raw []byte) {
 	var m *mapping
 	if ok {
 		m = toward(mappings, server)
+	}
+	if m != nil && u.afterLeafErrorSelect != nil {
+		u.afterLeafErrorSelect()
+	}
+	u.mu.RLock()
+	defer u.mu.RUnlock()
+	if m != nil && (u.withdrawn || toward(u.mappings[leaf], server) != m) {
+		m = nil
 	}
 	switch {
 	case m == nil:
