@@ -25,7 +25,7 @@ type Controller struct {
 	dropNext time.Duration
 	// count is the drops since the dropping state began, and lastCount the
 	// count it began with
-	count, lastCount uint32
+	count, lastCount uint64
 	dropping         bool
 }
 
@@ -65,7 +65,9 @@ func (c *Controller) Drop(now, sojourn time.Duration, left, mtu int) bool {
 		if now < c.dropNext {
 			return false
 		}
-		c.count++
+		if c.count != ^uint64(0) {
+			c.count++
+		}
 		c.dropNext = controlLaw(c.dropNext, c.count)
 		return true
 	}
@@ -98,6 +100,6 @@ func (c *Controller) Empty() bool {
 }
 
 // controlLaw is when the drop after the count-th is due, RFC 8289 section 5.6
-func controlLaw(t time.Duration, count uint32) time.Duration {
+func controlLaw(t time.Duration, count uint64) time.Duration {
 	return t + time.Duration(float64(Interval)/math.Sqrt(float64(count)))
 }

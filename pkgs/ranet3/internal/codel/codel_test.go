@@ -118,3 +118,27 @@ func TestCodelDropsNoPacketWithLessThanAnMTUBehindIt(t *testing.T) {
 		t.Errorf("dropped %t, dropping %t, with nothing behind the packet, want neither", dropped, c.Dropping())
 	}
 }
+
+func TestCodelCountCrosses32Bits(t *testing.T) {
+	c := Controller{
+		firstAbove: 1,
+		dropNext:   2 * time.Second,
+		count:      (1 << 32) - 2,
+		dropping:   true,
+	}
+	for want := uint64(1<<32) - 1; want <= uint64(1<<32)+1; want++ {
+		due := c.dropNext
+		if !c.Drop(due, 20*time.Millisecond, backlog, testMTU) {
+			t.Fatalf("count %d: did not drop at %v", want, due)
+		}
+		if c.dropNext <= due || c.dropNext > due+2*time.Microsecond {
+			t.Fatalf("count %d: next drop at %v, want after %v within 2 microseconds", want, c.dropNext, due)
+		}
+		if uint64(c.count) != want {
+			t.Fatalf("count %d, want %d", c.count, want)
+		}
+		if c.Drop(c.dropNext-time.Nanosecond, 20*time.Millisecond, backlog, testMTU) {
+			t.Fatalf("count %d: dropped before %v", want, c.dropNext)
+		}
+	}
+}
