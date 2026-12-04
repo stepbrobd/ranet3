@@ -192,7 +192,7 @@ func (w *socketWatch) prepare(_ string, _ netip.AddrPort, c syscall.RawConn) err
 }
 
 // run reads the namespace's sockets until the test ends, then fails it on
-// each one Prepare never saw
+// each one Prepare never saw or on an unreadable socket table
 func (w *socketWatch) run(t testing.TB) {
 	stop, done := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -200,7 +200,10 @@ func (w *socketWatch) run(t testing.TB) {
 		ticker := time.NewTicker(watchInterval)
 		defer ticker.Stop()
 		for {
-			w.read()
+			if err := w.read(os.Open); err != nil {
+				t.Errorf("socket watch: %v", err)
+				return
+			}
 			select {
 			case <-ticker.C:
 			case <-stop:
@@ -222,11 +225,11 @@ func (w *socketWatch) run(t testing.TB) {
 // read lists the sockets of the process's namespace, which an unlocked
 // goroutine's thread is in, the inode and local address of
 // each, skipping a socket closed and waiting, which holds no inode
-func (w *socketWatch) read() {
+func (w *socketWatch) read(open func(string) (*os.File, error)) error {
 	for _, table := range []string{"tcp", "tcp6", "udp", "udp6", "icmp", "icmp6"} {
-		file, err := os.Open("/proc/thread-self/net/" + table)
+		file, err := open("/proc/thread-self/net/" + table)
 		if err != nil {
-			continue
+			return fmt.Errorf("open %s socket table: %w", table, err)
 		}
 		lines := bufio.NewScanner(file)
 		lines.Scan()
@@ -250,8 +253,30 @@ func (w *socketWatch) read() {
 			}
 			w.mu.Unlock()
 		}
+		if err := lines.Err(); err != nil {
+			_ = file.Close()
+			return fmt.Errorf("read %s socket table: %w", table, err)
+		}
 		_ = file.Close()
 	}
+	return nil
+}
+
+func TestSocketWatchFailsOnUnreadableTCPTable(t *testing.T) {
+	w := newSocketWatch(egresstest.Host{})
+	t.Run("open", func(t *testing.T) {
+		err := w.read(func(string) (*os.File, error) { return nil, os.ErrPermission })
+		if !errors.Is(err, os.ErrPermission) {
+			t.Errorf("opening the TCP table returned %v, want permission error", err)
+		}
+	})
+	t.Run("read", func(t *testing.T) {
+		dir := t.TempDir()
+		err := w.read(func(string) (*os.File, error) { return os.Open(dir) })
+		if !errors.Is(err, syscall.EISDIR) {
+			t.Errorf("reading the TCP table returned %v, want directory read error", err)
+		}
+	})
 }
 
 // procAddress reads a /proc/net address, its words in the host's order
