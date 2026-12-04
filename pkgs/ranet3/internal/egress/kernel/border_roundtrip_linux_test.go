@@ -107,10 +107,10 @@ func TestBorderRoundTrip(t *testing.T) {
 		}
 		chains++
 		switch {
-		case chain == BorderChain && kind == "filter" && hook == unix.NF_INET_PRE_ROUTING && priority == -300:
+		case chain == BorderChain && kind == "filter" && hook == unix.NF_INET_PRE_ROUTING && priority == -450:
 		case chain == EntryChain && kind == "filter" && hook == unix.NF_INET_POST_ROUTING && priority == 110:
 		default:
-			t.Errorf("the kernel holds a %q chain %s at hook %d priority %d, want a filter chain %s at prerouting priority -300 or %s at postrouting priority 110", kind, chain, hook, priority, BorderChain, EntryChain)
+			t.Errorf("the kernel holds a %q chain %s at hook %d priority %d, want a filter chain %s at prerouting priority -450 or %s at postrouting priority 110", kind, chain, hook, priority, BorderChain, EntryChain)
 		}
 	}
 	if chains != 2 {
@@ -128,7 +128,7 @@ func TestBorderRoundTrip(t *testing.T) {
 		}
 		listing := string(out)
 		if !strings.Contains(listing, "type filter hook prerouting priority raw; policy accept;") &&
-			!strings.Contains(listing, "type filter hook prerouting priority -300; policy accept;") {
+			!strings.Contains(listing, "type filter hook prerouting priority -450; policy accept;") {
 			t.Errorf("nft reads the chain otherwise:\n%s", listing)
 		}
 		for _, want := range []string{

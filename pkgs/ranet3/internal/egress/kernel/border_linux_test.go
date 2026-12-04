@@ -126,8 +126,8 @@ func TestBorderRuleEncodesTheExpressionsItsCommentDescribes(t *testing.T) {
 	}
 }
 
-// The antispoof chain is a filter chain at prerouting at priority raw, after
-// defragmentation and before conntrack, and the entry chain one at
+// the antispoof chain is a filter chain at prerouting at priority -450, before
+// defragmentation and conntrack, and the entry chain one at
 // postrouting at srcnat + 10, after every source translation, both in the
 // inet table of this tool's name with its six interval sets, and the batch
 // empties each chain by naming no handle before writing it. A batch that
@@ -199,7 +199,7 @@ func TestBorderChainFiltersAtPreroutingBeforeConntrack(t *testing.T) {
 		name     string
 		hook     uint32
 		priority int32
-	}{{BorderChain, unix.NF_INET_PRE_ROUTING, -300}, {EntryChain, unix.NF_INET_POST_ROUTING, 110}} {
+	}{{BorderChain, unix.NF_INET_PRE_ROUTING, -450}, {EntryChain, unix.NF_INET_POST_ROUTING, 110}} {
 		request := chainRequest(t, requests, want.name)
 		table, chain, kind, hook, priority := nftables.DecodeChain(netlink.Message{Data: request.Body})
 		if table != nftables.Table || kind != "filter" || hook != want.hook || priority != want.priority {
@@ -285,11 +285,11 @@ func TestBorderChainReadsBackOnlyAsWritten(t *testing.T) {
 		message       netlink.Message
 		fault, remake bool
 	}{
-		"as written":          {chain(nftables.Table, BorderChain, "filter", unix.NF_INET_PRE_ROUTING, rawPriority, nftables.Accept), false, false},
-		"of another type":     {chain(nftables.Table, BorderChain, "route", unix.NF_INET_PRE_ROUTING, rawPriority, nftables.Accept), true, true},
-		"at another hook":     {chain(nftables.Table, BorderChain, "filter", unix.NF_INET_FORWARD, rawPriority, nftables.Accept), true, true},
+		"as written":          {chain(nftables.Table, BorderChain, "filter", unix.NF_INET_PRE_ROUTING, antispoofPriority, nftables.Accept), false, false},
+		"of another type":     {chain(nftables.Table, BorderChain, "route", unix.NF_INET_PRE_ROUTING, antispoofPriority, nftables.Accept), true, true},
+		"at another hook":     {chain(nftables.Table, BorderChain, "filter", unix.NF_INET_FORWARD, antispoofPriority, nftables.Accept), true, true},
 		"at another priority": {chain(nftables.Table, BorderChain, "filter", unix.NF_INET_PRE_ROUTING, 0, nftables.Accept), true, true},
-		"dropping by default": {chain(nftables.Table, BorderChain, "filter", unix.NF_INET_PRE_ROUTING, rawPriority, nftables.Drop), true, false},
+		"dropping by default": {chain(nftables.Table, BorderChain, "filter", unix.NF_INET_PRE_ROUTING, antispoofPriority, nftables.Drop), true, false},
 		"a regular chain":     {netlink.Message{Data: regular}, true, true},
 		"of another name":     {chain(nftables.Table, "extra", "route", unix.NF_INET_FORWARD, 0, nftables.Drop), false, false},
 		"in another table":    {chain("other", BorderChain, "route", unix.NF_INET_FORWARD, 0, nftables.Drop), false, false},

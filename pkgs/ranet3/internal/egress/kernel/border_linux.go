@@ -87,7 +87,7 @@ func (b *borderTable) sweep() time.Duration { return 0 }
 func (b *borderTable) wildcards() bool { return true }
 
 func (b *borderTable) chain(name string) egress.BorderChainReading {
-	hook, priority := "prerouting", rawPriority
+	hook, priority := "prerouting", antispoofPriority
 	if name == EntryChain {
 		hook, priority = "postrouting", entryPriority
 	}
@@ -193,7 +193,7 @@ func borderRulesFault(rules []BorderRule, held []nftables.Installed) (string, er
 }
 
 // prerouting is the antispoof chain
-var prerouting = nftables.Chain{Table: nftables.Table, Name: BorderChain, Type: "filter", Hook: unix.NF_INET_PRE_ROUTING, Priority: rawPriority}
+var prerouting = nftables.Chain{Table: nftables.Table, Name: BorderChain, Type: "filter", Hook: unix.NF_INET_PRE_ROUTING, Priority: antispoofPriority}
 
 // entry is the entry chain
 var entry = nftables.Chain{Table: nftables.Table, Name: EntryChain, Type: "filter", Hook: unix.NF_INET_POST_ROUTING, Priority: entryPriority}

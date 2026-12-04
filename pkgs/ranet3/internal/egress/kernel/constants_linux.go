@@ -10,10 +10,10 @@ package kernel
 const EntryRuns = true
 
 const (
-	// rawPriority is NF_IP_PRI_RAW, the hook priority the antispoof chain runs
-	// at: after defragmentation at -400 and before conntrack at -200, so a
-	// forged packet creates no connection entry
-	rawPriority = -300
+	// antispoofPriority runs before defragmentation at -400, so a lone
+	// non-initial fragment with a forged source cannot wait for reassembly
+	// without passing the source filter
+	antispoofPriority = -450
 	// entryPriority is NF_IP_PRI_NAT_SRC plus 10, srcnat + 10 in nft's
 	// words: every source translation at postrouting runs inside NAT's own
 	// hook at 100 whatever priority its chain names, so the entry chain reads

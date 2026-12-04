@@ -109,5 +109,7 @@ func TestTUNAntispoofDropsAFragmentedOverlaySource(t *testing.T) {
 		t.Fatalf("send a lone non-initial fragment: %v", err)
 	}
 	time.Sleep(antispoofProbeWait)
-	t.Logf("lone non-initial fragment counted: %t", borderDropped(t, lab.leaf, lab.border, rule) > before)
+	if got := borderDropped(t, lab.leaf, lab.border, rule); got <= before {
+		t.Fatalf("the lone non-initial forged-source fragment was not dropped: before %d, after %d", before, got)
+	}
 }
