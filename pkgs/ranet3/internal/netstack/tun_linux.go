@@ -9,7 +9,6 @@ package netstack
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 
 	"golang.org/x/sys/unix"
 	"ranet3.com/pkgs/wireguard/tun"
@@ -77,9 +76,14 @@ func createTUNQueues(name string, mtu, queueCount int) (tun.Device, string, erro
 		_ = device.Close()
 		return nil, "", err
 	}
+	return capTUN(device, actualName, device.(*tun.NativeTun).SetGSOMaxSegs)
+}
+
+func capTUN(device tun.Device, name string, setCap func(int) error) (tun.Device, string, error) {
 	batch := device.BatchSize()
-	if err := device.(*tun.NativeTun).SetGSOMaxSegs(batch); err != nil {
-		slog.Warn("netstack could not set gso_max_segs on the tun", "interface", actualName, "segments", batch, "err", err)
+	if err := setCap(batch); err != nil {
+		_ = device.Close()
+		return nil, "", fmt.Errorf("set gso_max_segs on tun %q to %d: %w", name, batch, err)
 	}
-	return device, actualName, nil
+	return device, name, nil
 }

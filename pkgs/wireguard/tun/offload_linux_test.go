@@ -273,6 +273,31 @@ func Test_handleVirtioRead(t *testing.T) {
 	}
 }
 
+func Test_handleVirtioReadReportsOverBatchGSO(t *testing.T) {
+	const segments = conn.IdealBatchSize + 1
+	frame := udp4Packet(ip4PortA, ip4PortB, segments)
+	for i := range segments {
+		frame[virtioNetHdrLen+28+i] = byte(i)
+	}
+	hdr := virtioNetHdr{
+		flags:      unix.VIRTIO_NET_HDR_F_NEEDS_CSUM,
+		gsoType:    unix.VIRTIO_NET_HDR_GSO_UDP_L4,
+		gsoSize:    1,
+		csumStart:  20,
+		csumOffset: 6,
+	}
+	hdr.encode(frame)
+	slab := make([]byte, segments*(28+1+ReadPacketSpacing)+ReadPacketSpacing)
+	packets := make([]ReadPacket, conn.IdealBatchSize)
+	n, err := handleVirtioRead(frame, slab, packets)
+	if n != conn.IdealBatchSize || !errors.Is(err, ErrTooManySegments) {
+		t.Fatalf("129-segment GSO read returned %d packets, %v, want %d and ErrTooManySegments", n, err, conn.IdealBatchSize)
+	}
+	if last := packets[n-1]; last.Size != 29 || slab[last.Offset+28] != byte(n-1) {
+		t.Errorf("last returned segment %v has payload %d, want segment %d", last, slab[last.Offset+28], n-1)
+	}
+}
+
 func Test_handleVirtioReadRefusalsAreInvalidFrames(t *testing.T) {
 	frame := func(hdr virtioNetHdr, pkt []byte) []byte {
 		b := make([]byte, virtioNetHdrLen+len(pkt))

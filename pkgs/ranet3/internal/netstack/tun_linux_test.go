@@ -8,6 +8,7 @@ package netstack
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"log/slog"
 	"net"
 	"net/netip"
@@ -80,8 +81,33 @@ func TestTUNSetsGSOMaxSegsToTheReadBatch(t *testing.T) {
 	}
 }
 
-// a node whose kernel refused the cap can cut a burst of reads just after it opens the tun and then no more
-// so the first cut read of a mesh NewNamed opened warns at once rather than an interval later
+type capFailureDevice struct {
+	tun.Device
+	closed bool
+}
+
+func (d *capFailureDevice) Close() error {
+	d.closed = true
+	return nil
+}
+
+func TestTUNCapFailureClosesDevice(t *testing.T) {
+	device := &capFailureDevice{Device: &recordingDevice{}}
+	got, name, err := capTUN(device, "test0", func(batch int) error {
+		if batch != device.BatchSize() {
+			t.Errorf("cap %d, want the read batch %d", batch, device.BatchSize())
+		}
+		return unix.EPERM
+	})
+	if got != nil || name != "" || !errors.Is(err, unix.EPERM) {
+		t.Fatalf("cap failure returned device %v, name %q, error %v", got, name, err)
+	}
+	if !device.closed {
+		t.Error("tun device remained open after the cap failed")
+	}
+}
+
+// a cut read of a mesh NewNamed warns at once rather than an interval later
 func TestTUNMeshWarnsAtItsFirstCutRead(t *testing.T) {
 	netnstest.EnterEmpty(t)
 	m, err := NewNamed(0, "gsocap0", false, nil)
