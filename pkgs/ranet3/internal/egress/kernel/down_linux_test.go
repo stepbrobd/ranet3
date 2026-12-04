@@ -1498,16 +1498,16 @@ type stopWriter struct {
 // where the table is not dormant and each of the translator's chains reads
 // back with its type, hook, priority and policy and the stopped rules alone,
 // line for line, and each set and object a stopped line uses reads back as
-// written, a set with its elements. Where they are not, a leaf's new flow
-// leaves the exit in a family the change opens, and Status's reason says they
-// are not in place, after the refusal where the host refused the stop: it
+// written, a set with its elements. Where they are not, Status's reason says
+// they are not in place, after the refusal where the host refused the stop: it
 // names what the write is refused on, then the dormant flag, then the first
 // chain, set or object read back otherwise than written, each once. The
 // error, each retry's warning and the shutdown over the tun, which outlives
 // the exit, name the same faults, after the write's answer where it was not
 // taken. Where the stop's write is taken over a change that keeps them in
 // place, as a held stray chain does, the reason names the fault without
-// those words, and no flow leaves.
+// those words, and no flow leaves. When the table is dormant, the separate
+// source guard also keeps new mesh-source flows from leaving untranslated.
 func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 	nft := asRootWithNft(t)
 	none4, none6 := netip.MustParsePrefix("198.18.0.0/24"), netip.MustParsePrefix("100::/64")
@@ -1578,10 +1578,10 @@ func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 			return heldSet("untranslated4") + fmt.Sprintf("add table inet %s { flags dormant; }\n", nftables.Table)
 		}, head: refusedOut, parts: func(r read) []string {
 			return []string{held4Fault, dormantFault, holds(kernelexit.LimitChain, r.specs(kernelexit.LimitChain, false), r.specs(kernelexit.LimitChain, true))}
-		}, leaves: [2]bool{true, true}},
+		}},
 		{name: "a dormant table after a taken stop", stopFirst: true, script: func(*testing.T, stopWriter) string {
 			return heldSet("untranslated4") + fmt.Sprintf("add table inet %s { flags dormant; }\n", nftables.Table)
-		}, head: refusedOut, parts: func(read) []string { return []string{held4Fault, dormantFault} }, leaves: [2]bool{true, true}},
+		}, head: refusedOut, parts: func(read) []string { return []string{held4Fault, dormantFault} }},
 		{name: "a dormant table alone after a taken stop", stopFirst: true, script: func(*testing.T, stopWriter) string {
 			return fmt.Sprintf("add table inet %s { flags dormant; }\n", nftables.Table)
 		}, stopped: true},
@@ -1589,7 +1589,7 @@ func TestKernelExitDownSaysWhetherAPacketMeetsItsStoppedRules(t *testing.T) {
 			return heldSet("untranslated4") + fmt.Sprintf("add table inet %[1]s { flags dormant; }\nadd chain inet %[1]s forward4\nadd rule inet %[1]s other jump forward4\n", nftables.Table)
 		}, pass: strayFault, head: refusedOut, parts: func(r read) []string {
 			return []string{held4Fault, dormantFault, holds(kernelexit.LimitChain, r.specs(kernelexit.LimitChain, false), r.specs(kernelexit.LimitChain, true))}
-		}, leaves: [2]bool{true, true}},
+		}},
 		{name: "a held stray chain alone in a dormant table", script: func(*testing.T, stopWriter) string {
 			return fmt.Sprintf("add table inet %[1]s { flags dormant; }\nadd chain inet %[1]s forward4\nadd chain inet %[1]s other\nadd rule inet %[1]s other jump forward4\n", nftables.Table)
 		}, pass: strayFault, parts: func(read) []string { return []string{strayFault} }},
