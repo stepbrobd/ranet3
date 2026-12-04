@@ -92,6 +92,9 @@ func (g *sourceGuard) Apply(rules []Rule) error {
 				if flags != guardOwnerFlag {
 					return fmt.Errorf("egress: source guard table carries unexpected flags")
 				}
+				if err := g.conn.Batch([]nftables.Request{guardTableRequest(true)}); err != nil {
+					return fmt.Errorf("egress: source guard table belongs to another socket: %w", err)
+				}
 				fault, err := g.read(g.conn, rules)
 				if err != nil {
 					return err
@@ -255,14 +258,18 @@ func guardLines(rules []Rule) ([]nftables.Line, error) {
 	return lines, nil
 }
 
-func guardBatch(families []uint8, rules []Rule, owner bool) ([]nftables.Request, error) {
+func guardTableRequest(owner bool) nftables.Request {
 	flags := uint32(0)
 	if owner {
 		flags = guardOwnerFlag
 	}
 	body := netlink.PutAttrString(nftables.PutNfgenmsg(nil, unix.NFPROTO_INET), unix.NFTA_TABLE_NAME, guardTable)
 	body = nftables.PutAttrBE32(body, unix.NFTA_TABLE_FLAGS, flags)
-	requests := []nftables.Request{{Kind: nftables.Command(unix.NFT_MSG_NEWTABLE), Flags: unix.NLM_F_CREATE, Body: body}}
+	return nftables.Request{Kind: nftables.Command(unix.NFT_MSG_NEWTABLE), Flags: unix.NLM_F_CREATE, Body: body}
+}
+
+func guardBatch(families []uint8, rules []Rule, owner bool) ([]nftables.Request, error) {
+	requests := []nftables.Request{guardTableRequest(owner)}
 	for _, chain := range guardChains {
 		requests = append(requests, chain.Create(unix.NFPROTO_INET), chain.Flush(unix.NFPROTO_INET))
 	}
