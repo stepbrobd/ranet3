@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"net/netip"
 	"slices"
 	"testing"
@@ -245,12 +246,14 @@ func TestLongChainClassifiesAnswers(t *testing.T) {
 			{"redirect", icmpv6Next, message(icmpRedirect), false},
 			{"udp", 17, make([]byte, 8), true},
 		} {
-			raw := behindHeaders(headers, c.last, c.upper)
-			asked := false
-			answer := TimeExceeded(raw, sid, func() bool { asked = true; return true })
-			if (answer != nil) != c.answered || asked != c.answered {
-				t.Errorf("%s behind %d headers: answer %t, rate limit asked %t, want %t", c.name, headers, answer != nil, asked, c.answered)
-			}
+			t.Run(fmt.Sprintf("%s_behind_%d", c.name, headers), func(t *testing.T) {
+				raw := behindHeaders(headers, c.last, c.upper)
+				asked := false
+				answer := TimeExceeded(raw, sid, func() bool { asked = true; return true })
+				if (answer != nil) != c.answered || asked != c.answered {
+					t.Errorf("%s behind %d headers: answer %t, rate limit asked %t, want %t", c.name, headers, answer != nil, asked, c.answered)
+				}
+			})
 		}
 	}
 	for _, c := range []struct {
@@ -264,10 +267,12 @@ func TestLongChainClassifiesAnswers(t *testing.T) {
 			return raw
 		}()},
 	} {
-		asked := false
-		if answer := TimeExceeded(c.raw, sid, func() bool { asked = true; return true }); answer != nil || asked {
-			t.Errorf("%s chain: answer %t, rate limit asked %t, want neither", c.name, answer != nil, asked)
-		}
+		t.Run(c.name, func(t *testing.T) {
+			asked := false
+			if answer := TimeExceeded(c.raw, sid, func() bool { asked = true; return true }); answer != nil || asked {
+				t.Errorf("%s chain: answer %t, rate limit asked %t, want neither", c.name, answer != nil, asked)
+			}
+		})
 	}
 }
 
