@@ -33,6 +33,7 @@ var guardChains = []nftables.Chain{
 type sourceGuard struct {
 	conn     *nftables.Conn
 	batch    func([]nftables.Request) error
+	read     func(*nftables.Conn, []Rule) (string, error)
 	families []uint8
 	owner    bool
 	started  bool
@@ -43,7 +44,9 @@ func newSourceGuard(families []uint8) (*sourceGuard, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &sourceGuard{conn: conn, batch: conn.Batch, families: families, owner: true}, nil
+	guard := &sourceGuard{conn: conn, batch: conn.Batch, families: families, owner: true}
+	guard.read = guard.Read
+	return guard, nil
 }
 
 func (g *sourceGuard) Close() error {
@@ -84,10 +87,23 @@ func (g *sourceGuard) Apply(rules []Rule) error {
 		if err != nil {
 			return err
 		}
-		if _, stale = tables[unix.NFPROTO_INET]; stale {
-			if err := g.guardTableHeld(tables); err != nil {
+		if flags, present := tables[unix.NFPROTO_INET]; present {
+			if g.owner {
+				if flags != guardOwnerFlag {
+					return fmt.Errorf("egress: source guard table carries unexpected flags")
+				}
+				fault, err := g.read(g.conn, rules)
+				if err != nil {
+					return err
+				}
+				if fault == "" {
+					g.started = true
+					return nil
+				}
+			} else if err := g.guardTableHeld(tables); err != nil {
 				return err
 			}
+			stale = true
 		}
 	}
 	requests, err := guardBatch(g.families, rules, g.owner)
@@ -117,7 +133,7 @@ func (g *sourceGuard) Apply(rules []Rule) error {
 	}
 	if err != nil {
 		if !errors.As(err, &refused) {
-			if fault, readErr := g.Read(g.conn, rules); readErr == nil && fault == "" {
+			if fault, readErr := g.read(g.conn, rules); readErr == nil && fault == "" {
 				g.started = true
 				return nil
 			}
