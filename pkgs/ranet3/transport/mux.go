@@ -1052,6 +1052,9 @@ func (m *Mux) send(bufs [][]byte, endpoint Endpoint) error {
 	}
 	err := m.hub.bind.Send(bufs, endpoint)
 	if err != nil && sent != 0 {
+		if _, bare := err.(*PathMTUError); bare {
+			return err
+		}
 		if partial, ok := errors.AsType[*SendFailure](err); ok {
 			sent += partial.Sent
 		}

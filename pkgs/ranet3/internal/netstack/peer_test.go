@@ -122,6 +122,77 @@ func TestPathReportFailsOnlyWhatItRefused(t *testing.T) {
 	}
 }
 
+func TestPathReportAfterPrefixFailsOnlyOversizedPacket(t *testing.T) {
+	report := &transport.PathMTUError{Endpoint: endpointTo(t, "198.51.100.1:4500"), MTU: 1280}
+	entered, release := make(chan struct{}), make(chan struct{})
+	carried := make(chan []int, 1)
+	var calls atomic.Int32
+	peer := NewPeer("peer", func(int) (BatchSealer, error) { return passThrough, nil }, func(sealed [][]byte) error {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+			return nil
+		}
+		sizes := make([]int, len(sealed))
+		for i, packet := range sealed {
+			sizes[i] = len(packet)
+		}
+		carried <- sizes
+		return report
+	}, nil)
+	t.Cleanup(peer.Close)
+	if err := sendOrDrop(peer, []byte{1}, 41); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(deliveryTimeout):
+		t.Fatalf("waited %s for the first transmit", deliveryTimeout)
+	}
+	var failures [3]chan error
+	for i, size := range []int{1252, 1253, 1252} {
+		failures[i] = make(chan error, 1)
+		place, err := peer.ReserveRawOrDrop(make([]byte, size), 41)
+		if err != nil {
+			t.Fatal(err)
+		}
+		failure := failures[i]
+		place.OnFailure(func(err error) { failure <- err })
+		if err := place.Send(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	close(release)
+	waitForBudget(t, peer)
+	peer.Close()
+	if got := calls.Load(); got != 2 {
+		t.Errorf("the sender made %d transmits, want the first and one batch behind it", got)
+	}
+	select {
+	case got := <-carried:
+		if !slices.Equal(got, []int{1252, 1253, 1252}) {
+			t.Errorf("the sender carried packets of sizes %v, want the fitting prefix, oversized packet and fitting suffix", got)
+		}
+	default:
+		t.Error("the sender never carried the three queued packets")
+	}
+	for i, failure := range failures {
+		select {
+		case err := <-failure:
+			if i != 1 || err != report {
+				t.Errorf("packet %d failed with %v, want only the oversized packet to fail with the path report", i, err)
+			}
+		default:
+			if i == 1 {
+				t.Error("the oversized packet had no failure callback")
+			}
+		}
+	}
+	if got := peer.SendFailed(); got != 1 {
+		t.Errorf("the peer counted %d packets lost in the transport, want only the oversized packet", got)
+	}
+}
+
 // sentOnce sends one control packet of size through a peer whose transmit answers err, a probe where probe holds,
 // and returns the peer's lost count and what the sender logged at info and above once it took the packet
 func sentOnce(t *testing.T, size int, probe bool, err error) (uint64, string) {

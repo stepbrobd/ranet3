@@ -719,6 +719,37 @@ func TestMuxHandsThePathReportOn(t *testing.T) {
 	}
 }
 
+func TestMuxPairPrefixKeepsSharedPathReportBare(t *testing.T) {
+	kernel := newFakeKernel()
+	kernel.hold("192.0.2.10", 2)
+	kernel.pathMTU[netip.MustParseAddr("198.51.100.5")] = 1280
+	hub := kernelHub(kernel, &eventLog{})
+	hub.pairs = &pairTable{connector: hub.bind.(*udpBind), pairs: make(map[pairKey]*pair), open: 1}
+	mux, err := hub.NewMux(net.ParseIP("198.51.100.5"), 4500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair := mux.pairFor(mux.Endpoint())
+	socket := newFakePairSocket(errors.New("connected socket failed"), false)
+	var connected pairSocket = socket
+	pair.socket.Store(&connected)
+
+	err = mux.SendESPBatch(sized(600, 1400, 600))
+	report, ok := err.(*PathMTUError)
+	if want := (PathMTUError{Endpoint: mux.Endpoint(), MTU: 1280}); !ok || *report != want {
+		t.Fatalf("the mux answered %v, want the bare path report %v", err, &want)
+	}
+	if got := socket.sent.Load(); got != 1 {
+		t.Errorf("the connected socket sent %d datagrams, want the first", got)
+	}
+	if got := numbers(kernel.datagrams()); !slices.Equal(got, []uint32{2}) {
+		t.Errorf("the shared socket sent %v, want only the third datagram after refusing the second", got)
+	}
+	if got := hub.PairFallbacks(); got != 1 {
+		t.Errorf("the connected socket fell back %d times, want once", got)
+	}
+}
+
 func TestMuxPreservesThePrefixOfAPartialNativeBatch(t *testing.T) {
 	kernel := newFakeKernel()
 	kernel.hold("192.0.2.10", 2)
