@@ -12,6 +12,15 @@ import (
 )
 
 func TestReadinessRejectsASelectionMovedBetweenRouteAndHeld(t *testing.T) {
+	testReadinessRejectsMovedSelection(t, 1)
+}
+
+func TestReadinessRejectsASelectionMovedAfterHeld(t *testing.T) {
+	testReadinessRejectsMovedSelection(t, 2)
+}
+
+func testReadinessRejectsMovedSelection(t *testing.T, moveAt int) {
+	t.Helper()
 	class := netip.MustParseAddr("198.51.100.9")
 	p := &fakePlatform{routes4: true, held: []netip.Addr{class}}
 	platform := p.platform()
@@ -27,7 +36,7 @@ func TestReadinessRejectsASelectionMovedBetweenRouteAndHeld(t *testing.T) {
 	reads := 0
 	platform.Held = func(address netip.Addr, link string) bool {
 		reads++
-		if reads == 1 {
+		if reads == moveAt {
 			p.routes4 = false
 			generation++
 		}
