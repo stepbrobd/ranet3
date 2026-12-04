@@ -7,6 +7,8 @@ import (
 	"crypto/fips140"
 	"errors"
 	"log/slog"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -24,8 +26,20 @@ func TestFIPSOnlyCheck(t *testing.T) {
 }
 
 func TestFIPSOnlyRefusesBeforeStartup(t *testing.T) {
+	if os.Getenv("RANET3_FIPS_ONLY_TEST") == "" {
+		path, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd := exec.Command(path, "-test.run=^TestFIPSOnlyRefusesBeforeStartup$")
+		cmd.Env = append(os.Environ(), "GODEBUG=fips140=only", "RANET3_FIPS_ONLY_TEST=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("FIPS-only subprocess: %v\n%s", err, out)
+		}
+		return
+	}
 	if !fips140.Enforced() {
-		t.Skip("requires GOFIPS140 and GODEBUG=fips140=only")
+		t.Fatal("FIPS-only subprocess did not enforce fips140=only")
 	}
 	var written strings.Builder
 	logtest.SetDefault(t, slog.New(slog.NewTextHandler(&written, nil)))
