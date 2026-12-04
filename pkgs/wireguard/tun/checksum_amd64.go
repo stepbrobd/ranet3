@@ -4,10 +4,16 @@ import "golang.org/x/sys/cpu"
 
 var checksum = checksumAMD64
 
+// checksumAVX2 and checksumSSE2 use 32-bit lanes that may overflow at this length.
+const simdChecksumMaxBytes = 1 << 19
+
 // Checksum computes an IP checksum starting with the provided initial value.
 // The length of data should be at least 128 bytes for best performance. Smaller
 // buffers will still compute a correct result.
 func Checksum(data []byte, initial uint16) uint16 {
+	if len(data) >= simdChecksumMaxBytes {
+		return checksumAMD64(data, initial)
+	}
 	return checksum(data, initial)
 }
 
