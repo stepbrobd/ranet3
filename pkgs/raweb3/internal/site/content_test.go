@@ -122,6 +122,30 @@ func TestLoadPagesHighlightsCodeBlocks(t *testing.T) {
 	}
 }
 
+func TestCodeBlocksEscapeHTML(t *testing.T) {
+	dir := writePages(t, map[string]string{
+		"index.md": landing + "```\n<script>alert(1)</script>\n```\n\n" +
+			"```html\n<script>alert(2)</script>\n```\n\n" +
+			"<strong>authored markup</strong>\n",
+	})
+	ps, err := loadPages(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	html := ps[0].html
+	if !strings.Contains(html, "&lt;script&gt;alert(1)&lt;/script&gt;") {
+		t.Errorf("unlabeled code is not escaped:\n%s", html)
+	}
+	if !strings.Contains(html, `<code class="language-html">`) ||
+		!strings.Contains(html, `<span class="p">&lt;</span>`) ||
+		strings.Contains(html, "<script") {
+		t.Errorf("labeled code contains executable markup:\n%s", html)
+	}
+	if !strings.Contains(html, "<strong>authored markup</strong>") {
+		t.Errorf("authored HTML is not rendered:\n%s", html)
+	}
+}
+
 func TestLoadPagesPlacesComponentsNamedByEmptyElements(t *testing.T) {
 	dir := writePages(t, map[string]string{
 		"index.md": landing + "<div class=\"text-[13px]\">\n<ui-ascii-mark></ui-ascii-mark>\n</div>\n",
