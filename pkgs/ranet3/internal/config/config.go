@@ -20,6 +20,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding"
 	"errors"
 	"fmt"
@@ -375,12 +376,12 @@ func Load(path string) (*Config, error) {
 }
 
 func decodeTOML(body []byte, c *Config) error {
-	var written map[string]any
-	if _, err := toml.Decode(string(body), &written); err != nil {
-		return err
-	}
 	metadata, err := toml.Decode(string(body), c)
 	if err != nil {
+		return err
+	}
+	var written map[string]any
+	if _, err := toml.Decode(string(markSignedZeros(body)), &written); err != nil {
 		return err
 	}
 	// The TOML decoder has no KnownFields of its own: it records what it did
@@ -391,6 +392,51 @@ func decodeTOML(body []byte, c *Config) error {
 		return fmt.Errorf("unknown field %q", undecoded[0].String())
 	}
 	return exactKeys(written, reflect.TypeFor[Config](), "")
+}
+
+// markSignedZeros keeps the minus sign in the validation tree, not the decoded configuration
+func markSignedZeros(body []byte) []byte {
+	var marked []byte
+	var quote byte
+	var multiline bool
+	for i := 0; i < len(body); i++ {
+		switch {
+		case quote != 0:
+			if quote == '"' && body[i] == '\\' {
+				i++
+			} else if body[i] == quote {
+				if multiline {
+					if i+2 < len(body) && body[i+1] == quote && body[i+2] == quote {
+						quote = 0
+						i += 2
+					}
+				} else {
+					quote = 0
+				}
+			}
+		case body[i] == '#':
+			for i < len(body) && body[i] != '\n' {
+				i++
+			}
+		case body[i] == '"' || body[i] == '\'':
+			quote = body[i]
+			multiline = i+2 < len(body) && body[i+1] == quote && body[i+2] == quote
+			if multiline {
+				i += 2
+			}
+		case body[i] == '-' && i+1 < len(body) && body[i+1] == '0' &&
+			(i == 0 || strings.IndexByte(" \t\r\n=,:[{", body[i-1]) >= 0) &&
+			(i+2 == len(body) || strings.IndexByte(" \t\r\n,]}#", body[i+2]) >= 0):
+			if marked == nil {
+				marked = bytes.Clone(body)
+			}
+			marked[i+1] = '1'
+		}
+	}
+	if marked != nil {
+		return marked
+	}
+	return body
 }
 
 // exactKeys refuses a key whose spelling differs from the field's tag in case
