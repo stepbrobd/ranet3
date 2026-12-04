@@ -4,7 +4,7 @@
 title: "Routing"
 description: "How Babel picks a route, and how the reconciler puts it into the kernel."
 created: 2026-10-16
-updated: 2026-11-30
+updated: 2026-12-04
 order: 45
 ---
 
@@ -93,15 +93,18 @@ needs no setting of its own: a BIRD neighbor takes the receive cost from the IHU
 as any Babel speaker does. `ranet3 neighbors` shows the amount in its Extra
 column, apart from the cost that holds it.
 
-On this node both sums stop at 65534, so the amount alone never makes a usable
-link unreachable here, and a cost that is already infinite stays infinite. The
-neighbor holds no such bound. One that scales by its reception, as RANet3 does
-with `cap.babel.quality` at its default `etx`, multiplies the receive cost it is
-sent by its own loss and takes a product past 65534 as infinite: a receive cost
-of 30000 becomes infinite at a neighbor that heard 7 of this node's last 16
-Hellos. At either end, a route's metric through the link is the link cost plus
-the metric advertised over it, and that sum stops at infinity too. A large
-amount can therefore leave a path with no finite metric, and so no fallback.
+This node first adds the round-trip penalty to the receive cost after any
+reception scaling. If that sum reaches 65535, the link cost is infinite and a
+route through that neighbor is not selected. Only the subsequent extra-cost sum
+stops at 65534: an extra amount cannot make a finite link cost infinite here,
+and one that is already infinite stays infinite. The neighbor holds no such
+bound. One that scales by its reception, as RANet3 does with `cap.babel.quality`
+at its default `etx`, multiplies the receive cost it is sent by its own loss and
+takes a product past 65534 as infinite: a receive cost of 30000 becomes infinite
+at a neighbor that heard 7 of this node's last 16 Hellos. At either end, a
+route's metric through the link is the link cost plus the metric advertised over
+it, and that sum stops at infinity too. A large amount can therefore leave a
+path with no finite metric, and so no fallback.
 
 The amount suits a deployment where some paths cost more than their round trip
 says. Another organization's nodes may price every hop at a fixed 96 while this
