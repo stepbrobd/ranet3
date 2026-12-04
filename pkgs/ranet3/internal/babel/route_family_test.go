@@ -6,6 +6,7 @@ package babel
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"ranet3.com/pkgs/ranet3/schema"
 )
@@ -25,6 +26,23 @@ func TestValidateRefusesMixedAddressFamilies(t *testing.T) {
 			err := (Routes{Announce: []schema.Announce{entry}}).Validate()
 			if err == nil || !strings.Contains(err.Error(), "mismatched address families") {
 				t.Errorf("Validate(%s) = %v, want mismatched address families", entry, err)
+			}
+		})
+	}
+}
+
+func TestMicroDeltaAcrossWrap(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		b, a uint32
+		want time.Duration
+	}{
+		{"forward", 4, 0xfffffff0, 20 * time.Microsecond},
+		{"backward", 0xfffffff0, 4, -20 * time.Microsecond},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := microDelta(tt.b, tt.a); got != tt.want {
+				t.Errorf("microDelta(%d, %d) = %s, want %s", tt.b, tt.a, got, tt.want)
 			}
 		})
 	}
