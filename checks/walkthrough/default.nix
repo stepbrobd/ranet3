@@ -104,7 +104,7 @@ let
       ".*the LAN behind node A, `([^`]+)`, and the LAN behind node B, `([^`]+)`.*"
       "the names of node A and node B";
   owned =
-    matchParagraph 1 "sites.md" ".*announce their own addresses, `([^`]+)` and `([^`]+)`.*"
+    matchParagraph 1 "sites.md" ".*announce their assigned addresses, `([^`]+)` and `([^`]+)`.*"
       "the addresses of node A and node B";
   placed =
     matchParagraph 1 "sites.md"
