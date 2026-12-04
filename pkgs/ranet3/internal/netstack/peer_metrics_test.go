@@ -150,3 +150,41 @@ func TestWaitHistogramsReachPastTheCodelTarget(t *testing.T) {
 		t.Errorf("the wait histograms end at %s, at or under CoDel's target of %s", largest, codelTarget)
 	}
 }
+
+func TestHistogramReadsCompleteObservations(t *testing.T) {
+	var h histogram
+	start := make(chan struct{})
+	done := make(chan struct{})
+	const total = 100000
+	go func() {
+		<-start
+		for range total {
+			h.observe(1)
+		}
+		close(done)
+	}()
+	close(start)
+	defer func() { <-done }()
+	check := func(sample Histogram) {
+		var count uint64
+		for _, n := range sample.Counts {
+			count += n
+		}
+		if sample.Sum != count {
+			t.Fatalf("snapshot has sum %d and count %d", sample.Sum, count)
+		}
+	}
+	for {
+		check(h.read())
+		select {
+		case <-done:
+			sample := h.read()
+			check(sample)
+			if sample.Sum != total {
+				t.Errorf("final sum = %d, want %d", sample.Sum, total)
+			}
+			return
+		default:
+		}
+	}
+}

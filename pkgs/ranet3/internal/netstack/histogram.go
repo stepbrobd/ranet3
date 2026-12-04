@@ -5,7 +5,7 @@ package netstack
 
 import (
 	"math/bits"
-	"sync/atomic"
+	"sync"
 	"time"
 )
 
@@ -13,8 +13,9 @@ import (
 // its last bucket counting those past every bound
 // one goroutine observes and any reads
 type histogram struct {
-	counts [histogramBounds + 1]atomic.Uint64
-	sum    atomic.Uint64
+	mu     sync.Mutex
+	counts [histogramBounds + 1]uint64
+	sum    uint64
 }
 
 // Histogram is a histogram as one read found it
@@ -30,8 +31,10 @@ func (h *histogram) observe(v uint64) {
 	if v > 1 {
 		i = min(bits.Len64(v-1), histogramBounds)
 	}
-	h.counts[i].Add(1)
-	h.sum.Add(v)
+	h.mu.Lock()
+	h.counts[i]++
+	h.sum += v
+	h.mu.Unlock()
 }
 
 // observeWait counts d in WaitUnit, a part of one counting as one
@@ -40,10 +43,8 @@ func (h *histogram) observeWait(d time.Duration) {
 }
 
 func (h *histogram) read() Histogram {
-	var out Histogram
-	for i := range h.counts {
-		out.Counts[i] = h.counts[i].Load()
-	}
-	out.Sum = h.sum.Load()
+	h.mu.Lock()
+	out := Histogram{Counts: h.counts, Sum: h.sum}
+	h.mu.Unlock()
 	return out
 }
