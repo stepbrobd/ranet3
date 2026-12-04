@@ -338,6 +338,7 @@ The Babel speaker's timers, link quality and switching margin. `hello` and
 | `quality` | `etx` or `none` | `etx`       | How Hello loss raises a link's cost (RFC 8966 Appendix A.2)                                              |
 | `margin`  | integer         | `4`         | A route replaces the selected one only with a lower metric and a smoothed metric lower by more than this |
 
+- A `hello` or `update` of `0` takes the default.
 - Each interval is a whole number of centiseconds of at least 10 milliseconds,
   and at most 655.35 seconds for `hello` and 655.34 seconds for `update`, since
   655.35 seconds in an update means it is not repeated unless asked for. An
