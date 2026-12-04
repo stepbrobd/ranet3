@@ -171,11 +171,13 @@ func TestReadinessRacingAReloadEndsOnTheMovedSID(t *testing.T) {
 			t.Errorf("the reload moving the SID was refused: %v", err)
 		}
 	}()
-	waitFor(t, heldWait, "the reload storing its configuration", func() bool { return c.config() != before })
-	// a reload whose republish nothing orders runs to its end here
+	// the held republish must finish before the moved SID can be stored
 	select {
 	case <-reloaded:
 	case <-time.After(unorderedWait):
+	}
+	if c.config() != before || sidOriginated(c, moved) {
+		t.Error("the reload published the moved SID before the earlier republish finished")
 	}
 	close(h.release)
 	joined(t, "the readiness change", ready)
@@ -279,8 +281,31 @@ func TestReloadMovesTheOriginatedSIDWithTheSegment(t *testing.T) {
 	next := *c.config()
 	next.Cap.Segment = &srv6.Segments{Local: []srv6.Segment{egressSegment(moved, "3fff:a::/32", "203.0.113.0/25")}}
 	writeConfig(t, path, &next)
-	if err := c.ReloadFrom(path); err != nil {
-		t.Fatalf("an egress segment moved to another SID was refused: %v", err)
+	h := holdRepublish(c)
+	h.armed.Store(true)
+	reloaded := make(chan struct{})
+	go func() {
+		defer close(reloaded)
+		if err := c.ReloadFrom(path); err != nil {
+			t.Errorf("an egress segment moved to another SID was refused: %v", err)
+		}
+	}()
+	h.wait(t)
+	if !slices.ContainsFunc(c.Mesh.Segments().Segments(), func(segment srv6.Segment) bool { return segment.SID.Addr == netip.MustParseAddr(moved) }) {
+		t.Error("the moved SID was not installed before its announcement")
+	}
+	if sidOriginated(c, moved) {
+		t.Error("the moved SID was originated before the held announcement")
+	}
+	close(h.release)
+	joined(t, "the reload moving the SID", reloaded)
+	inner := udpPacket(netip.MustParseAddr("3fff:a::1"), netip.MustParseAddr("3fff:a::2"), 40000, 9, []byte("delivered"))
+	outer, err := srv6.Encapsulate(inner, netip.MustParseAddr("3fff:a::1"), []netip.Addr{netip.MustParseAddr(moved)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Mesh.Segments().Handle(outer); got.Action != srv6.ActionEgress || !slices.Equal(got.Inner, inner) {
+		t.Errorf("the moved SID delivers %+v, want the inner packet delivered to egress", got)
 	}
 	if sidOriginated(c, old) || !sidOriginated(c, moved) {
 		t.Errorf("after the reload the speaker originates %v, want %s/128 in place of %s/128", c.speaker.Originated(), moved, old)

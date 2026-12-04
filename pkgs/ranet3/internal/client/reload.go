@@ -237,7 +237,14 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	}
 	literals := !slices.Equal(oldView.index.Underlay(), x.Underlay())
 	c.sessions.publishAndRevoke(func() {
+		if tun.tables {
+			c.republishMu.Lock()
+			defer c.republishMu.Unlock()
+		}
 		c.serving.Store(&servingState{cfg: cfg, held: held, index: x, result: frozenTrust(result, held)})
+		if tun.tables {
+			c.Mesh.SetSegments(tun.segments)
+		}
 	})
 	if literals {
 		c.endpointsChanged()
@@ -260,9 +267,6 @@ func (c *Client) ReloadFrom(path string) (err error) {
 	if old.Link.Listen != cfg.Link.Listen {
 		closed := c.syncResponder()
 		c.events.Emit("responder.changed", "", slog.Bool("listen", cfg.Link.Listen), slog.Int("closed", closed))
-	}
-	if tun.tables {
-		c.Mesh.SetSegments(tun.segments)
 	}
 	if !sameOverlay(old, cfg) {
 		c.Mesh.SetOverlay(cfg.Overlay)
