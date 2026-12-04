@@ -922,6 +922,12 @@ behind it. The readers wait only for the read batches every peer shares, and for
 room in the queue of batches the workers take, which the sessions' forwarded
 packets share with them.
 
+A peer's send budget does not bound session teardown. If its transport stalls
+inside a send, closing the session closes its mux first, then waits up to 5
+seconds for the peer's sender. If the send remains blocked, `Peer.Close` returns
+after that grace and the sender can remain alive after session teardown, until
+the transport unblocks or its hub closes.
+
 Packet lookups read an immutable SADR trie snapshot without locking. Route
 changes copy the affected path and publish it atomically. Diagnostics iterate
 the same snapshot. ESP batches similarly capture an immutable set of installed
