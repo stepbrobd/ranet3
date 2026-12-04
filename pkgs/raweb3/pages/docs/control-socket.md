@@ -91,11 +91,18 @@ fails to answer, as does one whose socket the caller cannot open, and both still
 own their path.
 
 Under the lock, the daemon removes a socket a dead instance left behind. A path
-that is not a socket or one another daemon holds cannot be bound. If any step in
-binding fails at the effective default socket path, the daemon warns and runs
-without a control socket, even when `--control` explicitly names that path. An
-error at any other nonempty path refuses startup. `--control ""` disables the
-socket.
+that is not a socket or one another daemon holds cannot be bound. If binding the
+literal default `/var/run/ranet3/control.sock` path fails, the daemon warns and
+continues startup without a control socket, even when `--control` names that
+literal path. An error binding any other nonempty path, including
+`--control /run/ranet3/control.sock`, refuses startup at bind. `--control ""`
+disables the socket.
+
+If another daemon owns the default socket, a second Linux start using the
+default `link.tun` and `link.port` warns and can write `trust.store` in the
+shared state directory. With otherwise valid startup inputs, the exclusive
+default tun then refuses it before route reconciliation. A second daemon with
+distinct `link.tun` and `link.port` can instead run without a control socket.
 
 ## Version
 

@@ -28,11 +28,10 @@ macOS, creating a utun and writing routes need root.
 A binary run with these capabilities instead of root also needs a state
 directory it can write. The daemon refuses to start when it cannot create or
 read that directory. It is `/var/lib/ranet3` on Linux and `/var/db/ranet3` on
-macOS, unless `--state-dir` names another. If binding the effective default
-control socket path fails, the daemon warns and runs without a control socket,
-even when `--control` explicitly names that path. An error binding any other
-nonempty path refuses startup. `--control ""` disables the socket.
-[Control socket](control-socket.md#who-owns-the-path) gives the binding rules.
+macOS, unless `--state-dir` names another. Failure to bind the literal default
+control socket path warns but does not itself stop startup. The
+[control socket binding rules](control-socket.md#who-owns-the-path) describe
+explicit paths and what happens when another daemon owns the default path.
 
 ## Binary cache
 
