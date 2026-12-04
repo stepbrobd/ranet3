@@ -277,8 +277,9 @@ func TestLoadPagesRefusesSymlinkedMarkdownEntry(t *testing.T) {
 	}
 }
 
-func TestLoadRefusesSymlinkedPagesDirectory(t *testing.T) {
-	root := writePages(t, map[string]string{
+func siteRoot(t *testing.T) string {
+	t.Helper()
+	return writePages(t, map[string]string{
 		"site.yaml": `title: Example
 url: https://example.com
 metas:
@@ -294,6 +295,10 @@ footer:
   title: Example
 `,
 	})
+}
+
+func TestLoadRefusesSymlinkedPagesDirectory(t *testing.T) {
+	root := siteRoot(t)
 	outside := writePages(t, map[string]string{"index.md": landing})
 	if err := os.Symlink(outside, filepath.Join(root, pagesDir)); err != nil {
 		t.Fatal(err)
@@ -302,8 +307,31 @@ footer:
 	if s != nil {
 		s.Close()
 	}
-	if err == nil {
-		t.Fatal("Load accepted a symlinked pages directory")
+	if err == nil || !strings.Contains(err.Error(), filepath.Join(root, pagesDir)) {
+		t.Fatalf("Load error %v, want pages directory symlink refusal naming its path", err)
+	}
+}
+
+func TestLoadRefusesSymlinkedPagesDirectoryInsideRoot(t *testing.T) {
+	root := siteRoot(t)
+	target := filepath.Join(root, "content")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(target, "index.md"), []byte(landing), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pages := filepath.Join(root, pagesDir)
+	if err := os.Symlink(target, pages); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Load(root)
+	if s != nil {
+		s.Close()
+		t.Fatal("Load accepted a symlinked pages directory inside the root")
+	}
+	if err == nil || !strings.Contains(err.Error(), pages) {
+		t.Fatalf("Load error %v, want pages directory symlink refusal naming %s", err, pages)
 	}
 }
 

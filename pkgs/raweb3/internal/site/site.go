@@ -60,6 +60,16 @@ func Load(root string) (*Site, error) {
 		return nil, err
 	}
 	c, cerr := loadConfig(filepath.Join(root, configFile))
+	pagesPath := filepath.Join(root, pagesDir)
+	info, err := os.Lstat(pagesPath)
+	if err != nil {
+		r.Close()
+		return nil, errors.Join(cerr, fmt.Errorf("%s: %w", pagesPath, err))
+	}
+	if !info.IsDir() {
+		r.Close()
+		return nil, errors.Join(cerr, fmt.Errorf("%s: not a regular directory", pagesPath))
+	}
 	static, err := fs.Sub(r.FS(), staticDir)
 	if err != nil {
 		r.Close()
