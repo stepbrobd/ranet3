@@ -166,6 +166,11 @@ func TestWithdrawalResetsEachRelayedConnection(t *testing.T) {
 		t.Fatal("the server's connection outlived the exit's stop")
 	}
 	waitFor(t, "the connection's counts given back", func() bool { return r.exit.tcp.held() == [3]int{} })
+	waitFor(t, "the connection's mapping ended", func() bool {
+		r.exit.tcp.mappings.mu.Lock()
+		defer r.exit.tcp.mappings.mu.Unlock()
+		return len(r.exit.tcp.mappings.byInside) == 0 && len(r.exit.tcp.mappings.byOutside) == 0
+	})
 	r.exit.SetEnabled(true)
 	waitFor(t, "the exit taking again", r.exit.taking.Load)
 	again, err := r.dial(leaf, server, rigSettle)
@@ -932,7 +937,14 @@ func TestLeafsTimeoutAfterItsFINReachesTheServer(t *testing.T) {
 	if err := f.ep.SetSockOpt(&idle); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, "error on the server's socket after the leaf's endpoint timed out", func() bool { return socketErrno(t, conn) != 0 })
+	var errno syscall.Errno
+	waitFor(t, "error on the server's socket after the leaf's endpoint timed out", func() bool {
+		errno = syscall.Errno(socketErrno(t, conn))
+		return errno != 0
+	})
+	if errno != syscall.ECONNRESET && errno != syscall.EPIPE {
+		t.Errorf("the server's socket holds %v after the leaf timed out, want a reset", errno)
+	}
 	h.waitConnections(t, 0)
 }
 
