@@ -500,6 +500,123 @@ func TestChangedTableDropsAdvertisedBatchBeforeExitDelivery(t *testing.T) {
 	}
 }
 
+type stalledExitDevice struct {
+	unreadyBatchDevice
+	first   sync.Once
+	entered chan struct{}
+	resume  chan struct{}
+	writes  chan int
+}
+
+func (d *stalledExitDevice) Queues() []tun.Queue { return []tun.Queue{d, d} }
+func (d *stalledExitDevice) WriteTo(_ int, frames [][]byte, _ int) (int, error) {
+	d.first.Do(func() {
+		close(d.entered)
+		<-d.resume
+	})
+	d.writes <- len(frames)
+	return len(frames), nil
+}
+
+type observedExitHold struct {
+	refs sync.WaitGroup
+	done chan struct{}
+}
+
+func (h *observedExitHold) Retain()  { h.refs.Add(1) }
+func (h *observedExitHold) Release() { h.refs.Done() }
+
+func TestChangedTableBlocksQueuedExitWritesBeforeRepublish(t *testing.T) {
+	dev := &stalledExitDevice{
+		entered: make(chan struct{}),
+		resume:  make(chan struct{}),
+		writes:  make(chan int, 2),
+	}
+	releaseWrite := sync.OnceFunc(func() { close(dev.resume) })
+	mesh := netstack.NewOnDevice(dev)
+	t.Cleanup(mesh.Close)
+	t.Cleanup(releaseWrite)
+	be := &fakeBackend{changed: make(chan struct{}, 1)}
+	ready := make(chan struct{})
+	withdrawing := make(chan struct{})
+	resumePublish := make(chan struct{})
+	releasePublish := sync.OnceFunc(func() { close(resumePublish) })
+	t.Cleanup(releasePublish)
+	var tr *Translator
+	rt := Runtime{
+		Ready:    func(v4, v6, _ bool) { mesh.SetEgressReady(v4, v6) },
+		Withdraw: func() { mesh.SetEgressReady(false, false) },
+		Republish: func() {
+			if len(tr.Announce()) != 0 {
+				close(ready)
+				return
+			}
+			close(withdrawing)
+			<-resumePublish
+		},
+	}
+	tr = translator(t, egress.Egress{Advertise: prefixes(t, "::/0"), Sweep: schema.Duration(lateSweep)}, rt, be)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- tr.Run(ctx) }()
+	t.Cleanup(func() {
+		releasePublish()
+		cancel()
+		<-done
+	})
+	select {
+	case <-ready:
+	case <-time.After(PassWait):
+		t.Fatal("translator did not advertise its ready prefix")
+	}
+
+	frame := make([]byte, netstack.TUNHeadroom+40)
+	frame[netstack.TUNHeadroom] = 0x60
+	mesh.WriteHost([][]byte{frame}, nil)
+	select {
+	case <-dev.entered:
+	case <-time.After(PassWait):
+		t.Fatal("ordinary tun write did not enter its lane")
+	}
+	hold := &observedExitHold{done: make(chan struct{})}
+	hold.refs.Add(1)
+	mesh.WriteExitHost([][]byte{frame}, hold)
+	hold.Release()
+	go func() {
+		hold.refs.Wait()
+		close(hold.done)
+	}()
+	be.mu.Lock()
+	be.held = nil
+	be.failApply = true
+	be.mu.Unlock()
+	be.changed <- struct{}{}
+	select {
+	case <-withdrawing:
+	case <-time.After(PassWait):
+		t.Fatal("changed table did not start its withdrawal")
+	}
+	releaseWrite()
+	select {
+	case <-hold.done:
+	case <-time.After(PassWait):
+		t.Fatal("queued exit write did not finish")
+	}
+	select {
+	case n := <-dev.writes:
+		if n != 1 {
+			t.Errorf("tun wrote %d ordinary frames, want one", n)
+		}
+	default:
+		t.Error("ordinary tun frame was not written")
+	}
+	select {
+	case n := <-dev.writes:
+		t.Errorf("tun wrote %d queued exit frames while republication stalled", n)
+	default:
+	}
+}
+
 // a start whose pass a sweep ran before its wake was read still ends the record of the last stop
 // the stop after it then writes the stopped rules over what that pass installed
 // enabled is stored without the wake, which is how the select leaves a start whose wake it passed over for the tick

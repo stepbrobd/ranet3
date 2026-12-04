@@ -609,6 +609,16 @@ func (c *Client) SetEgressReady(v4, v6, serves bool) {
 	c.Republish()
 }
 
+// WithdrawEgress stops queued exit writes before a changed translation table
+// can stall republication, leaving the announcement for the exit to withdraw
+func (c *Client) WithdrawEgress() {
+	c.egressMu.Lock()
+	c.translator4, c.translator6 = false, false
+	c.moveMeshEgressLocked()
+	c.egressMu.Unlock()
+	c.egressServes.Store(false)
+}
+
 // moveMeshEgressLocked runs with c.egressMu held.
 func (c *Client) moveMeshEgressLocked() {
 	c.Mesh.SetEgressReady(c.translator4, c.translator6)

@@ -157,9 +157,12 @@ func (s *Shell) setReady(r Readiness, level slog.Level) {
 		slog.String("reason", s.unready), slog.String("skipped", r.Skipped))
 }
 
-// SetUnready withdraws the announcement before reporting both families not
-// ready, so a Ready hook cannot republish the old prefixes
+// SetUnready stops writes and withdraws the announcement before reporting
+// both families not ready, so a Ready hook cannot republish old prefixes
 func (s *Shell) SetUnready(why string) {
+	if s.hooks.Withdraw != nil {
+		s.hooks.Withdraw()
+	}
 	s.Publish(nil)
 	s.SetReady(Readiness{Why4: why, Why6: why})
 }

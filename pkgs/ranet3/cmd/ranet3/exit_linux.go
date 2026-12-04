@@ -33,6 +33,7 @@ func newExit(cfg *config.Config, node *client.Client, bus *events.Bus) (egress.E
 		// its advertisement instead of attracting traffic it would drop.
 		// Republish reads it back from the exit.
 		Ready:     node.SetEgressReady,
+		Withdraw:  node.WithdrawEgress,
 		Republish: node.Republish,
 		Events:    bus,
 	})

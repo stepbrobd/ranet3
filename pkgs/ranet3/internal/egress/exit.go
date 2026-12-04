@@ -68,6 +68,10 @@ type Hooks struct {
 	// served, whenever one of the three moves, starting from none. A family is
 	// reported not ready before the backend stops carrying it.
 	Ready func(v4, v6, serves bool)
+	// Withdraw stops queued exit writes before an announcement is republished
+	// after another writer changes the translation rules. Nil if no writer
+	// can change the rules without a pass.
+	Withdraw func()
 	// Republish says that Announce has moved, once per move, Run's end
 	// moving it to empty.
 	Republish func()
