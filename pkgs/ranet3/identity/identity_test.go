@@ -100,6 +100,39 @@ func TestEveryByteRoundTripsInEveryPart(t *testing.T) {
 	}
 }
 
+func TestCanonicalPartBytes(t *testing.T) {
+	const writtenBare = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~"
+	const hex = "0123456789ABCDEF"
+	for b := range 256 {
+		c := byte(b)
+		part := string([]byte{c})
+		escaped := string([]byte{'%', hex[c>>4], hex[c&15]})
+		id, err := From("example", "gateway", part)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.IndexByte(writtenBare, c) >= 0 {
+			if got := id.String(); got != "example/gateway:"+part {
+				t.Errorf("byte %#x: String() = %q, want bare %q", c, got, part)
+			}
+			if got, err := Parse("example/gateway:" + escaped); err == nil {
+				t.Errorf("byte %#x: Parse of escaped unreserved byte = %#v, want refusal", c, got)
+			}
+		} else {
+			text := "example/gateway:" + escaped
+			if got := id.String(); got != text {
+				t.Errorf("byte %#x: String() = %q, want %q", c, got, text)
+			}
+			if got, err := Parse(text); err != nil || got != id {
+				t.Errorf("byte %#x: Parse(%q) = %#v, %v, want %#v", c, text, got, err, id)
+			}
+			if got, err := Parse("example/gateway:" + part); err == nil {
+				t.Errorf("byte %#x: Parse of bare reserved byte = %#v, want refusal", c, got)
+			}
+		}
+	}
+}
+
 func TestPathNamesTheRemoteAndTheLocalSerial(t *testing.T) {
 	laptop := MustParse("example/laptop:0")
 	for want, remote := range map[string]Identity{
