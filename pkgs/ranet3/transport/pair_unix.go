@@ -12,16 +12,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// retryICMP reads on past the error a connected socket reports for an ICMP error an earlier datagram drew
-// a peer that restarted or a hop that refused one datagram leaves the socket working
+// retryICMP reads once more after a connected socket reports an earlier datagram's ICMP error
+// a repeated error drops the pair through receiveLoop instead of starving its datagrams
 func retryICMP(fn receiveFunc) receiveFunc {
 	return func(pool *blockPool, bufs [][]byte, sizes []int, endpoints []Endpoint, records []receiveRecord, refused *refusals) (int, error) {
-		for {
-			n, err := fn(pool, bufs, sizes, endpoints, records, refused)
-			if err == nil || !icmpReported(err) {
-				return n, err
-			}
+		n, err := fn(pool, bufs, sizes, endpoints, records, refused)
+		if err == nil || !icmpReported(err) {
+			return n, err
 		}
+		return fn(pool, bufs, sizes, endpoints, records, refused)
 	}
 }
 
