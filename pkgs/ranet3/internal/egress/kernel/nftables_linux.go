@@ -514,11 +514,21 @@ func translatorRulesFault(chains []nftables.Chain, desired []Rule, held []nftabl
 // write is never read for the label, so neither a refusal of the write nor an
 // overflow of its answers turns the label off.
 func (n *natTables) Apply(rules []Rule, remake bool) error {
+	startingGuard := !n.guard.started
 	if err := n.guard.Apply(rules); err != nil {
 		return err
 	}
 	if err := n.learnLabel(); err != nil {
 		return err
+	}
+	if startingGuard {
+		read, err := n.read(n.conn, rules, true)
+		if err != nil {
+			return err
+		}
+		if _, faulted, _ := flatten(read); !faulted {
+			return nil
+		}
 	}
 	rules = n.written(rules)
 	contents := translatorContents(n.families, n.limit, rules)
