@@ -36,6 +36,9 @@ func (c *Client) DebugNetmon() control.NetmonInfo {
 		}
 		if family.LinksMoved() {
 			moved.Links = netmonLinks(family.LinksAfter)
+			if moved.Links == nil {
+				moved.Links = []control.NetmonLink{}
+			}
 		}
 		change.Families = append(change.Families, moved)
 	}

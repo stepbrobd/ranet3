@@ -5,9 +5,11 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/netip"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,6 +84,34 @@ func TestNetmonViewReportsTheWatchAndItsLastChange(t *testing.T) {
 	network.setHealth(kernel.WatchHealth{ReadAt: time.Now()})
 	if info := c.DebugNetmon(); info.ReadFailing != nil {
 		t.Errorf("reads that succeed again report %+v", info.ReadFailing)
+	}
+}
+
+func TestNetmonLastLinkLossReportsEmptyLinks(t *testing.T) {
+	c := testClient(t)
+	before := kernel.NetworkState{IPv4: kernel.NetworkFamily{Links: []kernel.Link{{Name: "uplink"}}}}
+	c.network = &fakeNetwork{last: kernel.NetworkChange{At: time.Now(), Before: before}}
+
+	info := c.DebugNetmon()
+	if info.LastChange == nil || len(info.LastChange.Families) != 1 {
+		t.Fatalf("the last link loss reports %+v, want one family change", info.LastChange)
+	}
+	moved := info.LastChange.Families[0]
+	if moved.Family != "ipv4" || moved.Links == nil || len(moved.Links) != 0 {
+		t.Fatalf("the last link loss reports %+v, want IPv4 links present and empty", moved)
+	}
+
+	var out strings.Builder
+	control.RenderNetmon(&out, info)
+	if !strings.Contains(out.String(), "IPv4 links") || !strings.Contains(out.String(), "now none") {
+		t.Errorf("the last link loss renders as %q, want IPv4 links now none", out.String())
+	}
+	encoded, err := json.Marshal(info)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(encoded), `"links":[]`) {
+		t.Errorf("the last link loss encodes as %s, want an empty links list", encoded)
 	}
 }
 

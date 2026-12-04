@@ -95,7 +95,7 @@ type NetmonFamilyChange struct {
 	Added      []netip.Addr   `json:"added,omitempty"`
 	Removed    []netip.Addr   `json:"removed,omitempty"`
 	// Links is the family's links after the change, present where a link came, went or moved a prefix or a far end
-	Links []NetmonLink `json:"links,omitempty"`
+	Links []NetmonLink `json:"links,omitzero"`
 }
 
 // Netmon reads the host's network as the daemon's watch last read it
@@ -143,8 +143,12 @@ func RenderNetmon(w io.Writer, info NetmonInfo) {
 		if len(family.Removed) > 0 {
 			rows = append(rows, []string{name + " removed", addressText(family.Removed)})
 		}
-		if len(family.Links) > 0 {
-			rows = append(rows, []string{name + " links", "now " + linkText(family.Links)})
+		if family.Links != nil {
+			links := "now none"
+			if len(family.Links) > 0 {
+				links = "now " + linkText(family.Links)
+			}
+			rows = append(rows, []string{name + " links", links})
 		}
 	}
 	pairs(w, rows)
