@@ -140,8 +140,18 @@ func TestPfReferenceOutlivesItsProcessAndTheRecordReleasesIt(t *testing.T) {
 	if !listed(t, ctl, r.Token()) {
 		t.Errorf("Take's own token %d is not listed", r.Token())
 	}
+	own := r.Token()
+	taken = append(taken, own)
 	if err := r.Release(); err != nil {
 		t.Fatal(err)
+	}
+	if listed(t, ctl, own) {
+		t.Errorf("Release left this process's token %d held", own)
+	}
+	if held, err := loadReference(path); err != nil {
+		t.Fatal(err)
+	} else if len(held) != 0 {
+		t.Errorf("Release left references in %s: %+v", path, held)
 	}
 
 	// a record naming the planted token under another pid than pf lists it
@@ -157,9 +167,20 @@ func TestPfReferenceOutlivesItsProcessAndTheRecordReleasesIt(t *testing.T) {
 	if !listed(t, ctl, planted) {
 		t.Errorf("Take released token %d, which pf lists under another pid than the record holds", planted)
 	}
+	otherToken := other.Token()
+	taken = append(taken, otherToken)
 	if err := other.Release(); err != nil {
 		t.Fatal(err)
 	}
+	if listed(t, ctl, otherToken) {
+		t.Errorf("Release left this process's token %d held", otherToken)
+	}
+	if held, err := loadReference(misnamed); err != nil {
+		t.Fatal(err)
+	} else if len(held) != 0 {
+		t.Errorf("Release left references in %s: %+v", misnamed, held)
+	}
+
 	if err := ctl.Release(planted); err != nil {
 		t.Fatal(err)
 	}
