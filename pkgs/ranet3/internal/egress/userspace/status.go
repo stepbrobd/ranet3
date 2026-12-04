@@ -22,16 +22,17 @@ import (
 // Limits.Lanes bytes or the worker's queue holds workerQueuePackets packets,
 // the link's queue full past Limits.Link, a packet the link's controlled
 // delay dropped at the queue's head, and a packet the pump could lay into no
-// batch. The stack's ICMP and its other packets but TCP are dropped before
-// the link's queue.
+// batch. A hop-by-hop discard option is dropped before the stack, whose ICMP
+// and other packets but TCP are dropped before the link's queue.
 const (
-	reasonNotTaking  = "not taking"
-	reasonLaneFull   = "lane full"
-	reasonLinkFull   = "link full"
-	reasonLinkCodel  = "link codel"
-	reasonUnlaid     = "unlaid"
-	reasonStackICMP  = "stack icmp"
-	reasonStackOther = "stack other"
+	reasonNotTaking        = "not taking"
+	reasonLaneFull         = "lane full"
+	reasonHopOptionDiscard = "hop option discard"
+	reasonLinkFull         = "link full"
+	reasonLinkCodel        = "link codel"
+	reasonUnlaid           = "unlaid"
+	reasonStackICMP        = "stack icmp"
+	reasonStackOther       = "stack other"
 )
 
 // flowsStatus is the exit's detail as Status reports it: the limits, the flows

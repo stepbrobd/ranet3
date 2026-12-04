@@ -172,6 +172,24 @@ func (x *Exit) work(w *worker, lane Lane) {
 // needs no reassembly to its relay without the stack
 func (x *Exit) handle(lane Lane, raw []byte) {
 	j := judge(raw, x.heldDestination)
+	if j.act != drop && len(raw) >= 48 && raw[0]>>4 == 6 && raw[6] == 0 {
+		end := 40 + (int(raw[41])+1)*8
+		for at := 42; at < end; {
+			if raw[at] == 0 {
+				at++
+				continue
+			}
+			if at+2 > end || at+2+int(raw[at+1]) > end {
+				x.counts.drop(reasonMalformed)
+				return
+			}
+			if raw[at]>>6 == 1 {
+				x.counts.drop(reasonHopOptionDiscard)
+				return
+			}
+			at += 2 + int(raw[at+1])
+		}
+	}
 	switch j.act {
 	case deliver:
 		if dontFragment, ok := fastUDP(raw); ok {
