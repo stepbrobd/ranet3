@@ -30,14 +30,20 @@ const (
 
 // quotedError is an ICMP error as an ICMP socket of the host reads it: the
 // error, and the protocol, the source and the destination of the datagram it
-// quotes, a UDP datagram's length, and the quoted transport payload past the
-// first eight bytes
+// quotes, a TCP segment's sequence or a UDP datagram's length, and the quoted
+// transport payload past the first eight bytes
 type quotedError struct {
 	icmpError
 	protocol byte
 	from, to netip.AddrPort
 	length   uint16
+	syn      uint32
+	synKnown bool
 	prefix   []byte
+}
+
+func (q quotedError) quotesSYN(local netip.AddrPort, sequence uint32) bool {
+	return q.protocol == 6 && q.synKnown && q.from == local && q.syn == sequence
 }
 
 // readQuotedError reads message, one ICMP or ICMPv6 message from offender as
@@ -74,7 +80,11 @@ func readQuotedError(message []byte, ipv6 bool, offender netip.Addr, _ func(neti
 		q.protocol = protocol
 		q.from = netip.AddrPortFrom(netip.AddrFrom16([16]byte(quote[8:24])), binary.BigEndian.Uint16(quote[at:]))
 		q.to = netip.AddrPortFrom(netip.AddrFrom16([16]byte(quote[24:40])), binary.BigEndian.Uint16(quote[at+2:]))
-		q.length = binary.BigEndian.Uint16(quote[at+4:])
+		if q.protocol == 6 {
+			q.syn, q.synKnown = binary.BigEndian.Uint32(quote[at+4:]), true
+		} else {
+			q.length = binary.BigEndian.Uint16(quote[at+4:])
+		}
 		q.prefix = quote[at+8:]
 		if q.kind == 2 || q.kind == 4 {
 			q.info = binary.BigEndian.Uint32(message[4:8])
@@ -96,7 +106,11 @@ func readQuotedError(message []byte, ipv6 bool, offender netip.Addr, _ func(neti
 		q.protocol = quote[9]
 		q.from = netip.AddrPortFrom(netip.AddrFrom4([4]byte(quote[12:16])), binary.BigEndian.Uint16(quote[header:]))
 		q.to = netip.AddrPortFrom(netip.AddrFrom4([4]byte(quote[16:20])), binary.BigEndian.Uint16(quote[header+2:]))
-		q.length = binary.BigEndian.Uint16(quote[header+4:])
+		if q.protocol == 6 {
+			q.syn, q.synKnown = binary.BigEndian.Uint32(quote[header+4:]), true
+		} else {
+			q.length = binary.BigEndian.Uint16(quote[header+4:])
+		}
 		q.prefix = quote[header+8:]
 		switch {
 		case q.kind == 3 && q.code == 4:

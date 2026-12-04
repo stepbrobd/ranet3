@@ -4,6 +4,7 @@
 package userspace
 
 import (
+	"log/slog"
 	"net/netip"
 	"slices"
 	"sync"
@@ -13,17 +14,17 @@ import (
 )
 
 // errorQueue is a dial's share of the errors the exit's ICMP sockets read on
-// darwin, where a socket queues no error it can read back: the family's
-// socket bound to no address reads the ICMP message itself,
-// and hands the first that quotes the dial's addresses and ports here
+// darwin. Only an error quoting this dial's transmitted SYN reaches it.
 type errorQueue struct {
-	sockets *icmpSockets
-	// fd is a descriptor of the dial's socket that outlives the dial's, whose
-	// address the errors are matched against
-	fd     int
-	held   bool
-	server netip.AddrPort
-	caught chan icmpError
+	sockets  *icmpSockets
+	fd       int
+	held     bool
+	server   netip.AddrPort
+	local    netip.AddrPort
+	syn      uint32
+	eligible bool
+	sent     bool
+	caught   chan icmpError
 }
 
 // queue is a dial's share of the errors the exit's ICMP sockets read
@@ -37,6 +38,9 @@ func (q *errorQueue) open(fd int, server netip.AddrPort) error {
 		return err
 	}
 	q.fd, q.held, q.server, q.caught = held, true, server, make(chan icmpError, 1)
+	if sa, err := unix.Getsockname(fd); err == nil {
+		q.local = sockaddrPort(sa)
+	}
 	q.sockets.dials.add(q)
 	return nil
 }
@@ -110,15 +114,27 @@ func (s *icmpSockets) drain(ipv6 bool) {
 	}
 }
 
-// dialErrors holds the dials the TCP relay is making, by server
+// dialErrors holds the dials the TCP relay is making, by server, and the
+// outbound SYNs captured before their errors are matched
 type dialErrors struct {
-	mu     sync.Mutex
-	queues map[netip.AddrPort][]*errorQueue
+	mu       sync.Mutex
+	queues   map[netip.AddrPort][]*errorQueue
+	monitors map[netip.Addr]*synMonitor
 }
 
 func (d *dialErrors) add(q *errorQueue) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if d.monitors == nil {
+		d.monitors = make(map[netip.Addr]*synMonitor)
+	}
+	if _, known := d.monitors[q.local.Addr()]; !known {
+		d.monitors[q.local.Addr()] = openSynMonitor(q.local.Addr())
+		if d.monitors[q.local.Addr()] == nil {
+			slog.Warn("egress userspace exit cannot capture outbound TCP SYNs, so it drops unmatched ICMP errors")
+		}
+	}
+	q.eligible = d.capture() && d.monitors[q.local.Addr()] != nil
 	d.queues[q.server] = append(d.queues[q.server], q)
 }
 
@@ -132,17 +148,17 @@ func (d *dialErrors) remove(q *errorQueue) {
 	}
 }
 
-// take hands q, an error about a TCP segment, to the dial toward its quoted
-// destination whose socket holds its quoted source, read back from the
-// socket, and reports whether one did. A dial keeps the first error.
+// take hands an error quoting a transmitted SYN to its dial. A truncated
+// quote or a SYN from a previous use of the same tuple reaches no dial.
 func (d *dialErrors) take(q quotedError) bool {
-	if q.protocol != 6 {
+	if q.protocol != 6 || !q.synKnown {
 		return false
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.capture()
 	for _, queue := range d.queues[q.to] {
-		if sa, err := unix.Getsockname(queue.fd); err != nil || sockaddrPort(sa) != q.from {
+		if !queue.sent || !q.quotesSYN(queue.local, queue.syn) {
 			continue
 		}
 		select {

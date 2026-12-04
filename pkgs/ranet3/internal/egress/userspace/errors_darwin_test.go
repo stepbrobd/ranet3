@@ -249,10 +249,8 @@ func TestQuotedIPv4ErrorIsReadAsXNUHandsIt(t *testing.T) {
 	}
 }
 
-// An error the ICMP socket reads about a TCP segment reaches the dial whose
-// socket sent it from the quoted address and port toward the quoted server,
-// the first alone, and no dial once the dial closed. One quoting another
-// port reaches none.
+// An error quoting a transmitted SYN reaches its dial alone. A delayed error
+// about a previous use of the same tuple cannot fail its replacement dial.
 func TestDialErrorReachesItsDialAlone(t *testing.T) {
 	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -276,20 +274,30 @@ func TestDialErrorReachesItsDialAlone(t *testing.T) {
 	if err := raw.Control(func(fd uintptr) { opened = queue.open(int(fd), server) }); err != nil || opened != nil {
 		t.Fatalf("open the dial's queue: %v %v", err, opened)
 	}
-	quoting := func(from netip.AddrPort, code byte) quotedError {
-		return quotedError{icmpError: icmpError{offender: netip.MustParseAddr("198.51.100.1"), kind: 3, code: code}, protocol: protoTCP, from: from, to: server}
+	const firstSYN uint32 = 0x10203040
+	h.x.icmp.dials.mu.Lock()
+	queue.syn, queue.sent = firstSYN, true
+	h.x.icmp.dials.mu.Unlock()
+	quoting := func(from netip.AddrPort, code byte, syn uint32) quotedError {
+		return quotedError{
+			icmpError: icmpError{offender: netip.MustParseAddr("198.51.100.1"), kind: 3, code: code},
+			protocol:  protoTCP, from: from, to: server, syn: syn, synKnown: true,
+		}
 	}
-	if h.x.icmp.dials.take(quoting(netip.AddrPortFrom(local.Addr(), local.Port()+1), 1)) {
+	if h.x.icmp.dials.take(quoting(netip.AddrPortFrom(local.Addr(), local.Port()+1), 1, firstSYN)) {
 		t.Error("an error quoting another port reached the dial")
 	}
-	if !h.x.icmp.dials.take(quoting(local, 1)) || !h.x.icmp.dials.take(quoting(local, 3)) {
-		t.Fatal("the errors quoting the dial's socket reached no dial")
+	if h.x.icmp.dials.take(quoting(local, 1, firstSYN+1)) || h.x.icmp.dials.take(quotedError{protocol: protoTCP, from: local, to: server}) {
+		t.Error("an error quoting a different or unidentified SYN reached the dial")
+	}
+	if !h.x.icmp.dials.take(quoting(local, 1, firstSYN)) || !h.x.icmp.dials.take(quoting(local, 3, firstSYN)) {
+		t.Fatal("the errors quoting the dial's SYN reached no dial")
 	}
 	if got, ok := queue.read(syscall.EHOSTUNREACH); !ok || got.code != 1 {
 		t.Errorf("the dial read %+v %t, want the first error, code 1", got, ok)
 	}
 	queue.close()
-	if h.x.icmp.dials.take(quoting(local, 1)) {
+	if h.x.icmp.dials.take(quoting(local, 1, firstSYN)) {
 		t.Error("an error reached the dial once it closed")
 	}
 	h.x.icmp.dials.mu.Lock()
@@ -298,18 +306,76 @@ func TestDialErrorReachesItsDialAlone(t *testing.T) {
 	if left != 0 {
 		t.Errorf("%d queues still held toward the server once the dial closed, want none", left)
 	}
-	// a later dial's descriptor takes the lowest number free, the closed
-	// one's, and its error reaches it alone
+	// the same tuple and descriptor can be reused with a new SYN
 	again := h.x.icmp.queue()
 	if err := raw.Control(func(fd uintptr) { opened = again.open(int(fd), server) }); err != nil || opened != nil {
 		t.Fatalf("open the later dial's queue: %v %v", err, opened)
 	}
 	defer again.close()
-	if !h.x.icmp.dials.take(quoting(local, 1)) {
-		t.Fatal("the error quoting the later dial's socket reached no dial")
+	const nextSYN uint32 = 0x50607080
+	h.x.icmp.dials.mu.Lock()
+	again.syn, again.sent = nextSYN, true
+	h.x.icmp.dials.mu.Unlock()
+	if h.x.icmp.dials.take(quoting(local, 1, firstSYN)) {
+		t.Fatal("the delayed error quoting the old SYN reached the new dial on the reused tuple")
+	}
+	if !h.x.icmp.dials.take(quoting(local, 1, nextSYN)) {
+		t.Fatal("the error quoting the new dial's SYN reached no dial")
 	}
 	if got, ok := again.read(nil); !ok || got.code != 1 {
-		t.Errorf("the later dial read %+v %t, want the error, code 1", got, ok)
+		t.Errorf("the later dial read %+v %t, want the error quoting its own SYN", got, ok)
+	}
+}
+
+func TestCapturedSYNKeepsTheTransmittedSequence(t *testing.T) {
+	from := netip.MustParseAddrPort("192.0.2.1:31000")
+	to := netip.MustParseAddrPort("198.51.100.1:443")
+	tcp := make([]byte, 20)
+	binary.BigEndian.PutUint16(tcp[0:2], from.Port())
+	binary.BigEndian.PutUint16(tcp[2:4], to.Port())
+	binary.BigEndian.PutUint32(tcp[4:8], 0x10203040)
+	tcp[13] = 2
+	frame := ipPacket(from.Addr(), to.Addr(), protoTCP, tcp)
+	source, destination, sequence, ok := capturedSYN(frame, unix.DLT_RAW)
+	if !ok || source != from || destination != to || sequence != 0x10203040 {
+		t.Errorf("captured SYN: %s to %s, sequence %x, valid %t", source, destination, sequence, ok)
+	}
+	tcp[13] = 0x12
+	if _, _, _, ok := capturedSYN(ipPacket(from.Addr(), to.Addr(), protoTCP, tcp), unix.DLT_RAW); ok {
+		t.Error("a SYN-ACK was recorded as this dial's transmitted SYN")
+	}
+	if _, _, _, ok := capturedSYN(frame[:len(frame)-1], unix.DLT_RAW); ok {
+		t.Error("a truncated SYN was recorded as transmitted")
+	}
+}
+
+func TestDialCapturesItsOutboundSYN(t *testing.T) {
+	if os.Geteuid() != 0 {
+		t.Skip("outbound BPF capture requires root")
+	}
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	server := listener.Addr().(*net.TCPAddr).AddrPort()
+	h := newRelayHarness(t, nil)
+	queue := h.x.icmp.queue()
+	dialer := net.Dialer{Control: h.x.tcp.control(server, func(fd int) error {
+		return unix.Bind(fd, sockaddrOf(netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), 0)))
+	}, &queue)}
+	conn, err := dialer.DialContext(t.Context(), "tcp4", server.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	defer queue.close()
+	h.x.icmp.dials.mu.Lock()
+	h.x.icmp.dials.capture()
+	sent, local := queue.sent, queue.local
+	h.x.icmp.dials.mu.Unlock()
+	if !sent || local.Port() == 0 {
+		t.Error("the dial's outbound SYN was not captured before ICMP attribution")
 	}
 }
 

@@ -18,6 +18,10 @@ const (
 	// dial's socket before it hands the message to the ICMP sockets
 	// (icmp_input in bsd/netinet/ip_icmp.c), so the dial can return first.
 	dialErrorWait = 10 * time.Millisecond
+	// synCaptureBytes is the buffer for one interface's outbound SYN capture
+	synCaptureBytes = 1 << 16
+	// synDrainReads bounds how much traffic a dial scans before giving up ICMP attribution
+	synDrainReads = 64
 	// reservationMargin keeps a held slot past the close that ends its
 	// socket's TIME_WAIT, while the PCB collector may not yet have given back
 	// the port's reservation, which the namespace refuses to the host's

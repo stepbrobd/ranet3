@@ -13,7 +13,10 @@ import (
 	"runtime"
 	"syscall"
 	"testing"
+	"time"
 )
+
+const mappingRetireWait = 100 * time.Millisecond
 
 // quotedMessage is an ICMP error of kind and code with rest after its
 // checksum, quoting the first quoted bytes of datagram, an IPv4 one with the
@@ -73,6 +76,7 @@ func TestQuotedErrorIsReadWhateverItsIPv4LengthClaims(t *testing.T) {
 	binary.BigEndian.PutUint16(fragment[10:12], 0)
 	binary.BigEndian.PutUint16(fragment[10:12], fold(sum(0, fragment[:20])))
 	segment := tcpSegment(outside4, server, 1, 0, tcpSYN, nil)
+	segment6 := tcpSegment(outside6, server6, 1, 0, tcpSYN, nil)
 	echo := ipPacket(outside4.Addr(), server.Addr(), protoICMP, echoRequest(outside4.Addr(), server.Addr(), 7, 1, nil))
 	for _, c := range []struct {
 		name    string
@@ -85,6 +89,7 @@ func TestQuotedErrorIsReadWhateverItsIPv4LengthClaims(t *testing.T) {
 		{"ipv4 length claiming past the quote", quotedMessage(11, 0, 0, claiming, 20+8), false, want{"", outside4, server, 11, 0, 0, 0, protoUDP, udp4}},
 		{"ipv4 parameter problem", quotedMessage(12, 0, 9<<24, datagram4, 20+8), false, want{"", outside4, server, 12, 0, 9, 0, protoUDP, udp4}},
 		{"ipv4 tcp", quotedMessage(3, 1, 0, segment, 20+8), false, want{"", outside4, server, 3, 1, 0, 0, protoTCP, 0}},
+		{"ipv6 tcp", quotedMessage(1, 4, 0, segment6, 40+8), true, want{"", outside6, server6, 1, 4, 0, 0, protoTCP, 0}},
 		{"ipv4 unreachable with an extension", extended(quotedMessage(3, 3, 128/4<<16, datagram4, len(datagram4))), false, want{"", outside4, server, 3, 3, 0, 128 - 28, protoUDP, udp4}},
 		{"ipv4 length attribute short of 128 octets", append(quotedMessage(3, 3, 64/4<<16, datagram4, len(datagram4)), 0, 0, 0, 0), false, want{"", outside4, server, 3, 3, 0, 64 + 4, protoUDP, udp4}},
 		{"ipv4 damaged quoted header", quotedMessage(3, 3, 0, damaged, 20+8), false, want{reason: reasonQuotedChecksum}},
@@ -116,10 +121,44 @@ func TestQuotedErrorIsReadWhateverItsIPv4LengthClaims(t *testing.T) {
 			if q.protocol == protoUDP {
 				got.length = q.length
 			}
+			if q.protocol == protoTCP && (!q.synKnown || q.syn != 1) {
+				t.Errorf("quoted TCP sequence %d known %t, want 1", q.syn, q.synKnown)
+			}
 			if got != c.want || q.offender != router {
 				t.Errorf("read %+v from %s, want %+v from %s", got, q.offender, c.want, router)
 			}
 		})
+	}
+}
+
+func TestQuotedSYNMatchesOnlyItsDialAcrossTupleReuse(t *testing.T) {
+	for _, family := range []struct {
+		from, to netip.AddrPort
+		router   netip.Addr
+		kind     byte
+	}{
+		{netip.MustParseAddrPort("192.0.2.1:31000"), netip.MustParseAddrPort("198.51.100.1:443"), netip.MustParseAddr("203.0.113.1"), 3},
+		{netip.MustParseAddrPort("[2001:db8:1::1]:31000"), netip.MustParseAddrPort("[2001:db8:2::1]:443"), netip.MustParseAddr("2001:db8:3::1"), 1},
+	} {
+		old := tcpSegment(family.from, family.to, 0x10203040, 0, tcpSYN, nil)
+		newSYN := uint32(0x50607080)
+		current := tcpSegment(family.from, family.to, newSYN, 0, tcpSYN, nil)
+		quoted := func(segment []byte) quotedError {
+			q, reason := readQuotedError(quotedMessage(family.kind, 1, 0, segment, ipHeader(family.from.Addr().Is6())+8), family.from.Addr().Is6(), family.router, nil)
+			if reason != "" {
+				t.Fatalf("read a quoted SYN: %s", reason)
+			}
+			return q
+		}
+		if quoted(old).quotesSYN(family.from, newSYN) {
+			t.Error("the delayed old SYN matched the new dial on the reused tuple")
+		}
+		if !quoted(current).quotesSYN(family.from, newSYN) {
+			t.Error("the quoted new SYN did not match its dial")
+		}
+		if (quotedError{}).quotesSYN(family.from, newSYN) {
+			t.Error("an unidentifiable quote matched the dial")
+		}
 	}
 }
 
@@ -174,34 +213,59 @@ func TestQuotedIPv6ExtensionChain(t *testing.T) {
 	}
 }
 
-func TestQuotedErrorKeepsMappingLiveThroughRelay(t *testing.T) {
+func TestQuotedErrorIsRelayedBeforeMappingRetires(t *testing.T) {
+	server := loopbackServer(t, netip.MustParseAddr("127.0.0.1"))
 	h := newRelayHarness(t, nil)
-	from := netip.MustParseAddrPort("198.51.100.17:40000")
-	to := netip.MustParseAddrPort("203.0.113.9:4000")
-	dst := &destination{to: to}
-	defer h.mapped(netip.AddrPortFrom(leaf4, 40000), from, dst)()
-	m := h.x.udp.ports[from]
+	leaf := netip.AddrPortFrom(leaf4, freeUDPPort(t, leaf4))
+	h.x.udp.take(udpDatagram(leaf, serverAt(server), []byte("request")), false)
+	outside := readDatagramFrom(t, server, []byte("request"))
+	h.x.udp.mu.RLock()
+	m := h.x.udp.ports[outside]
+	h.x.udp.mu.RUnlock()
+	m.mu.RLock()
+	dst := m.destinations[serverAt(server)]
+	m.mu.RUnlock()
+	q := quotedError{
+		icmpError: icmpError{offender: netip.MustParseAddr("198.51.100.1"), kind: 3, code: 1},
+		protocol:  protoUDP,
+		from:      outside,
+		to:        serverAt(server),
+		length:    uint16(8 + len("request")),
+	}
 
 	dst.mu.Lock()
-	done := make(chan struct{})
-	go func() {
-		h.x.udp.relayQuoted(quotedError{protocol: protoUDP, from: from, to: to})
-		close(done)
-	}()
-	held := false
+	relayed := make(chan bool, 1)
+	go func() { relayed <- h.x.udp.relayQuoted(q) }()
 	for range 10000 {
 		if !m.mu.TryLock() {
-			held = true
 			break
 		}
 		m.mu.Unlock()
 		runtime.Gosched()
 	}
-	dst.mu.Unlock()
-	<-done
-	if !held {
-		t.Error("the mapping could be retired while its error waited to reach the leaf")
+	retired := make(chan struct{})
+	go func() {
+		h.x.udp.expire(h.now().Add(2 * mappingSweep))
+		close(retired)
+	}()
+	retiredEarly := false
+	select {
+	case <-retired:
+		retiredEarly = true
+	case <-time.After(mappingRetireWait):
 	}
+	dst.mu.Unlock()
+	if !<-relayed {
+		t.Fatal("the error quoting the mapping was not taken")
+	}
+	laid := h.waitLaid(t, "the error", func(pkt []byte) bool {
+		p, ok := parse(pkt)
+		return ok && p.src == q.offender && p.dst == leaf.Addr() && p.kind == q.kind && p.code == q.code
+	})
+	if retiredEarly {
+		t.Errorf("the mapping retired before its error reached the leaf: %d bytes sent", len(laid))
+	}
+	<-retired
 }
 
 // A destination's first datagram, then 16 of other sizes, then one with the

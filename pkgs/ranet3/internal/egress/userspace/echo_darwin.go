@@ -376,6 +376,7 @@ func (s *icmpSockets) close() {
 	}
 	s.mu.Unlock()
 	s.readers.Wait()
+	s.dials.closeMonitors()
 }
 
 // send sends message to to, the socket scoped by prepare toward to before
