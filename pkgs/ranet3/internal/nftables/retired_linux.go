@@ -16,14 +16,17 @@ import (
 	"ranet3.com/pkgs/ranet3/internal/netlink"
 )
 
+const retiredSetHandle = 16
+
 // Retired is an object Table holds under a name an earlier version of its
 // owner wrote there and the owner no longer writes: its Kind, chain, set or ct
 // timeout, its Name, and HeldBy, what keeps nf_tables from deleting it once
 // the owner's chains are flushed: "chain c" for a rule of chain c, "map m" for
 // an element of the named map m, "a map" for an element of a map of objects,
-// empty where nothing does
+// empty where nothing does. A set's handle binds its deletion to this read
 type Retired struct {
 	Kind, Name, HeldBy string
+	Handle             uint64
 }
 
 // Leftovers is each object of old, an owner's retired names, that Table
@@ -75,8 +78,17 @@ func Leftovers(conn *Conn, tables map[uint8]uint32, old, owner Scope) ([]Retired
 				set := DecodeSet(reply)
 				return set.Table == Table && set.Name == name
 			}); i >= 0 {
-				out = append(out, Retired{Kind: "set", Name: name})
-				bound[out[len(out)-1]] = DecodeSet(sets[i]).Flags&unix.NFT_SET_ANONYMOUS != 0
+				var handle uint64
+				for kind, value := range sets[i].Attributes(SizeofNfgenmsg) {
+					if kind == retiredSetHandle && len(value) == 8 {
+						handle = binary.BigEndian.Uint64(value)
+					}
+				}
+				if handle == 0 {
+					return nil, fmt.Errorf("nftables: set %s has no handle", name)
+				}
+				out = append(out, Retired{Kind: "set", Name: name, Handle: handle})
+				bound[Retired{Kind: "set", Name: name}] = DecodeSet(sets[i]).Flags&unix.NFT_SET_ANONYMOUS != 0
 			}
 		}
 	}
@@ -209,7 +221,8 @@ func attaches(held []byte, object string) bool {
 // order Leftovers gives them, sent in a transaction that flushed every chain of
 // their owner's and each chain of leftovers TableChains lists ahead of them,
 // as Rewrite flushes its strays: a goto in one keeps another it names from
-// being deleted, and a rule in one keeps a set or object it reads
+// being deleted, and a rule in one keeps a set or object it reads. A replaced
+// set makes the transaction fail without deleting the replacement
 func Retire(leftovers []Retired) []Request {
 	var requests []Request
 	for _, r := range leftovers {
@@ -218,7 +231,9 @@ func Retire(leftovers []Retired) []Request {
 		case r.Kind == "chain":
 			requests = append(requests, Chain{Table: Table, Name: r.Name}.Delete(unix.NFPROTO_INET))
 		case r.Kind == "set":
-			requests = append(requests, Set{Table: Table, Name: r.Name}.Delete(unix.NFPROTO_INET))
+			request := Set{Table: Table, Name: r.Name}.Delete(unix.NFPROTO_INET)
+			request.Body = netlink.PutAttr(request.Body, retiredSetHandle, binary.BigEndian.AppendUint64(nil, r.Handle))
+			requests = append(requests, request)
 		default:
 			requests = append(requests, Timeout{Table: Table, Name: r.Name}.Delete(unix.NFPROTO_INET))
 		}

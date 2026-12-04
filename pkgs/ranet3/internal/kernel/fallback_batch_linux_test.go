@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ranet3.com/pkgs/ranet3/internal/goldentest"
+	"ranet3.com/pkgs/ranet3/internal/netlink"
 	"ranet3.com/pkgs/ranet3/internal/nftables"
 )
 
@@ -94,14 +95,19 @@ func TestFallbackBatchDeletesTheEarlierSetsInItsTransaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	leftovers := []nftables.Retired{{Kind: "set", Name: "own4"}, {Kind: "set", Name: "own6"}, {Kind: "set", Name: "tcp_ports", HeldBy: "chain other"}, {Kind: "set", Name: "udp_ports"}}
+	leftovers := []nftables.Retired{{Kind: "set", Name: "own4", Handle: 1}, {Kind: "set", Name: "own6", Handle: 2}, {Kind: "set", Name: "tcp_ports", HeldBy: "chain other", Handle: 3}, {Kind: "set", Name: "udp_ports", Handle: 4}}
 	with, err := fallbackBatch(fallbackSample, nftables.Contents{}, leftovers)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := slices.Clone(without)
-	for _, name := range []string{"own4", "own6", "udp_ports"} {
-		want = append(want, nftables.Set{Table: nftables.Table, Name: name}.Delete(unix.NFPROTO_INET))
+	for _, set := range []struct {
+		name   string
+		handle byte
+	}{{"own4", 1}, {"own6", 2}, {"udp_ports", 4}} {
+		request := nftables.Set{Table: nftables.Table, Name: set.name}.Delete(unix.NFPROTO_INET)
+		request.Body = netlink.PutAttr(request.Body, 16, []byte{0, 0, 0, 0, 0, 0, 0, set.handle})
+		want = append(want, request)
 	}
 	if !reflect.DeepEqual(with, want) {
 		t.Errorf("the batch over the earlier sets sends %d requests, want the %d of the batch without them and the three free sets' deletions last", len(with), len(without))
