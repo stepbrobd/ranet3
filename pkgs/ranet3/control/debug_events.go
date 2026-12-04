@@ -66,6 +66,17 @@ func (q EventQuery) values() url.Values {
 }
 
 func parseEventQuery(values url.Values) (EventQuery, error) {
+	for key, entries := range values {
+		switch key {
+		case "kind", "attr":
+		case "peer", "since", "follow":
+			if len(entries) != 1 {
+				return EventQuery{}, fmt.Errorf("%s takes one value, not %d", key, len(entries))
+			}
+		default:
+			return EventQuery{}, fmt.Errorf("unknown events query key %q", key)
+		}
+	}
 	query := EventQuery{Kinds: values["kind"], Peer: values.Get("peer")}
 	if len(query.Kinds) > maxEventKinds {
 		return EventQuery{}, fmt.Errorf("a query names %d kinds at most, and this one names %d", maxEventKinds, len(query.Kinds))

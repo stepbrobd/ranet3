@@ -99,6 +99,16 @@ func TestEventsAnswerTheRecorder(t *testing.T) {
 			t.Errorf("%s answered %d %q", query, status, body)
 		}
 	}
+	for _, row := range []struct{ query, name string }{
+		{"peer=one&peer=two", "peer"},
+		{"since=5m&since=bad", "since"},
+		{"follow=0&follow=no", "follow"},
+		{"extra=1", "extra"},
+	} {
+		if status, body := get(t, server.Client(), server.URL+PathDebugEvents+"?"+row.query); status != http.StatusBadRequest || !strings.Contains(body, row.name) {
+			t.Errorf("%s answered %d %q, want 400 naming %q", row.query, status, body, row.name)
+		}
+	}
 	if refused := post(t, server.URL+PathDebugEvents, ""); refused.StatusCode != http.StatusMethodNotAllowed {
 		t.Errorf("a POST to the recorder was answered %s", refused.Status)
 	}

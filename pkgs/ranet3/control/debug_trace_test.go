@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -151,6 +152,30 @@ func TestTraceQueryParsesOrIsRefused(t *testing.T) {
 		if status != http.StatusBadRequest || !strings.Contains(body, c.names) {
 			t.Errorf("%q answered %d %q, want 400 naming %q", c.query, status, body, c.names)
 		}
+	}
+	for _, c := range []struct{ query, name string }{
+		{"proto=udp&proto=fast", "proto"},
+		{"decision=forward&decision=drop", "decision"},
+		{"peer=one&peer=two", "peer"},
+		{"rate=1&rate=fast", "rate"},
+		{"payload=0&payload=fast", "payload"},
+		{"extra=1", "extra"},
+	} {
+		t.Run(c.query, func(t *testing.T) {
+			server := traceServer(t, newTraceSource(), func(*debugServer) {})
+			response := open(t, server, PathDebugTrace+"?"+c.query)
+			if response.StatusCode != http.StatusBadRequest {
+				t.Errorf("%q answered %s, want 400 naming %q", c.query, response.Status, c.name)
+				return
+			}
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(body), c.name) {
+				t.Errorf("%q answered %q, want error naming %q", c.query, body, c.name)
+			}
+		})
 	}
 	if len(src.traces) != 0 {
 		t.Error("a refused query opened a trace")

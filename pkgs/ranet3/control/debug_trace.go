@@ -114,6 +114,17 @@ func (q TraceQuery) Check() error {
 }
 
 func parseTraceQuery(values url.Values) (TraceQuery, error) {
+	for key, entries := range values {
+		switch key {
+		case "src", "dst":
+		case "proto", "decision", "peer", "rate", "payload":
+			if len(entries) != 1 {
+				return TraceQuery{}, fmt.Errorf("%s takes one value, not %d", key, len(entries))
+			}
+		default:
+			return TraceQuery{}, fmt.Errorf("unknown trace query key %q", key)
+		}
+	}
 	query := TraceQuery{Decision: values.Get("decision"), Peer: values.Get("peer"), Rate: TraceRateDefault}
 	for _, list := range []struct {
 		key  string
