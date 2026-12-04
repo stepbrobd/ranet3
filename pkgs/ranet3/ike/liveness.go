@@ -30,6 +30,7 @@ var errPeerDeletedIKE = errors.New("ike: the peer deleted the IKE SA")
 var errInitialContact = errors.New("ike: the peer's INITIAL_CONTACT on a newer IKE SA of this path ended the IKE SA without a Delete")
 
 var errOldDeleteBlocked = errors.New("ike: the old IKE SA cannot be deleted while the peer may hold its abandoned rekey candidate")
+var errTerminalDeleteClaimed = errors.New("ike: the IKE SA's Delete was already claimed")
 
 type localRequest struct {
 	exchange ExchangeType
@@ -453,7 +454,15 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	}()
 	stop := context.AfterFunc(ctx, func() { _ = s.mux.Close() })
 	defer stop()
-	s.serving.Store(true)
+	s.serveMu.Lock()
+	preRunDelete := s.terminalDeleteClaimed.Load()
+	if !preRunDelete {
+		s.serving.Store(true)
+	}
+	s.serveMu.Unlock()
+	if preRunDelete {
+		return errTerminalDeleteClaimed
+	}
 	defer s.serving.Store(false)
 	lastAuthenticated := time.Now()
 	if s.timing.RekeyRetryInitial == 0 && s.timing.RekeyRetryMax == 0 {
@@ -741,11 +750,21 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 				s.mux.Close()
 				return s.endedBy
 			}
-			started, err := s.startRequest(&localRequest{exchange: INFORMATIONAL, inner: deleteIKEPayloads(), result: make(chan requestResult, 1), teardown: true})
+			last := &localRequest{exchange: INFORMATIONAL, inner: deleteIKEPayloads(), result: make(chan requestResult, 1), teardown: true}
+			// a caller that claimed the Delete may have queued it behind the exchange outstanding as the ending began, and it goes as the last request in place of Run's
+			if !s.terminalDeleteClaimed.CompareAndSwap(false, true) {
+				if last = s.queuedDelete(); last == nil {
+					s.mux.Close()
+					return s.endedBy
+				}
+			}
+			started, err := s.startRequest(last)
 			if err != nil {
+				last.result <- requestResult{err: err}
 				s.mux.Close()
 				return fmt.Errorf("%w, and its Delete could not be sent: %v", s.endedBy, err)
 			}
+			deleted = true
 			pending, ender, closeSignal = started, started, nil
 		}
 		if pending == nil {
@@ -1587,10 +1606,29 @@ func (s *Session) responseNotifySA(ctx *ikeContext, msgID uint32, exchange Excha
 // RFC 7296 section 1.4.1: "Deleting an IKE SA implicitly closes any remaining Child SAs negotiated under it."
 // the caller bounds how long the exchange may take
 func (s *Session) DeleteIKE() error {
+	s.deleteIKEOnce.Do(func() {
+		s.deleteIKEErr = s.deleteIKE()
+		if s.deleteIKEErr != nil && s.deleteIKEErr != errTerminalDeleteClaimed {
+			_ = s.mux.Close()
+		}
+	})
+	return s.deleteIKEErr
+}
+
+func (s *Session) deleteIKE() error {
+	// a rekey that lost to the peer's chain holds requestMu until the IKE SA starts to close, so the close starts before the wait for requestMu
 	s.startClosing()
+	s.requestMu.Lock()
+	defer s.requestMu.Unlock()
+	s.serveMu.Lock()
+	if !s.terminalDeleteClaimed.CompareAndSwap(false, true) {
+		s.serveMu.Unlock()
+		return errTerminalDeleteClaimed
+	}
 	payloads := deleteIKEPayloads()
 	if s.serving.Load() {
-		answer, err := s.request(INFORMATIONAL, payloads)
+		s.serveMu.Unlock()
+		answer, err := s.requestLocked(INFORMATIONAL, payloads)
 		if err != nil {
 			return err
 		}
@@ -1601,7 +1639,27 @@ func (s *Session) DeleteIKE() error {
 		return nil
 	}
 	// before Run serves the session nothing drains the request queue, so a Delete sent through it would never go out
-	return s.sendUnansweredRequest(payloads)
+	// a Run starting meanwhile finds the claim and closes the mux, so serveMu stays held until this Delete is out
+	defer s.serveMu.Unlock()
+	return s.sendUnansweredRequestLocked(payloads)
+}
+
+// queuedDelete takes the Delete of the current IKE SA a caller queued, nil where the queue holds none
+// a request of any other kind it takes is refused, since the IKE SA is closing
+func (s *Session) queuedDelete() *localRequest {
+	select {
+	case req := <-s.requests:
+		if deletesIKE(req.inner) && req.context == s.currentContext() {
+			return req
+		}
+		err := error(errors.New("ike: the IKE SA is closing"))
+		if req.exchange == CREATE_CHILD_SA {
+			err = childUnsentError{err}
+		}
+		req.result <- requestResult{err: err}
+	default:
+	}
+	return nil
 }
 
 // EndAtInitialContact has Run end the session without a Delete, for a newer IKE SA on its path whose IKE_AUTH carried the peer's INITIAL_CONTACT
@@ -1641,6 +1699,10 @@ func (s *Session) startClosing() {
 func (s *Session) sendUnansweredRequest(inner []RawPayload) error {
 	s.requestMu.Lock()
 	defer s.requestMu.Unlock()
+	return s.sendUnansweredRequestLocked(inner)
+}
+
+func (s *Session) sendUnansweredRequestLocked(inner []RawPayload) error {
 	if deletesIKE(inner) && s.oldDeleteBlocked.Load() {
 		return errOldDeleteBlocked
 	}

@@ -591,6 +591,128 @@ func TestShutdownTellsPeerBeforeGoing(t *testing.T) {
 	}
 }
 
+// downDeleteLead leaves room for a lost Delete's first retransmission inside deleteGrace
+const downDeleteLead = 300 * time.Millisecond
+
+func TestDownWaitsForRunDeleteRetransmission(t *testing.T) {
+	alpha, bravo := newLoopbackMesh(t)
+	quiet := *bravo.cfg
+	quiet.Dial.To = nil
+	setServingConfig(bravo.client, &quiet)
+	if err := alpha.client.SetStateDir(t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	loopback := &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	alphaSide, err := net.ListenUDP("udp4", loopback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bravoSide, err := net.ListenUDP("udp4", loopback)
+	if err != nil {
+		_ = alphaSide.Close()
+		t.Fatal(err)
+	}
+	pointAlphaAt(t, alpha, bravo, alphaSide.LocalAddr().(*net.UDPAddr).Port)
+	var source atomic.Pointer[net.UDPAddr]
+	var armed atomic.Bool
+	var sends atomic.Int32
+	var sess *ike.Session
+	first := make(chan struct{}, 1)
+	second := make(chan bool, 1)
+	var relaying sync.WaitGroup
+	relaying.Go(func() {
+		buf := make([]byte, 65536)
+		for {
+			n, from, err := alphaSide.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			source.Store(from)
+			if armed.Load() && ikeExchange(buf[:n], ike.INFORMATIONAL, false) {
+				switch sends.Add(1) {
+				case 1:
+					first <- struct{}{}
+					continue
+				case 2:
+					second <- sess.Mux().IsClosed()
+				}
+			}
+			_, _ = bravoSide.WriteToUDP(buf[:n], &net.UDPAddr{IP: loopback.IP, Port: int(bravo.port)})
+		}
+	})
+	relaying.Go(func() {
+		buf := make([]byte, 65536)
+		for {
+			n, _, err := bravoSide.ReadFromUDP(buf)
+			if err != nil {
+				return
+			}
+			if from := source.Load(); from != nil {
+				_, _ = alphaSide.WriteToUDP(buf[:n], from)
+			}
+		}
+	})
+	t.Cleanup(func() {
+		_ = alphaSide.Close()
+		_ = bravoSide.Close()
+		relaying.Wait()
+	})
+	run(t, alpha, bravo)
+	waitFor(t, convergeBudget, "both ends established", func() bool {
+		return len(alpha.client.sessions.paths()) == 1 && len(bravo.client.sessions.paths()) == 1
+	})
+	sess = alpha.client.sessions.snapshot()[0].session
+	armed.Store(true)
+	sess.ChildFailed(errors.New("dataplane failure"))
+	select {
+	case <-first:
+	case <-time.After(convergeBudget):
+		t.Fatal("Run sent no Delete of the IKE SA")
+	}
+	time.Sleep(downDeleteLead)
+	type outcome struct {
+		result control.Result
+		err    error
+	}
+	down := make(chan outcome, 1)
+	timer := time.NewTimer(deleteGrace)
+	defer timer.Stop()
+	go func() {
+		result, err := alpha.client.Down(context.Background())
+		down <- outcome{result, err}
+	}()
+	var got outcome
+	returned := false
+	select {
+	case closed := <-second:
+		if closed {
+			t.Fatal("Run retransmitted after its mux closed")
+		}
+	case got = <-down:
+		returned = true
+		select {
+		case closed := <-second:
+			if closed {
+				t.Fatal("Run retransmitted after its mux closed")
+			}
+		default:
+			t.Fatal("Down returned before Run retransmitted its lost Delete")
+		}
+	case <-timer.C:
+		t.Fatal("Run did not retransmit its lost Delete within Down's grace")
+	}
+	if !returned {
+		select {
+		case got = <-down:
+		case <-timer.C:
+			t.Fatal("Down did not return within its Delete grace")
+		}
+	}
+	if got.err != nil || len(got.result.Acted) != 1 {
+		t.Fatalf("Down closed %+v with error %v, want the one session", got.result.Acted, got.err)
+	}
+}
+
 // RFC 7296 section 2.4: "In this case, an IKE endpoint SHOULD send a Delete payload indicating that it has closed the IKE SA unless the other endpoint is no longer responding."
 // a first Child SA the tunnel refuses to install ends the session with a Delete for the IKE SA, which ends the peer's session
 // alpha dials as connectPeer does and serves a Child SA whose encryption no ESP SA takes, and neither node dials of its own

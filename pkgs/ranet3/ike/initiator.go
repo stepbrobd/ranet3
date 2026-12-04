@@ -178,7 +178,12 @@ type Session struct {
 	oldDeleteBlocked atomic.Bool
 
 	requestMu sync.Mutex // IKEv2 permits only one outstanding local request.
-	requests  chan *localRequest
+	// terminalDeleteClaimed covers both caller and Run requests
+	terminalDeleteClaimed atomic.Bool
+	// deleteIKEOnce protects the result returned to concurrent callers
+	deleteIKEOnce sync.Once
+	deleteIKEErr  error
+	requests      chan *localRequest
 	// probes holds at most the one probe Run has not acted on
 	probes chan struct{}
 	// childRekeyEnded holds at most the one end of a Child SA rekey Run has not looked at, since Run settles every one on the Child SA schedule and one running at the Child SA's lifetime decides whether the IKE SA closes
@@ -247,6 +252,9 @@ type Session struct {
 	// drains it, so a local exchange started when this is false would wait out
 	// its caller's patience and send nothing.
 	serving atomic.Bool
+	// serveMu orders Run's start against a caller's claim of the IKE SA's Delete
+	// a caller waiting for Run holds requestMu, so Run takes no lock but this one, whose holders never wait for Run
+	serveMu sync.Mutex
 	// closing is set from the decision to close the IKE SA and never cleared, so each IKE SA current from then is one this end is trying to close
 	closing atomic.Bool
 	// closed is closed with closing set, for a wait that ends there, and closedMu guards it

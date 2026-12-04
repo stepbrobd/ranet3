@@ -411,13 +411,17 @@ func (s *sessionSet) adoptFor(path string, sess *ike.Session, preferred, dialed 
 // the Delete was answered.
 func closeSession(sess *ike.Session) {
 	done := make(chan struct{})
+	timer := time.NewTimer(deleteGrace)
+	defer timer.Stop()
 	go func() {
 		defer close(done)
-		_ = sess.DeleteIKE()
+		if err := sess.DeleteIKE(); err != nil {
+			<-sess.Mux().Done()
+		}
 	}()
 	select {
 	case <-done:
-	case <-time.After(deleteGrace):
+	case <-timer.C:
 	}
 	_ = sess.Mux().Close()
 }
