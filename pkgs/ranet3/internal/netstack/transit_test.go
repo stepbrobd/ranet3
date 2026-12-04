@@ -1019,6 +1019,29 @@ func TestDecisionAnswersOrCutsWhatIsTooBig(t *testing.T) {
 			t.Errorf("a packet that cannot be cut counted %+v", got)
 		}
 	})
+
+	for _, c := range []struct {
+		name  string
+		size  int
+		field uint16
+	}{
+		{"IPv4 whose reassembled datagram exceeds the limit", 1620, 63920 / 8},
+		{"IPv4 with an unaligned MF payload", 1405, 0x2000},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			n := newTransitNode(t, session)
+			raw := udpPacket(transitSender[4], transitFar[4], c.size, false)
+			binary.BigEndian.PutUint16(raw[6:], c.field)
+			raw = withTTL(raw, raw[8])
+			_, out, back := n.deliver(t, raw)
+			if len(out) != 0 || len(back) != 0 {
+				t.Errorf("a packet that cannot be cut left %d fragments and %d answers", len(out), len(back))
+			}
+			if got := n.m.TransitCounters(); got != (TransitCounters{TooBig: 1}) {
+				t.Errorf("a packet that cannot be cut counted %+v", got)
+			}
+		})
+	}
 }
 
 // a forwarded SYN has its MSS clamped to the session to its next hop, which the hosts at either end cannot see

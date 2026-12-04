@@ -59,7 +59,7 @@ func ipv4Packet(options []byte, field uint16, seed uint16, data int) []byte {
 // and whose fields but the length, the flags, the offset and the checksum are the original's
 // the first carries the original's options and every later one later, the options a later fragment carries
 // the offsets count 8 byte units from the original's and follow on with no gap or overlap
-// only the last may leave more fragments as the original had it, and only a lone fragment may carry no data
+// any fragment with more fragments set carries nonempty data in whole offset units, and only a lone fragment may carry no data
 // the result is the first fragment's header over all the data, with the last fragment's flags and the length recomputed
 func reassemble(tb testing.TB, fragments [][]byte, original, later []byte, mtu int) []byte {
 	tb.Helper()
@@ -102,8 +102,8 @@ func reassemble(tb testing.TB, fragments [][]byte, original, later []byte, mtu i
 			tb.Fatalf("fragment %d of %d has the flags %#04x, want %#04x", i, len(fragments), got, want)
 		}
 		carried := fragment[headerLen:]
-		if !last && (len(carried) == 0 || len(carried)%fragmentUnit != 0) {
-			tb.Fatalf("fragment %d of %d carries %d bytes of data, which is no whole number of 8 byte units", i, len(fragments), len(carried))
+		if flags&moreFragments != 0 && (len(carried) == 0 || len(carried)%fragmentUnit != 0) {
+			tb.Fatalf("fragment %d of %d carries %d bytes of data with more fragments set", i, len(fragments), len(carried))
 		}
 		data = append(data, carried...)
 		next += len(carried)
@@ -163,7 +163,7 @@ func (o *optionList) pad() {
 	}
 }
 
-// for any IPv4 packet without DF, fragment or not, with any option list and any mtu from 68 up, and any tunnel header or none
+// for any IPv4 packet without DF whose data fits a reassembled datagram and is nonempty and aligned if MF is set, with any option list and any mtu from 68 up, and any tunnel header or none
 // the fragments each fit the mtu behind that header, carry offsets in 8 byte units with the copied options in every one, check their header sums
 // and reassemble to the packet
 // exact multiples of the data a fragment carries, and one byte either side, are tried before anything is drawn
@@ -194,7 +194,9 @@ func TestFragmentsReassembleToThePacket(t *testing.T) {
 				chunk := (mtu - ipv4HeaderLen - len(options.written)) &^ (fragmentUnit - 1)
 				for _, data := range []int{0, 1, chunk - 1, chunk, chunk + 1, 3*chunk - 1, 3 * chunk, 3*chunk + 1} {
 					check(t, options, 0, 0, data, mtu, outer)
-					check(t, options, moreFragments|5, 0x1234, data, mtu, outer)
+					if data > 0 && data%fragmentUnit == 0 {
+						check(t, options, moreFragments|5, 0x1234, data, mtu, outer)
+					}
 				}
 			}
 		}
@@ -219,9 +221,13 @@ func TestFragmentsReassembleToThePacket(t *testing.T) {
 		options.pad()
 		headerLen := ipv4HeaderLen + len(options.written)
 		data := hegel.Draw(ht, pbt.Spanning(0, maxDatagram-headerLen))
-		offset := hegel.Draw(ht, pbt.Spanning(0, (maxDatagram-data)/fragmentUnit))
+		more := hegel.Draw(ht, hegel.Booleans())
+		if more {
+			data = max(fragmentUnit, data&^(fragmentUnit-1))
+		}
+		offset := hegel.Draw(ht, pbt.Spanning(0, (maxDatagram-ipv4HeaderLen-data)/fragmentUnit))
 		field := uint16(offset)
-		if hegel.Draw(ht, hegel.Booleans()) {
+		if more {
 			field |= moreFragments
 		}
 		if hegel.Draw(ht, hegel.Booleans()) {
@@ -231,6 +237,34 @@ func TestFragmentsReassembleToThePacket(t *testing.T) {
 		mtu := hegel.Draw(ht, pbt.Spanning(68, max(68, headerLen+data+fragmentUnit)))
 		check(ht, options, field, seed, data, mtu, hegel.Draw(ht, hegel.Binary(0, maxIPv4HeaderLen)))
 	})
+}
+
+func TestFragmentsRefuseDataPastDatagram(t *testing.T) {
+	raw := ipv4Packet(nil, 63920/fragmentUnit, 0, 1600)
+	prefix := []byte("kept")
+	out, fault, ok := AppendFragments(prefix, nil, raw, 1400)
+	if ok || fault != 0 || !bytes.Equal(out, prefix) {
+		t.Fatalf("fragment beyond the largest datagram returned ok=%t fault=%d out=%d bytes", ok, fault, len(out))
+	}
+}
+
+func TestFragmentsRefuseMisalignedMoreFragments(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		data int
+	}{
+		{"empty", 0},
+		{"partial", 1385},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			raw := ipv4Packet(nil, moreFragments, 0, c.data)
+			prefix := []byte("kept")
+			out, fault, ok := AppendFragments(prefix, nil, raw, 1400)
+			if ok || fault != 0 || !bytes.Equal(out, prefix) {
+				t.Fatalf("MF with %d data bytes returned ok=%t fault=%d out=%d bytes", c.data, ok, fault, len(out))
+			}
+		})
+	}
 }
 
 // what RFC 791 section 3.2 cannot cut, or a reassembly could not put back, is refused and dst comes back as it was, with no tunnel header on it

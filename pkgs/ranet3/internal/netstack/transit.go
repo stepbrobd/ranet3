@@ -683,7 +683,7 @@ func (m *Mesh) ownAddress(address netip.Addr) bool {
 }
 
 // forwardOne puts raw, one packet of version, into b for peer, and reports what became of it
-// a packet larger than peer's session is answered over IPv6 and with DF, quoting it as it arrived, and cut into fragments otherwise, or dropped with no answer as too big where its data from its fragment offset runs past 65535 octets, which AppendFragments refuses to cut
+// a packet larger than peer's session is answered over IPv6 and with DF, quoting it as it arrived, and cut into fragments otherwise, or dropped with no answer if AppendFragments refuses it
 // anything else has its hop limit or TTL taken down and its MSS clamped to peer's session
 // it reports the fragments it cut the packet into, and keeps the fate of the answer it sent in draw, nil for none
 func (m *Mesh) forwardOne(b *outboundBatch, raw []byte, version byte, peer *Peer, draw *answerDraw) (reason transitReason, fragments int) {
