@@ -398,7 +398,7 @@ func TestReadinessFollowsTheLookupsOverDrawnAnswers(t *testing.T) {
 			var want [2]bool
 			var wantAsked []Lookup
 			var named []string
-			skips := false
+			var skipped [2]bool
 			for i, family := range []uint8{egress.FamilyIPv4, egress.FamilyIPv6} {
 				advertised := slices.ContainsFunc(plain(cfg.Advertise), func(prefix netip.Prefix) bool { return prefix.Addr().Is4() == (i == 0) })
 				forwards := []bool{now.forward4, now.forward6}[i]
@@ -411,7 +411,7 @@ func TestReadinessFollowsTheLookupsOverDrawnAnswers(t *testing.T) {
 				}
 				lookups, prefixes := modelLookups(cfg, tun, members, family)
 				wantAsked = append(wantAsked, lookups...)
-				skips = skips || len(lookups) == 0
+				skipped[i] = len(lookups) == 0
 				failed := modelUnheld(addresses, held)
 				if failed == "" && len(lookups) > 0 {
 					failed = modelFailure(lookups, prefixes, host, tun)
@@ -457,8 +457,17 @@ func TestReadinessFollowsTheLookupsOverDrawnAnswers(t *testing.T) {
 			if wantCall := [3]bool{want[0], want[1], serves}; got != wantCall {
 				ht.Fatalf("pass %d over %+v left Ready holding %v, want %v", pass, now, got, wantCall)
 			}
-			if (stats.Skipped != "") != skips {
-				ht.Fatalf("pass %d with members %v says it skipped %q, want a skip %v", pass, members, stats.Skipped, skips)
+			var wantSkipped string
+			switch skipped {
+			case [2]bool{true, false}:
+				wantSkipped = "lookup skipped, the mesh routes no other node's ipv4 prefix inside overlay"
+			case [2]bool{false, true}:
+				wantSkipped = "lookup skipped, the mesh routes no other node's ipv6 prefix inside overlay"
+			case [2]bool{true, true}:
+				wantSkipped = "lookup skipped, the mesh routes no other node's ipv4 or ipv6 prefix inside overlay"
+			}
+			if stats.Skipped != wantSkipped {
+				ht.Fatalf("pass %d with members %v says it skipped %q, want %q", pass, members, stats.Skipped, wantSkipped)
 			}
 		}
 		for i := 1; i < len(calls); i++ {
