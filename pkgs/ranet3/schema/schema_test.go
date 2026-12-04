@@ -210,6 +210,25 @@ func TestBothDecodersRefuseTheSameSpellings(t *testing.T) {
 	}
 }
 
+func TestDurationRefusesOverflowInEveryEncoding(t *testing.T) {
+	const overflow = "9223372036854775808ns"
+	var text Duration
+	if err := text.UnmarshalText([]byte(overflow)); err == nil {
+		t.Error("text accepted an overflowing duration")
+	}
+
+	var fromJSON holder
+	if err := json.Unmarshal([]byte(`{"interval":"`+overflow+`"}`), &fromJSON); err == nil {
+		t.Error("json accepted an overflowing duration")
+	}
+	if _, err := decodeYAML(t, "interval: "+overflow+"\n"); err == nil {
+		t.Error("yaml accepted an overflowing duration")
+	}
+	if _, err := decodeTOML(t, "interval = \""+overflow+"\"\n"); err == nil {
+		t.Error("toml accepted an overflowing duration")
+	}
+}
+
 // An alias reads inside an announcement as it reads everywhere else in a file,
 // in a value and in a key. The decoder follows one before it hands a node to
 // an unmarshaler, while the announcement's own walk handed the alias node on:
