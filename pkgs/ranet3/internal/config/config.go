@@ -406,10 +406,14 @@ func markSignedZeros(body []byte) []byte {
 				i++
 			} else if body[i] == quote {
 				if multiline {
-					if i+2 < len(body) && body[i+1] == quote && body[i+2] == quote {
-						quote = 0
-						i += 2
+					j := i
+					for j < len(body) && body[j] == quote {
+						j++
 					}
+					if j-i >= 3 {
+						quote = 0
+					}
+					i = j - 1
 				} else {
 					quote = 0
 				}

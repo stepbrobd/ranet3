@@ -25,9 +25,20 @@ endpoints = [{ serial = "0", family = "ip4" }]
 `
 	c, _, _, _ := reloadOf(t, func(*config.Config) {})
 	before := c.config()
+	withKey := func(quoted string) string {
+		return strings.Replace(body, `key = "key.pem"`, quoted, 1) + "mtu = -0\n"
+	}
 	for name, entry := range map[string]struct{ text, key string }{
-		"link mtu":          {body + "mtu = -0\n", "link.mtu"},
-		"nested inline key": {"cap = { egress = { share = -0 } }\n" + body, "cap.egress.share"},
+		"link mtu":                     {body + "mtu = -0\n", "link.mtu"},
+		"nested inline key":            {"cap = { egress = { share = -0 } }\n" + body, "cap.egress.share"},
+		"basic one quote":              {withKey(`key = "key.pem\""`), "link.mtu"},
+		"basic two quotes":             {withKey(`key = "key.pem\"\""`), "link.mtu"},
+		"literal one quote":            {withKey(`key = 'key.pem"'`), "link.mtu"},
+		"literal two quotes":           {withKey(`key = 'key.pem""'`), "link.mtu"},
+		"multiline basic one quote":    {withKey(`key = """key.pem""""`), "link.mtu"},
+		"multiline basic two quotes":   {withKey(`key = """key.pem"""""`), "link.mtu"},
+		"multiline literal one quote":  {withKey(`key = '''key.pem''''`), "link.mtu"},
+		"multiline literal two quotes": {withKey(`key = '''key.pem'''''`), "link.mtu"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "config.toml")
