@@ -23,7 +23,7 @@ func TestRevokedConfiguration(t *testing.T) {
 		{".json", fmt.Sprintf(`{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json","revoked":[{"key":%q,"height":1}]},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`, testAuthority)},
 	} {
 		cfg, err := load(t, format.extension, format.body)
-		if err != nil || len(cfg.Auth.Revoked) != 1 || cfg.Auth.Revoked[0].Height != 1 {
+		if err != nil || len(cfg.Auth.Revoked) != 1 || cfg.Auth.Revoked[0].Key != testAuthority || cfg.Auth.Revoked[0].Height != 1 {
 			t.Fatalf("load revoked in %s: %+v, %v", format.extension, cfg, err)
 		}
 	}
@@ -62,6 +62,21 @@ func TestRevokedConfiguration(t *testing.T) {
 	}
 	if err := (Auth{Revoked: keys}).validateTrustKeys(); err == nil {
 		t.Fatal("accepted 65 distinct keys")
+	}
+}
+
+func TestLoadRejectsMalformedRevokedKeys(t *testing.T) {
+	for _, format := range []struct {
+		extension string
+		body      string
+	}{
+		{".toml", strings.Replace(nodeTOML, "trust = \"trust.json\"", "trust = \"trust.json\"\nrevoked = [{ key = \"not base64\", height = 1 }]", 1)},
+		{".yaml", strings.Replace(nodeYAML, "  trust: trust.json", "  trust: trust.json\n  revoked: [{ key: \"not base64\", height: 1 }]", 1)},
+		{".json", fmt.Sprintf(`{"node":"example/laptop","auth":{"key":"key.pem","trust":"trust.json","revoked":[{"key":%q,"height":1}]},"link":{"port":13000,"endpoints":[{"serial":"0","family":"ip4"}]},"dial":{"all":true}}`, "not base64")},
+	} {
+		if _, err := load(t, format.extension, format.body); err == nil {
+			t.Errorf("loaded malformed revoked key in %s", format.extension)
+		}
 	}
 }
 
