@@ -99,6 +99,13 @@ func TestEventsAnswerTheRecorder(t *testing.T) {
 			t.Errorf("%s answered %d %q", query, status, body)
 		}
 	}
+	if status, body := get(t, server.Client(), server.URL+PathDebugEvents+"?since="); status != http.StatusBadRequest || body != "since takes a duration such as 5m, not \"\"\n" {
+		t.Errorf("an empty since answered %d %q", status, body)
+	}
+	if status, body := get(t, server.Client(), server.URL+PathDebugEvents); status != http.StatusOK || strings.Count(body, "\n") != 3 || src.asked().Since != 0 {
+		t.Errorf("an absent since answered %d %q with query %+v", status, body, src.asked())
+	}
+
 	for _, row := range []struct{ query, name string }{
 		{"peer=one&peer=two", "peer"},
 		{"since=5m&since=bad", "since"},

@@ -94,7 +94,8 @@ func parseEventQuery(values url.Values) (EventQuery, error) {
 			query.Attrs[key] = value
 		}
 	}
-	if since := values.Get("since"); since != "" {
+	if values.Has("since") {
+		since := values.Get("since")
 		window, err := ParseInputDuration(since)
 		if err != nil || window < 0 {
 			return EventQuery{}, fmt.Errorf("since takes a duration such as 5m, not %q", since)
