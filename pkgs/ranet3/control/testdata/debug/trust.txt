@@ -1,0 +1,9 @@
+Path       /etc/ranet3/trust.cose
+Height     3
+Previous   0a0b
+Digest     0c0d
+Algorithm  Ed25519 (-19)
+Key        SHA256:AAAA
+Read at    2026-12-04T12:00:00Z
+Nodes      2 in 1 organizations, 1 sharing a key
+Refused    height 4 (older) at 2026-12-04T12:01:00Z

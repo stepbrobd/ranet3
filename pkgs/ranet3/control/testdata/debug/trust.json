@@ -1,0 +1,23 @@
+{
+  "path": "/etc/ranet3/trust.cose",
+  "height": 3,
+  "previous": "0a0b",
+  "digest": "0c0d",
+  "algorithm": "Ed25519",
+  "key": "SHA256:AAAA",
+  "read_at": "2026-12-04T12:00:00Z",
+  "nodes": 2,
+  "organizations": 1,
+  "shared": 1,
+  "document": {
+    "nodes": []
+  },
+  "refused": {
+    "reason": "older",
+    "at": "2026-12-04T12:01:00Z",
+    "height": 4,
+    "digest": "0e0f",
+    "held_height": 3,
+    "held_digest": "0c0d"
+  }
+}
