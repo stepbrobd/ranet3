@@ -136,7 +136,10 @@ func emitInboundBatches(completed <-chan *inboundBatch, recycle chan<- *inboundB
 // core those stages run inline, avoiding queues that cannot provide parallelism.
 // emit is handed each result with the outer ECN field of its datagram, nil when every one arrived Not-ECT,
 // and a hold on the storage the results lie in, which receiveESP releases once emit returns.
-func receiveESP(mux *transport.Mux, workers int, decrypt func([][]byte, []inboundDecrypted) []inboundDecrypted, emit func([]inboundDecrypted, []inboundECN, netstack.Hold)) error {
+func receiveESP(mux interface {
+	RecvESPBatchConcurrent() (*transport.Received, error)
+	Close() error
+}, workers int, decrypt func([][]byte, []inboundDecrypted) []inboundDecrypted, emit func([]inboundDecrypted, []inboundECN, netstack.Hold)) error {
 	if workers <= 1 {
 		results := make([]inboundDecrypted, 0, 128)
 		for {
