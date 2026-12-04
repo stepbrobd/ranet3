@@ -128,6 +128,38 @@ Beside them are `go.mod`, `go.sum`, `gomod2nix.toml` and a `REUSE.toml` of its
 own. A file `a.md` serves at `/a/`, and so does `a/index.md`. Both in one
 directory fail the build.
 
+`internal/site/docsGroups` in `markdown.go` groups docs pages by the directories
+under `pages/docs/`, and `internal/site/docsNav` in `content.go` adds the
+current page's second level headings. `internal/pages/Docs` in `docs.templ`
+places the groups in a sidebar that stays beside the page and scrolls on its own
+from `md` up, and in a fold above the page below that width. Its `navScript`
+keeps folded groups and the sidebar's scroll position across pages.
+
+`internal/pages/search` in `docs.templ` puts search above the article.
+`internal/site/searchIndex` in `search.go` takes each docs page's title,
+headings and section text to make `/docs/index.json`. `internal/site/Render` in
+`site.go` adds it to the site's output. `static/docs.js` loads that index when
+search is first used, matching typed text, stems and then nearby spellings.
+
+`internal/site/markdown` in `markdown.go` makes an `index.md` beside every docs
+page's `index.html` from its source Markdown, with short frontmatter, its
+description and any unvetted notice. It rewrites links to docs pages to the
+absolute address of their `index.md`, and other links into the site to absolute
+addresses. `internal/site/Render` in `site.go` includes these files in the
+output, and `internal/pages/Docs` in `docs.templ` offers Copy as Markdown and
+View as Markdown beside the updated date. `ui/Head` in `head.templ` names the
+Markdown file as an alternate. `internal/site/docsList` in `markdown.go` makes
+`/llms.txt`, which `Render` includes with every docs page grouped by directory,
+linked to its `index.md` and followed by its description.
+
+`internal/site/Build` in `build.go` writes `Render`'s outputs to disk and copies
+`static/docs.js` to the site.
+
+`internal/pages/pageTitle` in `layout.templ` gives the front page the title
+"RANet3" and other pages "\<title> @ RANet3". `internal/pages/docsTitle` in
+`docs.templ` gives the docs front page "RANet3 Documentation" and other docs
+pages "\<title> @ RANet3 Documentation".
+
 Every page's frontmatter carries `title`, `description`, `created` and
 `updated`, a page in the docs layout also an `order`, its place in the sidebar,
 and a news post also `authors`, naming at least one. `layout` is optional: under
@@ -154,6 +186,13 @@ link to a page that does not exist, a link to a heading the page does not have,
 a code block in a language chroma has no lexer for, and a `ui-` element that
 names no component or holds content. A relative link to a `.md` file serves as
 the path of that page.
+
+In a docs page, write a link to another page or file of the site as
+`[text](destination)`, for example `[Testing](testing.md)`. The build refuses a
+reference link such as `[Testing][test]` with `[test]: testing.md`, or an
+angle-bracket destination such as `[Testing](<testing.md>)`.
+`internal/site/newSourceLink` in `markdown.go` checks this form for links into
+the site. Links off the site may take any form.
 
 `.github/workflows/pages.yaml` deploys `raweb3` to GitHub Pages when a push to
 `master` of `ranet3/ranet3` changes `pkgs/raweb3`, the workflow, `flake.nix`,
