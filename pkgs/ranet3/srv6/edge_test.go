@@ -107,6 +107,43 @@ func TestEdgeRefusesAHeaderLongerThanThePacket(t *testing.T) {
 	checkEdge(t, "a header claiming more octets than the packet holds", long, EdgeInvalid, 0, 0)
 }
 
+// RFC 8200 section 4.5 requires a full Fragment header
+func TestEdgeRefusesIncompleteFragmentHeader(t *testing.T) {
+	later := edgeChain(laterFrag)
+	checkEdge(t, "a cut later fragment", later[:ipv6HeaderLen+4], EdgeInvalid, 0, 0)
+	first := edgeChain(fragHead)
+	first[ipv6HeaderLen+3] = 1
+	checkEdge(t, "a cut first fragment", first[:ipv6HeaderLen+4], EdgeInvalid, 0, 0)
+}
+
+// RFC 8200 section 4.5 requires a complete first-fragment extension chain
+func TestEdgeRefusesIncompleteFirstFragmentChain(t *testing.T) {
+	first := edgeChain(fragHead, destOpts)
+	first[ipv6HeaderLen+3] = 1
+	checkEdge(t, "a cut first-fragment destination option", first[:ipv6HeaderLen+extensionUnit+4], EdgeInvalid, 0, 0)
+	checkEdge(t, "a complete first-fragment chain", first, EdgePass, nextHeaderFragment, ipv6HeaderLen)
+}
+
+func TestEdgeBoundsFirstFragmentChain(t *testing.T) {
+	for _, prefix := range []int{0, 4, maxEdgeHeaders - 1} {
+		headers := append(slices.Repeat([]edgeHeader{destOpts}, prefix), fragHead)
+		headers = append(headers, slices.Repeat([]edgeHeader{destOpts}, maxEdgeHeaders-len(headers))...)
+		fragmentAt := ipv6HeaderLen + prefix*extensionUnit
+
+		atBound := edgeChain(headers...)
+		atBound[fragmentAt+3] = 1
+		checkEdge(t, "complete first fragment at the bound", atBound, EdgePass, nextHeaderFragment, fragmentAt)
+
+		overflow := edgeChain(append(headers, destOpts)...)
+		overflow[fragmentAt+3] = 1
+		checkEdge(t, "complete first fragment over the bound", overflow, EdgeInvalid, 0, 0)
+	}
+
+	late := edgeChain(append(slices.Repeat([]edgeHeader{destOpts}, maxEdgeHeaders), fragHead)...)
+	late[ipv6HeaderLen+maxEdgeHeaders*extensionUnit+3] = 1
+	checkEdge(t, "first fragment beyond the bound", late, EdgeInvalid, 0, 0)
+}
+
 // a header the walk does not recognize, here the experimental 253 of RFC 4727, passes unexamined, as RFC 7045 section 2.1 asks
 func TestEdgePassesAHeaderItDoesNotRecognize(t *testing.T) {
 	unknown := edgeHeader{kind: 253}

@@ -3,6 +3,8 @@
 
 package srv6
 
+import "encoding/binary"
+
 // EdgeVerdict is WalkEdge's finding on a packet entering the SR domain from outside it
 type EdgeVerdict uint8
 
@@ -15,11 +17,10 @@ const (
 	EdgeInvalid
 )
 
-// WalkEdge walks raw, an IPv6 packet entering the SR domain, past its hop-by-hop, destination options, routing and authentication headers, RFC 8200 section 4
-// and the header of an atomic fragment, so it reads every header a SID of this node's walk proceeds past
-// it refuses a routing header of the deprecated types 0 and 1, of type 4, the SRH, which RFC 8754 section 5.1 drops at the domain's edge
-// or of a type this node does not recognize, which can steer a packet as the SRH does
-// it reports where the walk stopped, the next header there and its offset, any other fragment header, ESP or header of another kind passing unexamined as RFC 7045 section 2.1 asks
+// WalkEdge walks raw, an IPv6 packet entering the SR domain from outside it
+// it refuses incomplete Fragment headers and first fragments with incomplete extension chains under RFC 8200 section 4.5
+// it refuses routing headers that can steer a packet inside the domain under RFC 8754 section 5.1
+// it reports where the walk stopped, leaving later fragments and other unrecognized headers unexamined under RFC 7045 section 2.1
 // raw holds at least the fixed header
 func WalkEdge(raw []byte) (verdict EdgeVerdict, next byte, offset int) {
 	next, offset = raw[6], ipv6HeaderLen
@@ -27,8 +28,29 @@ func WalkEdge(raw []byte) (verdict EdgeVerdict, next byte, offset int) {
 		switch next {
 		case nextHeaderHopByHop, nextHeaderDestOpts, nextHeaderRouting, nextHeaderAuth:
 		case nextHeaderFragment:
-			// a SID walks past no Fragment header but an atomic fragment's whole 8 octets, so the walk leaves any other unexamined
-			if len(raw) < offset+extensionUnit || !atomicFragment(raw, offset) {
+			following, end, ok := StepExtension(raw, next, offset)
+			if !ok || end > len(raw) {
+				return EdgeInvalid, next, offset
+			}
+			if !atomicFragment(raw, offset) {
+				if binary.BigEndian.Uint16(raw[offset+2:])&0xfff8 == 0 {
+					if steps == maxEdgeHeaders {
+						return EdgeInvalid, next, offset
+					}
+					for read, kind, at := steps+1, following, end; ; read++ {
+						step, after, end := stepHeader(raw, kind, at)
+						switch step {
+						case stepShort, stepLong:
+							return EdgeInvalid, kind, at
+						case stepUpper, stepFragment:
+							return EdgePass, next, offset
+						}
+						if read == maxEdgeHeaders {
+							return EdgeInvalid, kind, at
+						}
+						kind, at = after, end
+					}
+				}
 				return EdgePass, next, offset
 			}
 		default:

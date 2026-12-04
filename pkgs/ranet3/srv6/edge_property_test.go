@@ -26,22 +26,47 @@ var (
 const edgeBound = 16
 
 // edge is the model's verdict on the walk of a packet entering the mesh, of p.length octets, RFC 8200 section 4
-// the walk reads the edgeRead headers, edgeBound at most, and stops at the first header of any other kind, at a fragment header other than an atomic fragment's whole one
-// or at what ends the chain
-// a header it reads that the packet ends inside is invalid, the one past the bound it would read is invalid, and a routing header of a type outside edgeForwarded is refused
+// an incomplete Fragment header or first-fragment extension chain is invalid
+// later fragments and unknown headers stop the walk, and the bound and unforwarded routing types are refused
 // on a pass it gives the header the walk stopped at and where that header starts
 func (p laidPacket) edge() (EdgeVerdict, byte, int) {
-	start := ipv6HeaderLen
+	start, fragment := ipv6HeaderLen, -1
 	for i, h := range p.headers {
+		if fragment >= 0 {
+			if !slices.Contains(edgeRead, h.kind) {
+				return EdgePass, 44, fragment
+			}
+			if p.length < start+h.octets {
+				return EdgeInvalid, h.kind, start
+			}
+			if h.kind == 44 && h.more {
+				return EdgePass, 44, fragment
+			}
+			if i == edgeBound {
+				return EdgeInvalid, h.kind, start
+			}
+			start += h.octets
+			continue
+		}
 		switch {
-		case !slices.Contains(edgeRead, h.kind), h.kind == 44 && (h.more || p.length < start+h.octets):
+		case !slices.Contains(edgeRead, h.kind):
 			return EdgePass, h.kind, start
-		case i == edgeBound || p.length < start+h.octets:
+		case p.length < start+h.octets:
 			return EdgeInvalid, h.kind, start
+		case i == edgeBound:
+			return EdgeInvalid, h.kind, start
+		case h.kind == 44 && h.more:
+			fragment = start
 		case h.kind == 43 && !slices.Contains(edgeForwarded, h.fill):
 			return EdgeRoutingHeader, h.kind, start
 		}
 		start += h.octets
+	}
+	if p.last == 44 && p.length < start+extensionUnit {
+		return EdgeInvalid, p.last, start
+	}
+	if fragment >= 0 {
+		return EdgePass, 44, fragment
 	}
 	return EdgePass, p.last, start
 }
