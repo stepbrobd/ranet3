@@ -61,11 +61,21 @@ func TestIPv6DatagramPastSocketPathMTUIsAnswered(t *testing.T) {
 	if err := onSocket(conn, fitDatagrams); err != nil {
 		t.Fatal(err)
 	}
-	mtu, err := socketPathMTU(conn, true)
+	var mtu int
+	err = onSocket(conn, func(fd int) error {
+		info, err := unix.GetsockoptIPv6MTUInfo(fd, unix.IPPROTO_IPV6, unix.IPV6_PATHMTU)
+		if err == nil {
+			mtu = int(info.Mtu)
+		}
+		return err
+	})
 	if err != nil || mtu != loopback.MTU {
 		t.Fatalf("socket path MTU = %d, %v, want loopback MTU %d", mtu, err, loopback.MTU)
 	}
-	raw := udpDatagram(netip.AddrPortFrom(leaf6, 40000), to, make([]byte, mtu-40-8+1))
+	h.x.rt.Platform.Route = func(netip.Addr) (Link, bool, error) {
+		return Link{MTU: loopback.MTU + 2}, true, nil
+	}
+	raw := udpDatagram(netip.AddrPortFrom(leaf6, 40000), to, make([]byte, loopback.MTU-40-8+1))
 	d, ok := readDatagram(raw)
 	if !ok {
 		t.Fatal("datagram does not read")
@@ -76,8 +86,8 @@ func TestIPv6DatagramPastSocketPathMTUIsAnswered(t *testing.T) {
 		t.Fatalf("send refused %t, closed %t, want neither", refused, closed)
 	}
 	answers := h.mesh.answered()
-	if len(answers) != 1 || answers[0].kind != netstack.ExitTooBig || answers[0].mtu != mtu {
-		t.Fatalf("answers = %v, want one Packet Too Big at %d", answers, mtu)
+	if len(answers) != 1 || answers[0].kind != netstack.ExitTooBig || answers[0].mtu != loopback.MTU {
+		t.Fatalf("answers = %v, want one Packet Too Big at %d", answers, loopback.MTU)
 	}
 	if got := h.count(false, reasonUnsent); got != 0 {
 		t.Errorf("udp unsent = %d, want zero", got)
