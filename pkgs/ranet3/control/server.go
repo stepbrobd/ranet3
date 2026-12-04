@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"syscall"
 	"time"
@@ -359,17 +360,27 @@ func registerVerb(mux *http.ServeMux, path string, sink Sink, timeout time.Durat
 				return
 			}
 			type answer struct {
-				result Result
-				err    error
+				result  Result
+				err     error
+				aborted bool
 			}
 			done := make(chan answer, 1)
 			go func() {
 				defer func() { <-verbs }()
+				defer func() {
+					if p := recover(); p != nil {
+						slog.Warn("http: panic serving control verb", "panic", p, "stack", string(debug.Stack()))
+						done <- answer{aborted: true}
+					}
+				}()
 				result, err := run(ctx, sink, request)
-				done <- answer{result, err}
+				done <- answer{result: result, err: err}
 			}()
 			select {
 			case reply := <-done:
+				if reply.aborted {
+					panic(http.ErrAbortHandler)
+				}
 				answerResult(w, reply.result, reply.err)
 			case <-ctx.Done():
 				w.Header().Set("Connection", "close")

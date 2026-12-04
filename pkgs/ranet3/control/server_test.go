@@ -654,6 +654,40 @@ func TestRecoveredPanicIsLoggedAtWarn(t *testing.T) {
 	}
 }
 
+func TestVerbPanicIsLoggedAndClosesOnlyItsRequest(t *testing.T) {
+	logged := &lockedBuffer{}
+	logtest.SetDefault(t, slog.New(slog.NewTextHandler(logged, &slog.HandlerOptions{Level: slog.LevelWarn})))
+	sink := &writingSource{}
+	verbs := make(chan struct{}, 1)
+	var once sync.Once
+	mux := http.NewServeMux()
+	registerVerb(mux, PathReload, sink, writeTimeout, verbs, func(ctx context.Context, s Sink, _ Request) (Result, error) {
+		once.Do(func() { panic("a verb's panic") })
+		return s.Reload(ctx)
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+
+	if response, err := server.Client().Post(server.URL+PathReload, "application/json", nil); err == nil {
+		response.Body.Close()
+		t.Fatal("a panicking verb answered instead of closing its request")
+	}
+	deadline := time.Now().Add(testWait)
+	for len(verbs) != 0 && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(verbs) != 0 {
+		t.Fatal("a panicking verb kept its slot")
+	}
+	if line := logged.String(); !strings.Contains(line, "level=WARN") || !strings.Contains(line, "a verb's panic") {
+		t.Errorf("a recovered verb panic left %q in a log at warn", line)
+	}
+	response := post(t, server.URL+PathReload, "")
+	if response.StatusCode != http.StatusOK {
+		t.Errorf("a reload after the panic answered %s, want 200", response.Status)
+	}
+}
+
 // onePipe hands a server one connection and then blocks, which is enough to
 // watch what the server does with that one.
 type onePipe struct {
