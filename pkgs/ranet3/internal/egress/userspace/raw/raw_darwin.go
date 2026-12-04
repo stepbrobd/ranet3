@@ -100,14 +100,14 @@ func (s *Sockets) Send(packet []byte) error {
 		return err
 	}
 	var sent error
-	if err := sock.raw.Control(func(fd uintptr) { sent = sendFrom(int(fd), from.Is6(), to, hops, class, message) }); err != nil {
+	if err := sock.raw.Control(func(fd uintptr) { sent = sendFrom(int(fd), from.Is6(), to, hops, class, message, unix.Sendto) }); err != nil {
 		return err
 	}
 	return sent
 }
 
-// sendFrom sends message to to from fd at hops with class
-func sendFrom(fd int, ipv6 bool, to netip.Addr, hops, class byte, message []byte) error {
+// sendFrom sends message without waiting for space on fd
+func sendFrom(fd int, ipv6 bool, to netip.Addr, hops, class byte, message []byte, sendto func(int, []byte, int, unix.Sockaddr) error) error {
 	if ipv6 {
 		if err := unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_UNICAST_HOPS, int(hops)); err != nil {
 			return err
@@ -115,7 +115,7 @@ func sendFrom(fd int, ipv6 bool, to netip.Addr, hops, class byte, message []byte
 		if err := unix.SetsockoptInt(fd, unix.IPPROTO_IPV6, unix.IPV6_TCLASS, int(class)); err != nil {
 			return err
 		}
-		return unix.Sendto(fd, message, 0, &unix.SockaddrInet6{Addr: to.As16()})
+		return sendto(fd, message, unix.MSG_DONTWAIT, &unix.SockaddrInet6{Addr: to.As16()})
 	}
 	if err := unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_TTL, int(hops)); err != nil {
 		return err
@@ -123,7 +123,7 @@ func sendFrom(fd int, ipv6 bool, to netip.Addr, hops, class byte, message []byte
 	if err := unix.SetsockoptInt(fd, unix.IPPROTO_IP, unix.IP_TOS, int(class)); err != nil {
 		return err
 	}
-	return unix.Sendto(fd, message, 0, &unix.SockaddrInet4{Addr: to.As4()})
+	return sendto(fd, message, unix.MSG_DONTWAIT, &unix.SockaddrInet4{Addr: to.As4()})
 }
 
 // socket is the socket bound to from, opened where none is, another closed

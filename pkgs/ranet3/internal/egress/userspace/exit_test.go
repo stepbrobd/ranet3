@@ -954,7 +954,9 @@ var errRawClosed = errors.New("raw closed")
 
 // fakeRaw records each packet sent through it, and closes with closeErr
 type fakeRaw struct {
-	closeErr error
+	closeErr    error
+	sendErr     error
+	sendStarted chan struct{}
 
 	mu     sync.Mutex
 	sent   [][]byte
@@ -964,6 +966,12 @@ type fakeRaw struct {
 func (r *fakeRaw) Send(packet []byte) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.sendStarted != nil {
+		close(r.sendStarted)
+	}
+	if r.sendErr != nil {
+		return r.sendErr
+	}
 	r.sent = append(r.sent, bytes.Clone(packet))
 	return nil
 }

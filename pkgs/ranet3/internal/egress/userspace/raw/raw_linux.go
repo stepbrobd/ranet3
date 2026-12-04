@@ -34,13 +34,17 @@ func New() (*Sockets, error) {
 	return &Sockets{v4: v4, v6: v6}, nil
 }
 
-// Send sends packet, a whole IPv4 or IPv6 packet, toward its destination
+// Send sends packet without waiting for space on the raw socket
 func (s *Sockets) Send(packet []byte) error {
+	return sendPacket(s.v4, s.v6, packet, unix.Sendto)
+}
+
+func sendPacket(v4, v6 int, packet []byte, sendto func(int, []byte, int, unix.Sockaddr) error) error {
 	switch {
 	case len(packet) >= 20 && packet[0]>>4 == 4:
-		return unix.Sendto(s.v4, packet, 0, &unix.SockaddrInet4{Addr: [4]byte(packet[16:20])})
+		return sendto(v4, packet, unix.MSG_DONTWAIT, &unix.SockaddrInet4{Addr: [4]byte(packet[16:20])})
 	case len(packet) >= 40 && packet[0]>>4 == 6:
-		return unix.Sendto(s.v6, packet, 0, &unix.SockaddrInet6{Addr: [16]byte(packet[24:40])})
+		return sendto(v6, packet, unix.MSG_DONTWAIT, &unix.SockaddrInet6{Addr: [16]byte(packet[24:40])})
 	}
 	return errNotIP
 }

@@ -93,6 +93,36 @@ func TestSendRefusesWhatIsNoICMPMessage(t *testing.T) {
 	}
 }
 
+func TestSendFromWouldBlockWithoutWaiting(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		domain int
+		to     netip.Addr
+	}{
+		{"ipv4", unix.AF_INET, netip.IPv4Unspecified()},
+		{"ipv6", unix.AF_INET6, netip.IPv6Unspecified()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			fd, err := unix.Socket(c.domain, unix.SOCK_DGRAM, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer unix.Close(fd)
+			sent := false
+			err = sendFrom(fd, c.domain == unix.AF_INET6, c.to, 64, 0, []byte("icmp"), func(_ int, _ []byte, flags int, _ unix.Sockaddr) error {
+				sent = true
+				if flags != unix.MSG_DONTWAIT {
+					t.Errorf("send flags %d, want MSG_DONTWAIT", flags)
+				}
+				return unix.EWOULDBLOCK
+			})
+			if !sent || !errors.Is(err, unix.EWOULDBLOCK) {
+				t.Errorf("send called %t, error %v, want would-block", sent, err)
+			}
+		})
+	}
+}
+
 // boundTo is the address getsockname reads from sock, which is not nil
 func boundTo(t *testing.T, sock *socket) netip.Addr {
 	t.Helper()
