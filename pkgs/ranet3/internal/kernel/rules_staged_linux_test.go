@@ -1586,6 +1586,115 @@ func TestNetlinkStagedReleaseAtTheUplinksFarEnd(t *testing.T) {
 	}
 }
 
+func TestNetlinkStagedNoneReleaseRefusesOutsideAtEachWrite(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the real netlink path needs root on linux")
+	}
+	netnstest.EnterEmpty(t)
+	conn, err := dialNetlink()
+	if err != nil {
+		t.Fatalf("dial rtnetlink: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	const meshName, uplinkName = "ranetpk0", "ranetpkup0"
+	mesh, uplink := stagedFarEnd(t, meshName), stagedFarEnd(t, uplinkName)
+	index := map[string]uint32{}
+	for _, name := range []string{meshName, uplinkName} {
+		link, err := conn.link(0, name)
+		if err != nil {
+			t.Fatalf("look up %s: %v", name, err)
+		}
+		setLinkFlags(t, conn, link.index, unix.IFF_UP)
+		index[name] = link.index
+	}
+	writeBatchAddress(t, conn, index[meshName], prefix("192.0.2.7/32"))
+	writeBatchAddress(t, conn, index[uplinkName], prefix("198.51.100.10/25"))
+	writeBatchRoute(t, conn, unix.RT_TABLE_MAIN, prefix("0.0.0.0/0"), batchHop{index: index[uplinkName]})
+	tbl, rt := platformFor(meshName)
+	rt.Overlay = downOverlay
+	rt.Network = func() NetworkState {
+		return NetworkState{IPv4: NetworkFamily{
+			Default:   DefaultRoute{Interface: uplinkName},
+			Addresses: []netip.Addr{netip.MustParseAddr("198.51.100.10")},
+			Links:     []Link{{Name: uplinkName, Prefixes: []netip.Prefix{prefix("198.51.100.10/25")}}},
+		}}
+	}
+	tbl = tbl.WithMode(&ExitMode{
+		Fallback: FallbackNone,
+		LAN:      []schema.Prefix{schema.PrefixFrom(prefix("198.51.100.10/25").Masked())},
+	}).Normalized()
+	opened, err := newPlatform(tbl, rt)
+	if err != nil {
+		t.Fatalf("open the netlink platform: %v", err)
+	}
+	t.Cleanup(func() { _ = opened.Close() })
+	plat := &stagedPlatform{netlinkPlatform: opened.(*netlinkPlatform), t: t}
+	routes := netstack.NewRouteTable()
+	routes.Set(netip.Prefix{}, prefix("192.0.2.7/32"), nil)
+	r := newReconciler(tbl, rt, tbl.Assigned(nil), routes, plat)
+	if err := r.reconcile(); err != nil {
+		t.Fatalf("the running pass: %v", err)
+	}
+	first := inStep(*r.derived.Load(), stepFirst, true)[0]
+	if err := r.withdraw(errStopped); err != nil {
+		t.Fatalf("the stop: %v", err)
+	}
+	plat.set(func(p *stagedPlatform) { p.failAdd = func(rule Rule) bool { return rule == first } })
+	if err := r.reconcile(); err == nil {
+		t.Fatal("the staged pass whose first release add failed reported no error")
+	}
+	plat.set(func(p *stagedPlatform) { p.failAdd = nil })
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatalf("open a datagram socket: %v", err)
+	}
+	defer unix.Close(fd)
+	source := netip.MustParseAddr("192.0.2.7")
+	if err := unix.Bind(fd, &unix.SockaddrInet4{Addr: source.As4()}); err != nil {
+		t.Fatalf("bind the overlay source: %v", err)
+	}
+	outside := netip.MustParseAddr("203.0.113.5")
+	sendOutside := func(write string) {
+		if _, _, err := matchedRoute(conn, source, outside, 0, 0, 0); !errors.Is(err, unix.ENETUNREACH) {
+			t.Errorf("after %s the outside route returned %v, want network unreachable", write, err)
+		}
+		// the send meets 5450 at the route lookup of udp_sendmsg, ahead of the output hook, so the refusal at the FIB fails it with
+		// ENETUNREACH, and EPERM would be the kill switch's drop alone, all a removed 5450 leaves
+		err := unix.Sendto(fd, []byte("held?"), 0, &unix.SockaddrInet4{Port: 9, Addr: outside.As4()})
+		if !errors.Is(err, unix.ENETUNREACH) {
+			t.Errorf("after %s the outside datagram returned %v, want network unreachable", write, err)
+		}
+		if got := stagedRead(t, uplink)[outside]; got != 0 {
+			t.Errorf("after %s the uplink received %d outside datagrams, want none", write, got)
+		}
+	}
+	stagedRead(t, uplink)
+	stagedRead(t, mesh)
+	sendOutside("the staged start")
+	checks := 0
+	plat.set(func(p *stagedPlatform) {
+		p.after = func(write string) {
+			checks++
+			sendOutside(write)
+		}
+	})
+	if err := r.reconcile(); err != nil {
+		t.Fatalf("the pass that releases: %v", err)
+	}
+	plat.set(func(p *stagedPlatform) { p.after = nil })
+	if checks == 0 || !r.released {
+		t.Fatalf("the release wrote %d rules and committed %v", checks, r.released)
+	}
+	sendOutside("the released start")
+	allowed := netip.MustParseAddr("198.51.100.11")
+	if err := unix.Sendto(fd, []byte("allowed"), 0, &unix.SockaddrInet4{Port: 9, Addr: allowed.As4()}); err != nil {
+		t.Fatalf("send the allowed datagram: %v", err)
+	}
+	if got := stagedRead(t, uplink)[allowed]; got != 1 {
+		t.Errorf("the uplink received %d allowed datagrams, want one", got)
+	}
+}
+
 func TestNetlinkStagedNoneLiveDefaultBothListingsFail(t *testing.T) {
 	stagedBothListingsFail(t, stagedNoLive)
 }
