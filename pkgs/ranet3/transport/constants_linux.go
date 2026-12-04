@@ -12,6 +12,9 @@ import "time"
 // a route that still refuses them costs one refused message each time, and one that takes them again waits at most this long
 const unsegmentedFor = 600 * time.Second
 
+// transientReadBackoff keeps a failing recvmmsg from spinning without delaying a close beyond one millisecond
+const transientReadBackoff = time.Millisecond
+
 const (
 	// controlMessageSize is the bytes of control messages one datagram carries in or out
 	// a packet info message of either family fits with UDP_GRO or UDP_SEGMENT and the outer TOS or traffic class beside it
