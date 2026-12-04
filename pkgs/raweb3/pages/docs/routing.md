@@ -1600,8 +1600,11 @@ IPv4 `/2`s or `2000::/3`, and a wide prefix such as `fd00::/8`, `fc00::/7` or an
 IPv4 `/7`. A route at or longer than the floor, or inside the overlay, is a
 subnet, unless it contains the unspecified address. A route lies inside the
 overlay when each of its addresses lies in some entry, whether one entry holds
-it or several together do. Without `overlay` no route lies inside the overlay,
-and macOS's interface scope judges every route as though none did.
+it or several together do.
+Without `overlay` no route lies inside the overlay. macOS's interface scope
+applies the same test with the overlay, so a route inside the overlay that is
+shorter than the floor, such as one equal to an IPv6 `/12` overlay, goes in
+unscoped.
 
 The floors are `/8` and `/16` because a route shorter than either takes a share
 of a host's traffic as a default does, a split internet above all, while the
