@@ -82,6 +82,74 @@ func TestStoreRefusesUnsortedAndDuplicateKeys(t *testing.T) {
 	}
 }
 
+func TestStoreCompromisedKeyLimit(t *testing.T) {
+	keys := make([]AuthorityKey, 65)
+	for i := range keys {
+		keys[i] = storeTestKey(t, byte(i))
+	}
+	slices.SortFunc(keys, func(a, b AuthorityKey) int { return bytes.Compare(a.DER, b.DER) })
+	list := make([]any, len(keys))
+	compromised := make([]CompromisedKey, len(keys))
+	for i, key := range keys {
+		list[i] = map[uint64]any{1: key.DER}
+		compromised[i] = CompromisedKey{Key: key}
+	}
+	mode, err := cbor.CoreDetEncOptions().EncMode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []int{64, 65} {
+		raw, err := mode.Marshal(map[uint64]any{3: list[:n]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, decodeErr := DecodeStore(raw)
+		_, encodeErr := EncodeStore(StoreImage{Compromised: compromised[:n]})
+		if n == 64 {
+			if decodeErr != nil || len(decoded.Compromised) != n || !bytes.Equal(decoded.Compromised[n-1].Key.DER, keys[n-1].DER) {
+				t.Fatalf("decoded %d keys: %+v, %v", n, decoded, decodeErr)
+			}
+			if encodeErr != nil {
+				t.Fatalf("encoded %d keys: %v", n, encodeErr)
+			}
+		} else {
+			if decodeErr == nil {
+				t.Fatal("decoded 65 compromised keys")
+			}
+			if encodeErr == nil {
+				t.Fatal("encoded 65 compromised keys")
+			}
+		}
+	}
+}
+
+func TestStoreEncodeRefusesInvalidImages(t *testing.T) {
+	keys := []AuthorityKey{storeTestKey(t, 0x42), storeTestKey(t, 0x43)}
+	slices.SortFunc(keys, func(a, b AuthorityKey) int { return bytes.Compare(a.DER, b.DER) })
+	largeKey := storeTestKey(t, 0x44)
+	largeKey.DER = append(largeKey.DER, make([]byte, MaxStoreBytes-MaxSignedBytes)...)
+	for _, test := range []struct {
+		name  string
+		image StoreImage
+	}{
+		{"out of order", StoreImage{Compromised: []CompromisedKey{{Key: keys[1]}, {Key: keys[0]}}}},
+		{"equal keys", StoreImage{Compromised: []CompromisedKey{{Key: keys[0]}, {Key: keys[0]}}}},
+		{"floor above maximum", StoreImage{Compromised: []CompromisedKey{{Key: keys[0], Floor: MaxHeight + 1}}}},
+		{"signed without verified", StoreImage{Signed: []byte{1}}},
+		{"signer without verified", StoreImage{Signer: keys[0]}},
+		{"verified without signed", StoreImage{Signer: keys[0], Verified: &Verified{}}},
+		{"verified without signer", StoreImage{Signed: []byte{1}, Verified: &Verified{}}},
+		{"signed above maximum", StoreImage{Signed: make([]byte, MaxSignedBytes+1), Signer: keys[0], Verified: &Verified{}}},
+		{"store above maximum", StoreImage{Signed: make([]byte, MaxSignedBytes), Signer: keys[0], Verified: &Verified{}, Compromised: []CompromisedKey{{Key: largeKey}}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := EncodeStore(test.image); err == nil {
+				t.Fatal("encoded invalid store image")
+			}
+		})
+	}
+}
+
 func TestStoreFullImageIndependentMapAndRecordedSigner(t *testing.T) {
 	private := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x47}, ed25519.SeedSize))
 	key := storeTestKey(t, 0x47)
