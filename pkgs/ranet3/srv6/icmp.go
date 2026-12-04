@@ -56,12 +56,9 @@ func TimeExceeded(offending []byte, source netip.Addr, allow func() bool) []byte
 // section 3.4, with the code and the pointer refusal names, from source. allow
 // is icmpError's.
 //
-// A refusal of RFC 8883 section 2.5's code 8 lies past the headers the error
-// search of every answer steps past, so its own search steps past as many as
-// maxEdgeHeaders. It is answered where that search ends within them, at any
-// end searchError names, without finding an ICMPv6 error or a Redirect, and
-// dropped where the search ends unfinished or finds one, by RFC 4443 section
-// 2.4 (e.1) and (e.2).
+// a refusal of RFC 8883 section 2.5's code 8 uses the edge's 16-header
+// search limit. It is dropped if that search ends unfinished, even when the
+// upper-layer header follows later in the packet.
 func ParameterProblem(offending []byte, source netip.Addr, refusal *Refusal, allow func() bool) []byte {
 	if refusal.Code == icmpTooManyHeaders && len(offending) >= ipv6HeaderLen {
 		if unanswerable, reached := searchError(offending, maxEdgeHeaders); unanswerable || !reached {
@@ -111,9 +108,8 @@ func withHopLimit(out []byte, hops uint8) []byte {
 
 // BeyondScope answers a packet whose destination lies past the scope of its source, RFC 4443 section 3.1 code 2, from source, and allow is icmpError's
 // a link-local source with a wider destination, which no router forwards off its link
-// unlike every other error it answers no packet whose search stops unfinished, as answerable says
 func BeyondScope(offending []byte, source netip.Addr, allow func() bool) []byte {
-	return originate(offending, source, icmpUnreachable, icmpBeyondScope, 0, false, allow)
+	return icmpError(offending, source, icmpUnreachable, icmpBeyondScope, 0, allow)
 }
 
 // icmpError builds one message carrying as much of the offending packet as
@@ -124,13 +120,7 @@ func BeyondScope(offending []byte, source netip.Addr, allow func() bool) []byte 
 // from becoming many, and for one allow refuses. allow is called once the
 // packet is one an error may answer and before anything is built.
 func icmpError(offending []byte, source netip.Addr, kind, code uint8, pointer uint32, allow func() bool) []byte {
-	return originate(offending, source, kind, code, pointer, true, allow)
-}
-
-// originate is icmpError, unfinished being whether it answers a packet the
-// search for an ICMPv6 error stops unfinished in, as answerable has it
-func originate(offending []byte, source netip.Addr, kind, code uint8, pointer uint32, unfinished bool, allow func() bool) []byte {
-	if !answersFrom(source) || !answerable(offending, unfinished) || !allow() {
+	if !answersFrom(source) || !answerable(offending) || !allow() {
 		return nil
 	}
 	destination := netip.AddrFrom16([16]byte(offending[8:24]))
@@ -168,14 +158,8 @@ func originate(offending []byte, source netip.Addr, kind, code uint8, pointer ui
 // reaching here was read off the tun or decrypted out of a unicast ESP session
 // with one peer, and neither has a link layer.
 //
-// The search for an ICMPv6 error or a redirect steps past as many extension
-// headers as walk does, so it reads every header a SID acts on. Where it stops
-// unfinished past them, whatever header follows, the packet is answered where
-// unfinished is true, departing from (e.1), since refusing at the bound would
-// withhold the answers sections 3.2 and 3.3 require from a packet not shown to
-// be an error. Code 2 passes false: section 3.1 asks it as a SHOULD, so it
-// keeps no such departure.
-func answerable(offending []byte, unfinished bool) bool {
+// the search reads the whole chain before an answer is eligible
+func answerable(offending []byte) bool {
 	if len(offending) < ipv6HeaderLen || offending[0]>>4 != 6 {
 		return false
 	}
@@ -184,27 +168,31 @@ func answerable(offending []byte, unfinished bool) bool {
 	if from.IsUnspecified() || from.IsMulticast() || from == subnetRouterLinkLocal || to.IsMulticast() {
 		return false
 	}
-	unanswerable, reached := searchError(offending, maxExtensionHeaders)
-	return !unanswerable && (reached || unfinished)
+	unanswerable, reached := searchError(offending, len(offending))
+	return reached && !unanswerable
 }
 
 // subnetRouterLinkLocal is the Subnet-Router anycast address of fe80::/64, RFC 4291 section 2.6.1, the one anycast address every node knows
 var subnetRouterLinkLocal = netip.MustParseAddr("fe80::")
 
-// searchError steps through the extension headers of offending, past at most steps of them, to its upper-layer header
-// it reports whether that header is an ICMPv6 error or a redirect, and whether the search reached it
-// it steps past each extension header in any order but ESP, which hides what follows it, and a fragment other than the first, which holds no upper-layer header, as the kernel's ipv6_skip_exthdr does
-// an ICMPv6 header cut short before its type counts as an error, as the kernel's is_ineligible reads one, and every other end of the search shows none
+// searchError steps through at most steps extension headers to the upper layer
+// reached is false if the chain ends before classification or hits that limit
 func searchError(offending []byte, steps int) (unanswerable, reached bool) {
 	next, offset := offending[6], ipv6HeaderLen
 	for stepped := 0; ; stepped++ {
 		switch next {
 		case icmpv6Next:
 			// a type below 128 is an error message, RFC 4443 section 2.1
-			return len(offending) <= offset || offending[offset] < 128 || offending[offset] == icmpRedirect, true
+			if len(offending) <= offset {
+				return false, false
+			}
+			return offending[offset] < 128 || offending[offset] == icmpRedirect, true
 		case nextHeaderFragment:
 			// the fragment offset is the field's top 13 bits, RFC 8200 section 4.5
-			if len(offending) < offset+4 || binary.BigEndian.Uint16(offending[offset+2:])>>3 != 0 {
+			if len(offending) < offset+4 {
+				return false, false
+			}
+			if binary.BigEndian.Uint16(offending[offset+2:])>>3 != 0 {
 				return false, true
 			}
 		}
@@ -214,11 +202,8 @@ func searchError(offending []byte, steps int) (unanswerable, reached bool) {
 			return false, true
 		case stepped == steps:
 			return false, false
-		case step == stepShort:
-			return false, true
-		case step == stepLong:
-			// the header following starts past the packet's end, an ICMPv6 header among them cut short before its type
-			return following == icmpv6Next, true
+		case step == stepShort || step == stepLong:
+			return false, false
 		}
 		next, offset = following, end
 	}

@@ -347,24 +347,21 @@ func (p laidPacket) whole() (raw []byte, starts []int) {
 	return raw, starts
 }
 
-// refused is the model's verdict on a packet of length octets: the search steps past 8 extension headers at most, so it reaches the item ending the chain only behind 8 or fewer
-// it steps over a laid header only when the packet holds the octets saying what follows, the first 2, and the first 4 of a fragment header, whose offset they hold
-// and it refuses only an ICMPv6 message it reaches whose type is an error's, below 128, or a redirect's, 137, or which the packet ends before the type of
+// refused is the model's verdict on a packet of length octets
+// an incomplete extension chain or ICMPv6 type cannot be classified
 func (p laidPacket) refused() bool {
-	const steps = 8
-	if len(p.headers) > steps {
-		return false
+	if p.length < 40 {
+		return true
 	}
 	start := 40
 	for _, h := range p.headers {
-		says := 2
-		if h.kind == 44 {
-			says = 4
-		}
-		if p.length < start+says {
-			return false
+		if p.length < start+h.octets {
+			return true
 		}
 		start += h.octets
+	}
+	if p.last == 44 && p.length < start+4 {
+		return true
 	}
 	return p.last == 58 && (p.length <= start || p.icmp < 128 || p.icmp == 137)
 }
@@ -403,9 +400,8 @@ func checkLaid(tb testing.TB, p laidPacket) {
 	}
 }
 
-// any chain of the headers the walk steps over, in any order and with lengths across their whole range, ending in an ICMPv6 message of any type, a later fragment, no next header, ESP or another protocol
-// and cut anywhere or near where a header starts, gets Time Exceeded and Packet Too Big exactly when the model of its layout finds no ICMPv6 error or redirect, RFC 4443 section 2.4 (e.1) and (e.2)
-// every ICMPv6 type behind each kind of header, every length of each, every cut through each and its ICMPv6 header, and chains of each as long as the search steps past and either side, are tried first, which meets each in every run
+// any complete chain of extension headers gets an answer only if it cannot be an ICMPv6 error or Redirect
+// the model also refuses a cut before the header chain or ICMPv6 type can be classified
 func TestSearchRefusesExactlyWhatTheModelFindsAnError(t *testing.T) {
 	for _, kind := range laidKinds {
 		for icmp := range 256 {
@@ -437,7 +433,7 @@ func TestSearchRefusesExactlyWhatTheModelFindsAnError(t *testing.T) {
 			later:  hegel.Draw(ht, pbt.Spanning[uint16](1, 1<<13-1)),
 			length: math.MaxInt,
 		}
-		// mostly a few headers, and often as many as the search steps past or more
+		// short and long chains, including both sides of the SID walk's limit
 		for range hegel.Draw(ht, hegel.OneOf(pbt.Spanning(0, 3), hegel.SampledFrom([]int{7, 8, 9, 10}))) {
 			kind := hegel.Draw(ht, hegel.SampledFrom(laidKinds))
 			p.headers = append(p.headers, laid(kind, hegel.Draw(ht, pbt.Spanning(0, 255)), hegel.Draw(ht, hegel.Integers[byte](0, 255))))

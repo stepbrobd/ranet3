@@ -29,6 +29,16 @@ func behindRouting(t *testing.T, headers int, kind byte) []byte {
 	return afterRouting(t, nextHeaderDestOpts, append(tail, message(kind))...)
 }
 
+// behindHeaders puts an upper-layer header after headers destination options headers
+func behindHeaders(headers int, last byte, upper []byte) []byte {
+	chain := make([][]byte, headers)
+	for i := range chain {
+		chain[i] = options(nextHeaderDestOpts)
+	}
+	chain[headers-1][0] = last
+	return chained(64, nextHeaderDestOpts, append(chain, upper)...)
+}
+
 // afterRouting is segmentRouted's packet with what follows its routing header, right behind the fixed header, replaced by the headers of tail, the first of which next names
 func afterRouting(t *testing.T, next byte, tail ...[]byte) []byte {
 	t.Helper()
@@ -154,13 +164,9 @@ func TestLargeOffendingPacketIsQuotedUpToTheMinimumMTU(t *testing.T) {
 // No error this package builds answers one, and none asks the rate limit an
 // answer would draw from.
 //
-// The search finds an ICMPv6 error or a redirect behind every header it steps
-// over, and the packets it shows no error in are answered by every error,
-// each asking the rate limit once: an informational message, a later
-// fragment, no next header, ESP or another protocol, a header the packet ends
-// inside the octets the search reads of, and a chain past the headers the
-// search steps past, which every error but code 2 answers, no RFC requiring
-// that one.
+// the search finds an ICMPv6 error or Redirect behind every complete header
+// it refuses a chain that ends before its upper-layer protocol can be read,
+// without asking the rate limit
 func TestNoErrorAnswersWhatWouldMultiply(t *testing.T) {
 	sid := addr("3fff:b:0:106::2")
 	damaged := func(damage func(raw []byte)) []byte {
@@ -175,7 +181,7 @@ func TestNoErrorAnswersWhatWouldMultiply(t *testing.T) {
 		return raw
 	}
 	const anError = icmpTimeExceeded
-	const pastTheSearch = "an icmp error behind 9 extension headers, past what the search steps past"
+	const pastTheSearch = "an icmp error behind 9 extension headers"
 	for _, c := range []struct {
 		name      string
 		offending []byte
@@ -191,7 +197,7 @@ func TestNoErrorAnswersWhatWouldMultiply(t *testing.T) {
 		{"an icmp error behind an authentication header", afterRouting(t, nextHeaderAuth, authentication(icmpv6Next), message(anError)), false},
 		{"an icmp error behind a first fragment and destination options", afterRouting(t, nextHeaderFragment, fragment(nextHeaderDestOpts, 0), options(icmpv6Next), message(anError)), false},
 		{"an icmp error behind 7 extension headers", behindRouting(t, maxExtensionHeaders-2, anError), false},
-		{"an icmp error behind 8 extension headers, the most the search steps past", behindRouting(t, maxExtensionHeaders-1, anError), false},
+		{"an icmp error behind 8 extension headers", behindRouting(t, maxExtensionHeaders-1, anError), false},
 		{"a redirect", behindRouting(t, 0, icmpRedirect), false},
 		{"a redirect behind destination options", behindRouting(t, 2, icmpRedirect), false},
 		{"an icmpv6 header with no type", behindRouting(t, 0, 128)[:end], false},
@@ -209,15 +215,15 @@ func TestNoErrorAnswersWhatWouldMultiply(t *testing.T) {
 		{"no next header", afterRouting(t, 59), true},
 		{"esp", afterRouting(t, 50, make([]byte, 16)), true},
 		{"udp", afterRouting(t, 17, make([]byte, 8)), true},
-		{"an extension header the packet ends inside the octets the walk reads of", behindRouting(t, 1, anError)[:end+1], true},
-		{"a fragment header the packet ends before the offset of", afterRouting(t, nextHeaderFragment, fragment(icmpv6Next, 0), message(anError))[:end+3], true},
-		{"an extension header behind one running past the end of the packet", runningPast(behindRouting(t, 2, anError)), true},
-		{pastTheSearch, behindRouting(t, maxExtensionHeaders, anError), true},
+		{"an extension header the packet ends inside the octets the walk reads of", behindRouting(t, 1, anError)[:end+1], false},
+		{"a fragment header the packet ends before the offset of", afterRouting(t, nextHeaderFragment, fragment(icmpv6Next, 0), message(anError))[:end+3], false},
+		{"an extension header behind one running past the end of the packet", runningPast(behindRouting(t, 2, anError)), false},
+		{pastTheSearch, behindRouting(t, maxExtensionHeaders, anError), false},
 	} {
 		for _, builder := range errorBuilders {
 			asked := 0
 			answer := builder.build(c.offending, sid, func() bool { asked++; return true })
-			want := c.answered && !(c.name == pastTheSearch && builder.name == "beyond scope of source address")
+			want := c.answered
 			if (answer != nil) != want || (asked == 1) != want || asked > 1 {
 				t.Errorf("%s for %s was built %t asking the rate limit %d times, want built %t", builder.name, c.name, answer != nil, asked, want)
 			}
@@ -225,22 +231,50 @@ func TestNoErrorAnswersWhatWouldMultiply(t *testing.T) {
 	}
 }
 
-// RFC 4443 section 2.4 (e.1): "An ICMPv6 error message MUST NOT be originated as a result of receiving ... An ICMPv6 error message."
-// End refuses an ICMPv6 error behind 8 extension headers with code 4 at it, which the search of every answer reaches, so it goes unanswered
-// a code 8 refusal lies past that search, so its own steps past as many as 16 extension headers
-// and it is answered where that one ends within them without finding an error or a redirect, at an upper-layer header, at ESP or at a fragment other than the first
-// TCP behind 9 or 16 headers, an echo request or ESP behind 9, and an ICMPv6 error behind a later fragment behind 9, are answered with code 8 at the 9th header
-// and an ICMPv6 error behind 9, or TCP behind 17, goes unanswered
+// RFC 4443 section 2.4 (e.1) and (e.2) forbid answering an ICMPv6 error or Redirect even after a long chain
+func TestLongChainClassifiesAnswers(t *testing.T) {
+	sid := addr("3fff:b:0:206::1")
+	for _, headers := range []int{9, 17} {
+		for _, c := range []struct {
+			name     string
+			last     byte
+			upper    []byte
+			answered bool
+		}{
+			{"icmp error", icmpv6Next, message(icmpTimeExceeded), false},
+			{"redirect", icmpv6Next, message(icmpRedirect), false},
+			{"udp", 17, make([]byte, 8), true},
+		} {
+			raw := behindHeaders(headers, c.last, c.upper)
+			asked := false
+			answer := TimeExceeded(raw, sid, func() bool { asked = true; return true })
+			if (answer != nil) != c.answered || asked != c.answered {
+				t.Errorf("%s behind %d headers: answer %t, rate limit asked %t, want %t", c.name, headers, answer != nil, asked, c.answered)
+			}
+		}
+	}
+	for _, c := range []struct {
+		name string
+		raw  []byte
+	}{
+		{"truncated", behindHeaders(10, 17, make([]byte, 8))[:ipv6HeaderLen+9*extensionUnit+1]},
+		{"malformed length", func() []byte {
+			raw := behindHeaders(10, 17, make([]byte, 8))
+			raw[ipv6HeaderLen+9*extensionUnit+1] = 200
+			return raw
+		}()},
+	} {
+		asked := false
+		if answer := TimeExceeded(c.raw, sid, func() bool { asked = true; return true }); answer != nil || asked {
+			t.Errorf("%s chain: answer %t, rate limit asked %t, want neither", c.name, answer != nil, asked)
+		}
+	}
+}
+
+// RFC 4443 section 2.4 (e.1) forbids answering an ICMPv6 error
+// a code 8 refusal uses a separate 16-header search, keeping its documented limit
 func TestBoundRefusalIsAnsweredOnlyWhereTheSearchFindsNoError(t *testing.T) {
 	sid, tcp := addr("3fff:b:0:206::1"), make([]byte, 20)
-	behind := func(headers int, last byte, upper []byte) []byte {
-		chain := make([][]byte, headers)
-		for i := range chain {
-			chain[i] = options(nextHeaderDestOpts)
-		}
-		chain[headers-1][0] = last
-		return chained(64, nextHeaderDestOpts, append(chain, upper)...)
-	}
 	ninth := ipv6HeaderLen + extensionUnit*maxExtensionHeaders
 	for _, c := range []struct {
 		name     string
@@ -248,14 +282,14 @@ func TestBoundRefusalIsAnsweredOnlyWhereTheSearchFindsNoError(t *testing.T) {
 		want     refusal
 		answered bool
 	}{
-		{"an icmp error behind 8 headers", behind(8, icmpv6Next, message(icmpTimeExceeded)), refusal{icmpUpperLayer, ninth}, false},
-		{"tcp behind 9 headers", behind(9, 6, tcp), refusal{icmpTooManyHeaders, ninth}, true},
-		{"tcp behind 16 headers", behind(16, 6, tcp), refusal{icmpTooManyHeaders, ninth}, true},
-		{"an echo request behind 9 headers", behind(9, icmpv6Next, message(128)), refusal{icmpTooManyHeaders, ninth}, true},
-		{"esp behind 9 headers", behind(9, 50, make([]byte, 16)), refusal{icmpTooManyHeaders, ninth}, true},
-		{"an icmp error behind a later fragment behind 9 headers", behind(9, nextHeaderFragment, slices.Concat(fragment(icmpv6Next, 1), message(icmpTimeExceeded))), refusal{icmpTooManyHeaders, ninth}, true},
-		{"an icmp error behind 9 headers", behind(9, icmpv6Next, message(icmpTimeExceeded)), refusal{icmpTooManyHeaders, ninth}, false},
-		{"tcp behind 17 headers", behind(17, 6, tcp), refusal{icmpTooManyHeaders, ninth}, false},
+		{"an icmp error behind 8 headers", behindHeaders(8, icmpv6Next, message(icmpTimeExceeded)), refusal{icmpUpperLayer, ninth}, false},
+		{"tcp behind 9 headers", behindHeaders(9, 6, tcp), refusal{icmpTooManyHeaders, ninth}, true},
+		{"tcp behind 16 headers", behindHeaders(16, 6, tcp), refusal{icmpTooManyHeaders, ninth}, true},
+		{"an echo request behind 9 headers", behindHeaders(9, icmpv6Next, message(128)), refusal{icmpTooManyHeaders, ninth}, true},
+		{"esp behind 9 headers", behindHeaders(9, 50, make([]byte, 16)), refusal{icmpTooManyHeaders, ninth}, true},
+		{"an icmp error behind a later fragment behind 9 headers", behindHeaders(9, nextHeaderFragment, slices.Concat(fragment(icmpv6Next, 1), message(icmpTimeExceeded))), refusal{icmpTooManyHeaders, ninth}, true},
+		{"an icmp error behind 9 headers", behindHeaders(9, icmpv6Next, message(icmpTimeExceeded)), refusal{icmpTooManyHeaders, ninth}, false},
+		{"tcp behind 17 headers", behindHeaders(17, 6, tcp), refusal{icmpTooManyHeaders, ninth}, false},
 	} {
 		_, err := End(bytes.Clone(c.raw))
 		got, ok := errors.AsType[*Refusal](err)
