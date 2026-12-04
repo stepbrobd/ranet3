@@ -1469,6 +1469,51 @@ func testResponderRefusesCriticalPayloadItDoesNotImplement(t *testing.T) {
 	}
 }
 
+func TestResponderAnswersCriticalPayloadWithInvalidNonce(t *testing.T) {
+	for _, missing := range []bool{true, false} {
+		name := "short nonce"
+		if missing {
+			name = "missing nonce"
+		}
+		t.Run(name, bubble.Run(func(t *testing.T) {
+			testResponderAnswersCriticalPayloadWithInvalidNonce(t, missing)
+		}))
+	}
+}
+
+func testResponderAnswersCriticalPayloadWithInvalidNonce(t *testing.T, missing bool) {
+	h := newResponderHarness(t, nil)
+	mux, err := h.initiator.NewMux(net.ParseIP("127.0.0.1"), h.remotePort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { mux.Close() })
+
+	spiI := randUint64Nonzero()
+	if err := mux.RegisterIKE(spiI); err != nil {
+		t.Fatal(err)
+	}
+	request, err := DecodeMessage(encodeTestSAInit(t, spiI, make([]byte, 15), ikeProposal(),
+		[]RawPayload{{Type: 200, Critical: true}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if missing {
+		request.Payloads = slices.DeleteFunc(request.Payloads, func(p RawPayload) bool { return p.Type == PayloadNonce })
+	}
+	reply := statelessAnswer(t, mux, request.Encode(), "an unsupported critical payload drew no answer")
+	if notify := firstTestNotify(t, reply); notify.Type != N_UNSUPPORTED_CRITICAL_PAYLOAD ||
+		!bytes.Equal(notify.Data, []byte{200}) {
+		t.Errorf("the responder answered %+v, want UNSUPPORTED_CRITICAL_PAYLOAD for type 200", notify)
+	}
+	select {
+	case sess := <-h.sessions:
+		sess.Mux().Close()
+		t.Error("the responder carried the exchange forward anyway")
+	default:
+	}
+}
+
 // Our AUTH signs the IDr we send. Answering under a name we do not own would
 // hand the initiator a signature over an identity of its choosing, made with
 // this node's key, which is the whole of what authentication here rests on.

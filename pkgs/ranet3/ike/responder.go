@@ -287,6 +287,11 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	}
 	spiI := header.SPIInitiator
 
+	// RFC 7296 section 2.5: "If the critical flag is set and the payload type is unrecognized, the message MUST be rejected and the response to the IKE request containing that payload MUST include a Notify payload UNSUPPORTED_CRITICAL_PAYLOAD, indicating an unsupported critical payload was included."
+	if unsupported, found := firstUnsupportedCritical(request.Payloads); found {
+		r.sendStatelessNotify(datagram, header, N_UNSUPPORTED_CRITICAL_PAYLOAD, []byte{byte(unsupported)})
+		return nil, Accepted{}, fmt.Errorf("ike: IKE_SA_INIT request marks payload type %d critical", unsupported)
+	}
 	saPayload, kePayload, noncePayload := request.find(PayloadSA), request.find(PayloadKE), request.find(PayloadNonce)
 	if saPayload == nil || kePayload == nil || noncePayload == nil {
 		return nil, Accepted{}, fmt.Errorf("ike: incomplete IKE_SA_INIT request")
@@ -294,11 +299,6 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 	ni := DecodeNonce(noncePayload.Body)
 	if !validNonce(ni) {
 		return nil, Accepted{}, fmt.Errorf("ike: initiator nonce length %d is outside 16..256", len(ni))
-	}
-	// RFC 7296 section 2.5: "If the critical flag is set and the payload type is unrecognized, the message MUST be rejected and the response to the IKE request containing that payload MUST include a Notify payload UNSUPPORTED_CRITICAL_PAYLOAD, indicating an unsupported critical payload was included."
-	if unsupported, found := firstUnsupportedCritical(request.Payloads); found {
-		r.sendStatelessNotify(datagram, header, N_UNSUPPORTED_CRITICAL_PAYLOAD, []byte{byte(unsupported)})
-		return nil, Accepted{}, fmt.Errorf("ike: IKE_SA_INIT request marks payload type %d critical", unsupported)
 	}
 
 	// a COOKIE must not exceed its request, which below this bound cannot complete IKE_SA_INIT
