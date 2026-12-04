@@ -405,6 +405,7 @@ func TestBuildNeverPublishesPartialSite(t *testing.T) {
 		"pages/index.md":              landing,
 		"pages/docs/index.md":         front + "## Local\n",
 		"static/favicon.svg":          "<svg/>",
+		"static/docs.js":              "",
 		"static/index.html/child.txt": "conflicts with the rendered index.html",
 	})
 	out := filepath.Join(t.TempDir(), "published")
@@ -433,6 +434,7 @@ func TestBuildPublishesCompleteSiteAndRefusesExistingOutput(t *testing.T) {
 		"site.yaml":           buildConfig,
 		"pages/index.md":      landing,
 		"pages/docs/index.md": front + "## Local\n",
+		"static/docs.js":      "",
 		"static/favicon.svg":  "<svg/>",
 		"static/.keep":        "",
 	})
@@ -447,6 +449,9 @@ func TestBuildPublishesCompleteSiteAndRefusesExistingOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(out, indexFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(out, "docs.js")); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(out)
@@ -517,7 +522,7 @@ func TestRenderAcceptsAlternateHTMLLocalLinks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Site{pages: ps, static: fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}}, files: fstest.MapFS{}}
+	s := &Site{pages: ps, static: fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}, "docs.js": {}}, files: fstest.MapFS{}}
 	if _, err := s.Render(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +536,7 @@ func TestRenderIgnoresLinkShapedProse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &Site{pages: ps, static: fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}}, files: fstest.MapFS{}}
+	s := &Site{pages: ps, static: fstest.MapFS{"favicon.svg": {Data: []byte("<svg/>")}, "docs.js": {}}, files: fstest.MapFS{}}
 	if _, err := s.Render(context.Background()); err != nil {
 		t.Fatal(err)
 	}
