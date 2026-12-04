@@ -99,13 +99,28 @@ func drawHeader(tc hegel.TestCase) Header {
 	}
 }
 
-// Every field of the fixed header reads back as it was written, the flag
-// octet's reserved bits included, since a responder correlates and answers by
-// these fields.
+// The fixed header reads back with only the defined flag bits transmitted
 func TestHeaderRoundTrips(t *testing.T) {
 	pbt.Check(t, func(ht *hegel.T) {
 		want := drawHeader(ht)
 		got, err := decodeHeader(want.encode())
+		if err != nil {
+			ht.Fatalf("decodeHeader refused %+v: %v", want, err)
+		}
+		want.Flags &= FlagInitiator | FlagVersion | FlagResponse
+		if *got != want {
+			ht.Fatalf("decodeHeader read %+v back as %+v", want, *got)
+		}
+	})
+}
+
+// Inbound reserved header flag bits are preserved for the caller
+func TestHeaderReadsReservedFlags(t *testing.T) {
+	pbt.Check(t, func(ht *hegel.T) {
+		want := drawHeader(ht)
+		raw := want.encode()
+		raw[19] = want.Flags
+		got, err := decodeHeader(raw)
 		if err != nil {
 			ht.Fatalf("decodeHeader refused %+v: %v", want, err)
 		}
@@ -133,6 +148,7 @@ func TestMessageRoundTrips(t *testing.T) {
 			ht.Fatalf("DecodeMessage refused %x: %v", raw, err)
 		}
 		want := m.Header
+		want.Flags &= FlagInitiator | FlagVersion | FlagResponse
 		want.NextPayload, want.Length = PayloadNone, uint32(len(raw))
 		if len(m.Payloads) > 0 {
 			want.NextPayload = m.Payloads[0].Type
@@ -566,6 +582,7 @@ func TestSKRoundTrips(t *testing.T) {
 			ht.Fatalf("DecodeMessage refused the encrypted message %x: %v", raw, err)
 		}
 		want := header
+		want.Flags &= FlagInitiator | FlagVersion | FlagResponse
 		want.NextPayload, want.Length = PayloadSK, uint32(len(raw))
 		if len(cleartext) > 0 {
 			want.NextPayload = cleartext[0].Type

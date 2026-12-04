@@ -189,6 +189,7 @@ func TestSplitMessageReassemblesInAnyOrderPastDuplicates(t *testing.T) {
 			ht.Fatalf("all %d fragments made no message", len(datagrams))
 		}
 		header := o.header
+		header.Flags &= FlagInitiator | FlagVersion | FlagResponse
 		header.NextPayload, header.Length = PayloadSK, uint32(HeaderLen+genericPayloadHeaderLen+len(o.inner))
 		if delivered.outer.Header != header || delivered.innerFirst != o.first || !bytes.Equal(delivered.plaintext, append(slices.Clone(o.inner), 0)) || int(delivered.total) != len(datagrams) {
 			ht.Fatalf("the fragments made header %+v naming %d with plaintext %x in %d fragments, want %+v naming %d with %x in %d", delivered.outer.Header, delivered.innerFirst, delivered.plaintext, delivered.total, header, o.first, o.inner, len(datagrams))

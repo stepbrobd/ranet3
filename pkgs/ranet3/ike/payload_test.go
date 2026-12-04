@@ -97,6 +97,21 @@ func TestOnlyACriticalPayloadOfAnUnsupportedTypeIsRefused(t *testing.T) {
 	}
 }
 
+func TestEncodedHeaderClearsReservedFlags(t *testing.T) {
+	flags := FlagInitiator | FlagVersion | FlagResponse | 0xc7
+	plain := (&Message{Header: Header{Flags: flags}}).Encode()
+	sealed, err := EncryptMessage(SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128},
+		make([]byte, 20), Header{Flags: flags}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, raw := range map[string][]byte{"plain": plain, "encrypted": sealed} {
+		if got := raw[19]; got != FlagInitiator|FlagVersion|FlagResponse {
+			t.Errorf("%s header flags are %#x, want only I, V and R set", name, got)
+		}
+	}
+}
+
 // RFC 7296 section 2.5: "Also, for forward compatibility, all fields marked RESERVED MUST be set to zero by an implementation running version 2.0, and their content MUST be ignored by an implementation running version 2.0"
 // each RESERVED field of the payloads this end builds is zero, and a payload with every bit of those fields set reads as the one sent
 func TestReservedFieldsAreSentAsZeroAndIgnored(t *testing.T) {

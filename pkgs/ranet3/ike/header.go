@@ -35,7 +35,7 @@ func (h *Header) encode() []byte {
 	b[16] = byte(h.NextPayload)
 	b[17] = 0x20 // IKEv2: major version 2, minor version 0 (this package speaks nothing else)
 	b[18] = byte(h.ExchangeType)
-	b[19] = h.Flags
+	b[19] = h.Flags & (FlagInitiator | FlagVersion | FlagResponse)
 	binary.BigEndian.PutUint32(b[20:24], h.MessageID)
 	binary.BigEndian.PutUint32(b[24:28], h.Length)
 	return b
