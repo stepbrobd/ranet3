@@ -19,28 +19,51 @@ func logHandler(stderr *os.File, journal string, level slog.Level) slog.Handler 
 	if !journalStream(journal, stderr) {
 		return slog.NewTextHandler(stderr, opts)
 	}
-	line := &bytes.Buffer{}
+	line := &journalLine{}
 	return journalHandler{slog.NewTextHandler(line, opts), line, new(sync.Mutex), stderr}
 }
 
-// journalHandler writes each line behind its prefix in one write, so no other writer of the file splits the two
+// journalHandler finishes a partial line before it writes another priority prefix
 type journalHandler struct {
 	slog.Handler
-	line *bytes.Buffer
+	line *journalLine
 	mu   *sync.Mutex
 	w    io.Writer
+}
+
+type journalLine struct {
+	bytes.Buffer
+	written int
 }
 
 func (h journalHandler) Handle(ctx context.Context, r slog.Record) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.line.Reset()
-	h.line.WriteString(priority(r.Level))
-	if err := h.Handler.Handle(ctx, r); err != nil {
+	if err := h.flush(); err != nil {
 		return err
 	}
-	_, err := h.w.Write(h.line.Bytes())
-	return err
+	h.line.WriteString(priority(r.Level))
+	if err := h.Handler.Handle(ctx, r); err != nil {
+		h.line.Reset()
+		return err
+	}
+	return h.flush()
+}
+
+func (h journalHandler) flush() error {
+	for h.line.written < h.line.Len() {
+		n, err := h.w.Write(h.line.Bytes()[h.line.written:])
+		h.line.written += n
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return io.ErrShortWrite
+		}
+	}
+	h.line.Reset()
+	h.line.written = 0
+	return nil
 }
 
 func (h journalHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
@@ -67,10 +90,14 @@ func priority(level slog.Level) string {
 }
 
 // printError writes a command's error to stderr as its last line, behind the error's prefix where journal names stderr
-func printError(stderr *os.File, journal string, err error) {
+func printError(stderr *os.File, journal string, err error) error {
 	line := err.Error() + "\n"
 	if journalStream(journal, stderr) {
 		line = priority(slog.LevelError) + line
 	}
-	_, _ = stderr.WriteString(line)
+	n, writeErr := stderr.WriteString(line)
+	if writeErr == nil && n != len(line) {
+		return io.ErrShortWrite
+	}
+	return writeErr
 }
