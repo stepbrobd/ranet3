@@ -920,9 +920,7 @@ func stateOnceClosed(conn *net.TCPConn, within time.Duration) uint8 {
 // connection up for a timeout, which leaves it in the error state, reaches
 // the server as a reset. Its keepalive probes, one unanswered, end it.
 func TestLeafsTimeoutAfterItsFINReachesTheServer(t *testing.T) {
-	h := newRelayHarness(t, func(rt *Runtime, _ *egress.Egress) {
-		rt.Platform.hostSockets = newFakeHostSockets(hostFinWait).platform()
-	})
+	h := newRelayHarness(t, nil)
 	allowLoopback(t, h.x.stack)
 	server, readFIN := readsToTheFIN(t)
 	c := h.open(t, netip.AddrPortFrom(leaf4, 43012), server)
@@ -948,6 +946,9 @@ func TestLeafsTimeoutAfterItsFINReachesTheServer(t *testing.T) {
 		t.Errorf("the server's socket holds %v after the leaf timed out, want a reset", errno)
 	}
 	h.waitConnections(t, 0)
+	if held := h.x.tcp.held(); held != [3]int{} {
+		t.Errorf("the relay holds dials, connections and flows %v after the leaf timeout, want none", held)
+	}
 }
 
 const (
