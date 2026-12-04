@@ -25,8 +25,52 @@ func TestSourcedFilterFailurePreventsPolicyAdmission(t *testing.T) {
 	if err := r.reconcile(); !errors.Is(err, unix.EIO) {
 		t.Fatalf("failed forward refusal was not returned: %v", err)
 	}
-	if conn.writes.Load() != 0 {
-		t.Fatal("sourced or ordinary rules were admitted without the forward refusal")
+	for _, sent := range conn.sent {
+		switch sent.kind {
+		case unix.RTM_NEWRULE:
+			rule, ok := decodeDumpedRule(netlink.Message{Kind: sent.kind, Data: sent.body})
+			if !ok || rule.Priority != prioritySourcedRefused {
+				t.Fatalf("admission rule written after filter failure: %+v", rule)
+			}
+		case unix.RTM_NEWROUTE, unix.RTM_NEWADDR:
+			t.Fatalf("ordinary kernel object written after filter failure: kind %d", sent.kind)
+		}
+	}
+}
+
+func TestSourcedFilterFailureKeepsNewSourceRefused(t *testing.T) {
+	r, p, _ := sourcedStandingHarness(t)
+	network := NetworkState{IPv6: NetworkFamily{Links: []Link{
+		{Name: "lan0", Prefixes: []netip.Prefix{prefix("2001:db8:2::1/64")}},
+	}}}
+	r.rt.Network = func() NetworkState { return network }
+	if err := r.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+
+	newSource := prefix("2001:db8:3::/64")
+	network.IPv6.Links = append(network.IPv6.Links, Link{
+		Name: "lan1", Prefixes: []netip.Prefix{newSource},
+	})
+	p.sourcedFilterApply = func(string, []netip.Prefix, []netip.Prefix) error { return unix.EIO }
+	if err := r.reconcile(); !errors.Is(err, unix.EIO) {
+		t.Fatalf("failed forward refusal was not returned: %v", err)
+	}
+	rules, err := p.SourcedRules()
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := Rule{Family: FamilyIPv6, To: r.table.Sourced.To[0], From: schema.PrefixFrom(newSource),
+		Priority: prioritySourcedRefused, action: actionUnreachable}
+	if !slices.ContainsFunc(rules, func(held DumpedRule) bool {
+		return sourcedExactShape(held, refusal, p.table.Proto)
+	}) {
+		t.Fatalf("new source refusal did not read back: %s", refusal)
+	}
+	for _, held := range rules {
+		if held.Priority == prioritySourcedMain && held.From == newSource {
+			t.Fatalf("new source received main exception after filter failure: %+v", held)
+		}
 	}
 }
 

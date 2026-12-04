@@ -106,9 +106,6 @@ func (p *netlinkPlatform) standSourced(r *Reconciler, network passNetwork) error
 	if err := v.read(); err != nil {
 		return err
 	}
-	if err := p.applySourcedFilter(r.rt.Interface, key.To, sources, v.rules); err != nil {
-		return fmt.Errorf("install sourced forward refusal: %w", err)
-	}
 	wanted := sourcedStandingRules(key.To, sources)
 	for _, rule := range wanted {
 		if rule.Priority == prioritySourcedRefused {
@@ -116,6 +113,9 @@ func (p *netlinkPlatform) standSourced(r *Reconciler, network passNetwork) error
 				return err
 			}
 		}
+	}
+	if err := p.applySourcedFilter(r.rt.Interface, key.To, sources, v.rules); err != nil {
+		return fmt.Errorf("install sourced forward refusal: %w", err)
 	}
 	installed, err := p.sourcedMain(key.To)
 	if err != nil {
