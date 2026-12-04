@@ -61,8 +61,12 @@ func serveSender(d *debugServer, w http.ResponseWriter, r *http.Request) {
 	if !reading(w, r) {
 		return
 	}
+	peer, ok := peerQuery(w, r)
+	if !ok {
+		return
+	}
 	if source, ok := implements[SenderSource](d, w, "sender"); ok {
-		writeJSON(w, source.DebugSender(r.URL.Query().Get("peer")))
+		writeJSON(w, source.DebugSender(peer))
 	}
 }
 

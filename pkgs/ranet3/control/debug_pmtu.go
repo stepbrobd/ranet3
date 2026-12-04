@@ -124,8 +124,12 @@ func servePMTU(d *debugServer, w http.ResponseWriter, r *http.Request) {
 	if !reading(w, r) {
 		return
 	}
+	peer, ok := peerQuery(w, r)
+	if !ok {
+		return
+	}
 	if source, ok := implements[PMTUSource](d, w, "pmtu"); ok {
-		writeJSON(w, source.DebugPMTU(r.URL.Query().Get("peer")))
+		writeJSON(w, source.DebugPMTU(peer))
 	}
 }
 

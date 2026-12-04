@@ -4,10 +4,12 @@
 package control
 
 import (
+	"fmt"
 	"iter"
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"reflect"
 	"time"
 )
@@ -39,10 +41,42 @@ func debugRead[I, T any](path string, view string, read func(I) T) {
 		if !reading(w, r) {
 			return
 		}
+		if !noQuery(w, r) {
+			return
+		}
 		if source, ok := implements[I](d, w, view); ok {
 			writeJSON(w, read(source))
 		}
 	})
+}
+
+func noQuery(w http.ResponseWriter, r *http.Request) bool {
+	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		http.Error(w, "this debug path takes no query", http.StatusBadRequest)
+		return false
+	}
+	return true
+}
+
+func peerQuery(w http.ResponseWriter, r *http.Request) (string, bool) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		http.Error(w, "the query does not parse: "+err.Error(), http.StatusBadRequest)
+		return "", false
+	}
+	for key, entries := range values {
+		switch key {
+		case "peer":
+			if len(entries) != 1 {
+				http.Error(w, fmt.Sprintf("peer takes one value, not %d", len(entries)), http.StatusBadRequest)
+				return "", false
+			}
+		default:
+			http.Error(w, fmt.Sprintf("unknown debug query key %q", key), http.StatusBadRequest)
+			return "", false
+		}
+	}
+	return values.Get("peer"), true
 }
 
 // implements finds a view's debug interface on the source

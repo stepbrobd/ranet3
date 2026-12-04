@@ -26,6 +26,9 @@ func serveProbe(d *debugServer, w http.ResponseWriter, r *http.Request) {
 	if !writing(w, r) {
 		return
 	}
+	if !noQuery(w, r) {
+		return
+	}
 	source, ok := implements[ProbeSource](d, w, "probe")
 	if !ok {
 		return
