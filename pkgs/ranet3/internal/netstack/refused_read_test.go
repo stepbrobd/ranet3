@@ -262,6 +262,22 @@ func TestTunReadNoRouterForwardsRecordsTheDropEventOnceAnInterval(t *testing.T) 
 	}
 }
 
+func TestTunReadNoRouterForwardsReportsOnceAcrossReads(t *testing.T) {
+	m, _ := readMesh("::/0", false)(t, namedPeers{})
+	bus := events.New()
+	m.events = bus.Emit
+	raw := udpPacket(segAddr("::1"), segAddr("3fff::2"), 200, false)
+	classifiedTo(m, raw)
+	classifiedTo(m, raw)
+	if got := m.TransitCounters(); got != (TransitCounters{Martian: 2}) {
+		t.Errorf("the reads counted %+v, want two martian", got)
+	}
+	recorded := bus.Recorded(func(kind, _ string, _ []slog.Attr) bool { return kind == "netstack.transit.dropped" }, 0)
+	if len(recorded) != 1 {
+		t.Errorf("two reads dropped in one interval recorded %d drop events, want one", len(recorded))
+	}
+}
+
 // heldRead is a read to an address the tun holds, steered where steerTo is written, through a first segment a route of its own carries to the peer named segment
 func heldRead(steerTo string, ownedOnly, heldLoopback bool) func(testing.TB, namedPeers) (*Mesh, *recordingDevice) {
 	return func(t testing.TB, peers namedPeers) (*Mesh, *recordingDevice) {
