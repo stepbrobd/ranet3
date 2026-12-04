@@ -36,9 +36,10 @@ func newSourceLink(body []byte, n ast.Node, dest, to string) (sourceLink, error)
 		}
 		return ast.WalkContinue, nil
 	})
-	_, after, ok := bytes.Cut(body[end:], []byte("]("))
+	_, after, ok := bytes.Cut(body[end:], []byte("]"))
+	after, inline := bytes.CutPrefix(after, []byte("("))
 	rest, found := bytes.CutPrefix(after, []byte(dest))
-	if !ok || !found || len(rest) == 0 || !strings.ContainsRune(") \n", rune(rest[0])) {
+	if !ok || !inline || !found || len(rest) == 0 || !strings.ContainsRune(") \n", rune(rest[0])) {
 		return sourceLink{}, fmt.Errorf("link %q is not written as [text](destination), which its Markdown file needs", dest)
 	}
 	return sourceLink{at: len(body) - len(after), dest: dest, to: to}, nil

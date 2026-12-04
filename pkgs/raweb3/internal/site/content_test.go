@@ -259,6 +259,24 @@ func TestLoadPagesRefusesBrokenSources(t *testing.T) {
 	}
 }
 
+func TestLoadPagesRefusesSymlinkedMarkdownEntry(t *testing.T) {
+	for _, target := range []string{"a.md", "missing.md"} {
+		t.Run(target, func(t *testing.T) {
+			dir := writePages(t, map[string]string{
+				"index.md":  landing,
+				"docs/a.md": front,
+			})
+			if err := os.Symlink(target, filepath.Join(dir, "docs/b.md")); err != nil {
+				t.Fatal(err)
+			}
+			_, err := loadPages(os.DirFS(dir))
+			if err == nil || !strings.Contains(err.Error(), "docs/b.md: symlinked Markdown page") {
+				t.Fatalf("loadPages error %v, want the symlinked source path", err)
+			}
+		})
+	}
+}
+
 func TestRenderListsEveryPageInTheSitemapThatRobotsNames(t *testing.T) {
 	ps, err := loadPages(os.DirFS(writePages(t, map[string]string{
 		"index.md":      landing,

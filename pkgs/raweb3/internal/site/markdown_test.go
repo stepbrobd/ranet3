@@ -132,6 +132,32 @@ func TestLoadPagesRefusesALinkItCannotRewrite(t *testing.T) {
 	}
 }
 
+func TestLoadPagesRefusesReferenceBeforeInlineToSameDestination(t *testing.T) {
+	_, err := loadPages(os.DirFS(writePages(t, map[string]string{
+		"index.md":  landing,
+		"docs/a.md": front + "[first][target]\n\n[second](b.md)\n\n[target]: b.md\n",
+		"docs/b.md": front,
+	})))
+	if err == nil || !strings.Contains(err.Error(), `docs/a.md: link "b.md" is not written as [text](destination)`) {
+		t.Fatalf("loadPages error %v, want the reference link's source and refusal", err)
+	}
+}
+
+func TestRenderRepeatsInlineLinksToSameDestination(t *testing.T) {
+	out := renderPages(t, map[string]string{
+		"index.md":      landing,
+		"docs/index.md": front,
+		"docs/a.md":     front + "[first](b.md) and [second](b.md)\n",
+		"docs/b.md":     front,
+	})
+	if got := string(out["docs/a/index.html"]); !strings.Contains(got, `href="/docs/b/">first</a> and <a href="/docs/b/">second</a>`) {
+		t.Errorf("repeated inline links in HTML: %s", got)
+	}
+	if got := string(out["docs/a/index.md"]); !strings.Contains(got, "[first](https://example.com/docs/b/index.md) and [second](https://example.com/docs/b/index.md)") {
+		t.Errorf("repeated inline links in Markdown: %s", got)
+	}
+}
+
 func TestRenderIndexesDocsPagesByHeading(t *testing.T) {
 	out := renderPages(t, map[string]string{
 		"index.md":      landing + "## Not docs\n",

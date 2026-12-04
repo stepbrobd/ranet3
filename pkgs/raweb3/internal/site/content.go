@@ -131,6 +131,15 @@ func loadPages(files fs.FS) ([]*page, error) {
 		case strings.HasPrefix(e.Name(), ".") || e.IsDir() || !strings.HasSuffix(src, pageSuffix):
 			return nil
 		}
+		info, err := e.Info()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", src, err))
+			return nil
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			errs = append(errs, fmt.Errorf("%s: symlinked Markdown page", src))
+			return nil
+		}
 		pg, err := parsePage(src, files)
 		if err != nil {
 			errs = append(errs, err)
