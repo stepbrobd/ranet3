@@ -3311,12 +3311,16 @@ func TestActiveRekeyRequiresMarginAtConstruction(t *testing.T) {
 			{ChildRekeyInterval: time.Hour},
 			{IKERekeyInterval: time.Hour},
 		} {
-			if _, err := InitiateContext(context.Background(), PeerConfig{Hub: hub, RemoteAddr: net.IPv4(127, 0, 0, 1), RemotePort: 500, RekeyTiming: timing}); err == nil {
-				t.Errorf("initiator accepted active timing without a margin: %+v", timing)
+			const want = "ike: rekey margin must be positive when an interval is enabled"
+			if err := timing.validate(); err == nil || err.Error() != want {
+				t.Errorf("active timing without a margin returned %v, want %s", err, want)
+			}
+			if _, err := InitiateContext(context.Background(), PeerConfig{Hub: hub, RemoteAddr: net.IPv4(127, 0, 0, 1), RemotePort: 500, RekeyTiming: timing}); err == nil || err.Error() != want {
+				t.Errorf("initiator with %+v ended with %v, want %s", timing, err, want)
 			}
 			if _, err := NewResponder(ResponderConfig{Hub: hub, LocalPrivateKey: make(ed25519.PrivateKey, ed25519.PrivateKeySize), Trust: trustsNobody,
-				Local: map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4}, RekeyTiming: timing}); err == nil {
-				t.Errorf("responder accepted active timing without a margin: %+v", timing)
+				Local: map[identity.Identity]Family{identity.MustParse("testorg/server:1"): IPv4}, RekeyTiming: timing}); err == nil || err.Error() != want {
+				t.Errorf("responder with %+v started with %v, want %s", timing, err, want)
 			}
 		}
 	})(t)
