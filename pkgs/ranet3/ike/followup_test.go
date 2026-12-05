@@ -408,6 +408,30 @@ func testHybridIKESARekeyEchoesTheLinkAndSwitchesAfterTheFollowup(t *testing.T) 
 	awaitRecorded(t, events, "ike.rekey.completed > sa=ike suite=aes128gcm/sha256/x25519+mlkem768")
 }
 
+func TestIKERekeyRejectsFinalLinkBeforeReplacingSA(t *testing.T) {
+	bubble.Run(func(t *testing.T) {
+		mux, other := lifecycleMuxes(t)
+		s := seamed(&Session{mux: mux, current: chainContext(t, chainSuite), requests: make(chan *localRequest, 1), suites: func() Suites { return chainLists }})
+		old := s.current
+		oldKey := slices.Clone(old.skD)
+		done := rekeying(s)
+		create := requested(t, s, done, CREATE_CHILD_SA)
+		answer, peer := answerRekey(t, create.inner, 0, []byte("first link"), nil)
+		create.result <- requestResult{inner: answer}
+		followup := requested(t, s, done, IKE_FOLLOWUP_KE)
+		followup.result <- requestResult{inner: peer.answerFollowup(t, followup.inner, ML_KEM_768, []byte("unexpected final link"))}
+		if err := ended(t, s, done); err == nil || err.Error() != "ike: IKE_FOLLOWUP_KE answer carried ADDITIONAL_KEY_EXCHANGE after the last key exchange" {
+			t.Errorf("the final link ended the rekey with %v, want the final-link refusal", err)
+		}
+		if current, retained := s.contexts(); current != old || retained != nil || !bytes.Equal(current.skD, oldKey) {
+			t.Error("the final link changed the current IKE SA or its keys")
+		}
+		if err := other.RegisterIKE(peer.spiI); err != nil {
+			t.Errorf("the rejected replacement registered its IKE SPI: %v", err)
+		}
+	})(t)
+}
+
 // RFC 9370 Appendix A.3 with ML-KEM-768 for PQ_KEM_2: an IKE SA of X25519 alone rekeyed into one of x25519+mlkem768
 // A.3 offers PQ_KEM_5, PQ_KEM_6 or NONE in ADDKE2 as well, which an entry of one join leaves out, so the rekey offers ADDKE1 alone and runs A.3's first IKE_FOLLOWUP_KE and no second
 // the IKE_FOLLOWUP_KE runs ML-KEM-768 and echoes link1 of the CREATE_CHILD_SA answer, and a send of it from followupWait after that answer on is late, the peer free to drop its chain then
@@ -537,6 +561,59 @@ func TestRefusedRekeyAnswerThatChainsEndsTheIKESA(t *testing.T) {
 			}
 			if current, _ := s.contexts(); current != old {
 				t.Error("a refused answer replaced the SA")
+			}
+		}))
+	}
+}
+func TestIKERekeyRejectsMalformedLinkInAnswer(t *testing.T) {
+	for name, extra := range map[string]func([]byte) []RawPayload{
+		"wrong protocol and SPI": func(link []byte) []RawPayload {
+			return []RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_ADDITIONAL_KEY_EXCHANGE, Protocol: ProtoESP, SPI: []byte{0, 0, 0, 1}, Data: link})}}
+		},
+		"contradictory second link": func(link []byte) []RawPayload {
+			return []RawPayload{linkPayload(link), linkPayload([]byte("another link"))}
+		},
+	} {
+		t.Run(name, bubble.Run(func(t *testing.T) {
+			s, _ := initiatingSession(t, chainSuite, chainLists)
+			old := s.current
+			done := rekeying(s)
+			create := requested(t, s, done, CREATE_CHILD_SA)
+			answer, _ := answerRekey(t, create.inner, 0, nil, nil)
+			create.result <- requestResult{inner: append(answer, extra([]byte("link"))...)}
+			err := ended(t, s, done)
+			ending, ok := errors.AsType[*saEnding](err)
+			if !ok || ending.reason != "rekey answer refused" || !strings.Contains(err.Error(), "invalid ADDITIONAL_KEY_EXCHANGE link") {
+				t.Errorf("the malformed CREATE_CHILD_SA link ended with %v, want an IKE SA ending refusal", err)
+			}
+			if current, retained := s.contexts(); current != old || retained != nil {
+				t.Error("the malformed CREATE_CHILD_SA link replaced the IKE SA")
+			}
+		}))
+	}
+}
+
+func TestClassicalIKERekeyRejectsMalformedLinkInAnswer(t *testing.T) {
+	lists := Suites{ikeCipher: []Transform{encrAES128}, kex: []kexEntry{entryX25519}}
+	for name, extra := range map[string][]RawPayload{
+		"wrong protocol": {{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_ADDITIONAL_KEY_EXCHANGE, Protocol: ProtoESP, Data: []byte("link")})}},
+		"nonempty SPI":   {{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_ADDITIONAL_KEY_EXCHANGE, SPI: []byte{0, 0, 0, 1}, Data: []byte("link")})}},
+		"duplicate link": {linkPayload([]byte("link")), linkPayload([]byte("another link"))},
+	} {
+		t.Run(name, bubble.Run(func(t *testing.T) {
+			s, _ := initiatingSession(t, classicalSuite, lists)
+			old := s.current
+			done := rekeying(s)
+			create := requested(t, s, done, CREATE_CHILD_SA)
+			answer, _ := answerRekey(t, create.inner, 0, nil, nil)
+			create.result <- requestResult{inner: append(answer, extra...)}
+			err := ended(t, s, done)
+			ending, ok := errors.AsType[*saEnding](err)
+			if !ok || ending.reason != "rekey answer refused" || !strings.Contains(err.Error(), "invalid ADDITIONAL_KEY_EXCHANGE link") {
+				t.Errorf("the classical rekey with a malformed link ended with %v, want an IKE SA ending refusal", err)
+			}
+			if current, retained := s.contexts(); current != old || retained != nil {
+				t.Error("the malformed link replaced the IKE SA")
 			}
 		}))
 	}
@@ -925,6 +1002,58 @@ func testFollowupNoChainLinksDrawsStateNotFound(t *testing.T) {
 	}
 	if answer, err := peer.followup(t, s, ctx, ML_KEM_768, peer.link); err != nil || findType(answer, PayloadKE) == nil {
 		t.Errorf("the linked IKE_FOLLOWUP_KE drew %v, %v, want KEr", payloadTypes(answer), err)
+	}
+}
+
+func TestFollowupRejectsMalformedAndDuplicateLinks(t *testing.T) {
+	for name, extra := range map[string]func([]byte) []RawPayload{
+		"wrong protocol and SPI": func(link []byte) []RawPayload {
+			return []RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_ADDITIONAL_KEY_EXCHANGE, Protocol: ProtoESP, SPI: []byte{0, 0, 0, 1}, Data: link})}}
+		},
+		"correct then contradictory": func(link []byte) []RawPayload {
+			return []RawPayload{linkPayload(link), linkPayload([]byte("another link"))}
+		},
+	} {
+		for _, child := range []bool{false, true} {
+			path := "IKE SA"
+			if child {
+				path = "Child SA"
+			}
+			t.Run(path+"/"+name, bubble.Run(func(t *testing.T) {
+				mux, other := lifecycleMuxes(t)
+				s := answeringSession(t, mux, chainSuite, ChildSA{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, LocalSPI: 21, RemoteSPI: 22}, 0, chainLists)
+				keyLen := int(chainSuite.EncrKeyBits)/8 + 4
+				s.current.skei, s.current.sker = drawnOctets(t, keyLen), drawnOctets(t, keyLen)
+				ctx, oldChild := s.current, s.Child()
+				oldKey := slices.Clone(ctx.skD)
+				var peer *peerRekey
+				var request []RawPayload
+				if child {
+					peer, request = newPeerChildRekey(t, s, childOffer, drawnOctets(t, 32))
+					peer.rekey(t, s.handleChildRekey, ctx, request)
+				} else {
+					peer, request = newPeerRekey(t, hybridOffer, drawnOctets(t, 32))
+					peer.rekey(t, s.handleIKERekey, ctx, request)
+				}
+				followup, _ := followupRequest(t, ML_KEM_768, nil)
+				raw, err := s.handleFollowup(ctx, 0, append(followup, extra(peer.link)...))
+				if _, ok := errors.AsType[invalidSyntaxSent](err); !ok || raw == nil || !notified(sealedAnswer(t, ctx, raw.whole), N_INVALID_SYNTAX, nil) {
+					t.Errorf("the malformed link drew %v, %v, want INVALID_SYNTAX", raw, err)
+				}
+				if current, retained := s.contexts(); current != ctx || retained != nil || !bytes.Equal(ctx.skD, oldKey) {
+					t.Error("the malformed link installed an IKE SA")
+				}
+				gotChild := s.Child()
+				if gotChild.LocalSPI != oldChild.LocalSPI || gotChild.RemoteSPI != oldChild.RemoteSPI || !bytes.Equal(gotChild.InboundKey, oldChild.InboundKey) || !bytes.Equal(gotChild.OutboundKey, oldChild.OutboundKey) || s.retiringChild().LocalSPI != 0 {
+					t.Error("the malformed link installed or retired a Child SA")
+				}
+				if !child {
+					if err := other.RegisterIKE(peer.spiI); err != nil {
+						t.Errorf("the rejected IKE SA registered its SPI: %v", err)
+					}
+				}
+			}))
+		}
 	}
 }
 

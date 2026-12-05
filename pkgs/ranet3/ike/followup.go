@@ -79,9 +79,9 @@ func linkPayload(data []byte) RawPayload {
 	return RawPayload{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_ADDITIONAL_KEY_EXCHANGE, Data: data})}
 }
 
-// linkOf is the data of the first ADDITIONAL_KEY_EXCHANGE notify in payloads, non-nil and possibly empty, or nil where there is none
-// it fails on a notify that does not decode
+// linkOf returns the data of the sole correctly framed ADDITIONAL_KEY_EXCHANGE notify, or nil if absent
 func linkOf(payloads []RawPayload) ([]byte, error) {
+	var link []byte
 	for _, payload := range payloads {
 		if payload.Type != PayloadN {
 			continue
@@ -90,11 +90,15 @@ func linkOf(payloads []RawPayload) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if notify.Type == N_ADDITIONAL_KEY_EXCHANGE {
-			return append([]byte{}, notify.Data...), nil
+		if notify.Type != N_ADDITIONAL_KEY_EXCHANGE {
+			continue
 		}
+		if notify.Protocol != 0 || len(notify.SPI) != 0 || link != nil {
+			return nil, errors.New("ike: invalid ADDITIONAL_KEY_EXCHANGE link")
+		}
+		link = append([]byte{}, notify.Data...)
 	}
-	return nil, nil
+	return link, nil
 }
 
 // takeChainLocked ends the peer's chain and returns it, nil where none is open

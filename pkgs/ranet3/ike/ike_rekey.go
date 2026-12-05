@@ -427,6 +427,11 @@ func (s *Session) followup(old *ikeContext, method uint16, link []byte, answered
 	if err := refusal("IKE_FOLLOWUP_KE", answer); err != nil {
 		return nil, s.refusedFollowup(err, result.late)
 	}
+	if link, err := linkOf(answer); err != nil {
+		return nil, err
+	} else if link != nil {
+		return nil, errors.New("ike: IKE_FOLLOWUP_KE answer carried ADDITIONAL_KEY_EXCHANGE after the last key exchange")
+	}
 	ciphertext, err := keData(answer, method)
 	var secret []byte
 	if err == nil {
@@ -503,7 +508,7 @@ type ikeRekeyAnswer struct {
 }
 
 // readIKERekeyAnswer reads the answer to an IKE SA rekey offering offer, with its KE payload of dh in group
-// an answer refused after it selected an additional key exchange or carried a link fails as a *saEnding, since the peer may hold a chain that waits on this end
+// an answer refused after it selected an additional key exchange or carried a link, even a malformed one, fails as a *saEnding since the peer may hold a chain that waits on this end
 // RFC 9370 section 2.2.1: "If the responder's message contains one or more duplicated choices, the initiator should log the error and MUST treat the exchange as failed. The initiator MUST NOT initiate any IKE_INTERMEDIATE (or IKE_FOLLOWUP_KE) exchanges so that no new SA is created. If this happens in the CREATE_CHILD_SA exchange, then the initiator MAY delete the IKE SA over which the invalid message was received by sending a Delete payload."
 func readIKERekeyAnswer(response []RawPayload, offer []Proposal, group uint16, dh *DHKeyPair) (ikeRekeyAnswer, error) {
 	if err := refusal("IKE SA rekey", response); err != nil {
@@ -521,13 +526,16 @@ func readIKERekeyAnswer(response []RawPayload, offer []Proposal, group uint16, d
 		}
 	}
 	// refusal decoded every notify
-	link, _ := linkOf(response)
-	chained := link != nil || sa != nil && selectsAddition(sa.Body)
+	link, linkErr := linkOf(response)
+	chained := link != nil || linkErr != nil || sa != nil && selectsAddition(sa.Body)
 	refuse := func(err error) (ikeRekeyAnswer, error) {
 		if chained {
 			return ikeRekeyAnswer{}, &saEnding{reason: "rekey answer refused", err: err}
 		}
 		return ikeRekeyAnswer{}, err
+	}
+	if linkErr != nil {
+		return refuse(linkErr)
 	}
 	if sa == nil || nonce == nil || ke == nil {
 		return refuse(fmt.Errorf("ike: incomplete IKE SA rekey response"))
