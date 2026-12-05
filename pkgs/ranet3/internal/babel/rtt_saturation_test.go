@@ -33,8 +33,9 @@ func TestLinkCostRTTThresholdSelectsOnlyFiniteRoutes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			n := &neighborState{
 				peer: &netstack.Peer{ID: "peer"}, alive: true,
-				lastHelloTime: now, helloInterval: time.Minute,
-				haveReportedCost: true, reportedCost: tc.reported, ihuExpiry: now.Add(time.Minute),
+				lastHelloTime: now, lastHelloHold: neighborHoldNow(), helloInterval: time.Minute,
+				haveReportedCost: true, reportedCost: tc.reported,
+				ihuExpiry: now.Add(time.Minute), ihuHoldExpiry: neighborHoldNow() + time.Minute,
 				haveRTT: true, measuredRTT: tc.rtt, extra: tc.extra,
 			}
 			if got := n.linkCost(now, params); got != tc.want {
