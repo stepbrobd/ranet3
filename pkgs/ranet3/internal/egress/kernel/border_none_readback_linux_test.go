@@ -8,6 +8,7 @@ package kernel
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/netip"
 	"os"
 	"slices"
@@ -115,8 +116,10 @@ func TestBorderNoneSetReadbackAfterAdmissionAndClose(t *testing.T) {
 	if err := filter.Close(); err != nil {
 		t.Fatalf("close the border filter: %v", err)
 	}
+	// close deletes the table and the set in it, so the read that found the
+	// set above answers ENOENT once it is withdrawn
 	actual, err = set.Elements(reader, unix.NFPROTO_INET)
-	if err != nil {
+	if err != nil && !errors.Is(err, unix.ENOENT) {
 		t.Fatalf("read the none set after close: %v", err)
 	}
 	if len(actual) != 0 {
