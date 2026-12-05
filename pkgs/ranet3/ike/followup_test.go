@@ -408,6 +408,8 @@ func testHybridIKESARekeyEchoesTheLinkAndSwitchesAfterTheFollowup(t *testing.T) 
 	awaitRecorded(t, events, "ike.rekey.completed > sa=ike suite=aes128gcm/sha256/x25519+mlkem768")
 }
 
+// a link in the answer to the last IKE_FOLLOWUP_KE ends the IKE SA before the replacement's keys are taken or its SPI registered, since the peer that sent it may hold a chain waiting on this end
+// RFC 9370 section 2.2.4: "The responder MUST include this notification in a CREATE_CHILD_SA or IKE_FOLLOWUP_KE response message in case the next IKE_FOLLOWUP_KE exchange is expected, filling it with some data that would allow linking the current exchange to the next one."
 func TestIKERekeyRejectsFinalLinkBeforeReplacingSA(t *testing.T) {
 	bubble.Run(func(t *testing.T) {
 		mux, other := lifecycleMuxes(t)
@@ -420,8 +422,9 @@ func TestIKERekeyRejectsFinalLinkBeforeReplacingSA(t *testing.T) {
 		create.result <- requestResult{inner: answer}
 		followup := requested(t, s, done, IKE_FOLLOWUP_KE)
 		followup.result <- requestResult{inner: peer.answerFollowup(t, followup.inner, ML_KEM_768, []byte("unexpected final link"))}
-		if err := ended(t, s, done); err == nil || err.Error() != "ike: IKE_FOLLOWUP_KE answer carried ADDITIONAL_KEY_EXCHANGE after the last key exchange" {
-			t.Errorf("the final link ended the rekey with %v, want the final-link refusal", err)
+		err := ended(t, s, done)
+		if ending, ok := errors.AsType[*saEnding](err); !ok || ending.reason != "rekey answer refused" || err.Error() != "ike: IKE_FOLLOWUP_KE answer carried ADDITIONAL_KEY_EXCHANGE after the last key exchange" {
+			t.Errorf("the final link ended the rekey with %v, want the final-link refusal ending the IKE SA", err)
 		}
 		if current, retained := s.contexts(); current != old || retained != nil || !bytes.Equal(current.skD, oldKey) {
 			t.Error("the final link changed the current IKE SA or its keys")
@@ -593,12 +596,19 @@ func TestIKERekeyRejectsMalformedLinkInAnswer(t *testing.T) {
 	}
 }
 
+// a classical rekey answer with a link that carries an SPI or comes twice ends the IKE SA, as one with a well-formed link does
+// a Protocol ID with no SPI is ignored, so that link is well formed, and the answer is refused as one that carried a link and selected no additional key exchange
+// RFC 7296 section 3.10, of the Protocol ID: "If the SPI field is empty, this field MUST be sent as zero and MUST be ignored on receipt."
 func TestClassicalIKERekeyRejectsMalformedLinkInAnswer(t *testing.T) {
 	lists := Suites{ikeCipher: []Transform{encrAES128}, kex: []kexEntry{entryX25519}}
-	for name, extra := range map[string][]RawPayload{
-		"wrong protocol": {{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_ADDITIONAL_KEY_EXCHANGE, Protocol: ProtoESP, Data: []byte("link")})}},
-		"nonempty SPI":   {{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_ADDITIONAL_KEY_EXCHANGE, SPI: []byte{0, 0, 0, 1}, Data: []byte("link")})}},
-		"duplicate link": {linkPayload([]byte("link")), linkPayload([]byte("another link"))},
+	const malformed, unchained = "invalid ADDITIONAL_KEY_EXCHANGE link", "carried ADDITIONAL_KEY_EXCHANGE and selected no additional key exchange"
+	for name, test := range map[string]struct {
+		extra []RawPayload
+		want  string
+	}{
+		"Protocol ID without SPI": {[]RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_ADDITIONAL_KEY_EXCHANGE, Protocol: ProtoESP, Data: []byte("link")})}}, unchained},
+		"nonempty SPI":            {[]RawPayload{{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_ADDITIONAL_KEY_EXCHANGE, SPI: []byte{0, 0, 0, 1}, Data: []byte("link")})}}, malformed},
+		"duplicate link":          {[]RawPayload{linkPayload([]byte("link")), linkPayload([]byte("another link"))}, malformed},
 	} {
 		t.Run(name, bubble.Run(func(t *testing.T) {
 			s, _ := initiatingSession(t, classicalSuite, lists)
@@ -606,17 +616,63 @@ func TestClassicalIKERekeyRejectsMalformedLinkInAnswer(t *testing.T) {
 			done := rekeying(s)
 			create := requested(t, s, done, CREATE_CHILD_SA)
 			answer, _ := answerRekey(t, create.inner, 0, nil, nil)
-			create.result <- requestResult{inner: append(answer, extra...)}
+			create.result <- requestResult{inner: append(answer, test.extra...)}
 			err := ended(t, s, done)
 			ending, ok := errors.AsType[*saEnding](err)
-			if !ok || ending.reason != "rekey answer refused" || !strings.Contains(err.Error(), "invalid ADDITIONAL_KEY_EXCHANGE link") {
-				t.Errorf("the classical rekey with a malformed link ended with %v, want an IKE SA ending refusal", err)
+			if !ok || ending.reason != "rekey answer refused" || !strings.Contains(err.Error(), test.want) {
+				t.Errorf("the classical rekey with the link ended with %v, want an IKE SA ending refusal naming %q", err, test.want)
 			}
 			if current, retained := s.contexts(); current != old || retained != nil {
-				t.Error("the malformed link replaced the IKE SA")
+				t.Error("the link replaced the IKE SA")
 			}
 		}))
 	}
+}
+
+// a link whose Protocol ID is not zero and that carries no SPI is a link, in the answer to this end's rekey and in the peer's IKE_FOLLOWUP_KE alike
+// this end echoes its data under the Protocol ID of zero it must send, and both rekeys complete
+// RFC 7296 section 3.10, of the Protocol ID: "If the SPI field is empty, this field MUST be sent as zero and MUST be ignored on receipt."
+func TestFollowupLinkIgnoresProtocolIDWithoutSPI(t *testing.T) {
+	protocolLink := func(link []byte) RawPayload {
+		return RawPayload{Type: PayloadN, Body: EncodeNotify(Notify{Type: N_ADDITIONAL_KEY_EXCHANGE, Protocol: ProtoIKE, Data: link})}
+	}
+	t.Run("CREATE_CHILD_SA answer", bubble.Run(func(t *testing.T) {
+		s, _ := initiatingSession(t, chainSuite, chainLists)
+		old := s.current
+		done := rekeying(s)
+		create := requested(t, s, done, CREATE_CHILD_SA)
+		link := []byte("link1")
+		answer, peer := answerRekey(t, create.inner, 0, nil, nil)
+		create.result <- requestResult{inner: append(answer, protocolLink(link))}
+		followup := requested(t, s, done, IKE_FOLLOWUP_KE)
+		if echo := linkPayload(link); !slices.ContainsFunc(followup.inner, func(p RawPayload) bool { return p.Type == PayloadN && bytes.Equal(p.Body, echo.Body) }) {
+			t.Errorf("the IKE_FOLLOWUP_KE carries %v, want the link's data under Protocol ID zero", payloadTypes(followup.inner))
+		}
+		followup.result <- requestResult{inner: peer.answerFollowup(t, followup.inner, ML_KEM_768, nil)}
+		deletion := requested(t, s, done, INFORMATIONAL)
+		if current, _ := s.contexts(); current == old || current.spiR != peer.spiR || !sameKeys(current, peer.keys(t, old, chainSuite)) {
+			t.Error("the session is not current on the SA its chain made")
+		}
+		deletion.result <- requestResult{}
+		if err := ended(t, s, done); err != nil {
+			t.Fatal(err)
+		}
+	}))
+	t.Run("IKE_FOLLOWUP_KE request", bubble.Run(func(t *testing.T) {
+		s, _ := answeringChain(t, chainSuite, chainLists)
+		ctx := s.current
+		peer, request := newPeerRekey(t, hybridOffer, drawnOctets(t, 32))
+		peer.rekey(t, s.handleIKERekey, ctx, request)
+		followup, decapsulate := followupRequest(t, ML_KEM_768, nil)
+		raw, err := s.handleFollowup(ctx, 0, append(followup, protocolLink(peer.link)))
+		if err != nil || raw == nil {
+			t.Fatalf("the IKE_FOLLOWUP_KE drew %v, %v, want its answer", raw, err)
+		}
+		peer.take(t, sealedAnswer(t, ctx, raw.whole), ML_KEM_768, decapsulate)
+		if current, _ := s.contexts(); current.spiI != peer.spiI || current.suite != chainSuite || !sameKeys(current, peer.keys(t, ctx, chainSuite)) {
+			t.Error("the responder is not current on the SA of the chain")
+		}
+	}))
 }
 
 // a ciphertext in the IKE_FOLLOWUP_KE answer that fails the check of FIPS 203 section 7.3, a missing one and one of another method end the IKE SA with a Delete, each recorded as ike.kex.rejected as IKE_INTERMEDIATE records it

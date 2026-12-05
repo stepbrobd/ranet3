@@ -427,10 +427,13 @@ func (s *Session) followup(old *ikeContext, method uint16, link []byte, answered
 	if err := refusal("IKE_FOLLOWUP_KE", answer); err != nil {
 		return nil, s.refusedFollowup(err, result.late)
 	}
-	if link, err := linkOf(answer); err != nil {
-		return nil, err
-	} else if link != nil {
-		return nil, errors.New("ike: IKE_FOLLOWUP_KE answer carried ADDITIONAL_KEY_EXCHANGE after the last key exchange")
+	// RFC 9370 section 2.2.4: "The responder MUST include this notification in a CREATE_CHILD_SA or IKE_FOLLOWUP_KE response message in case the next IKE_FOLLOWUP_KE exchange is expected, filling it with some data that would allow linking the current exchange to the next one."
+	// a link in the last answer, well formed or not, tells of a peer that may hold a chain waiting on this end, so the IKE SA ends as readIKERekeyAnswer ends it
+	if link, err := linkOf(answer); err != nil || link != nil {
+		if err == nil {
+			err = errors.New("ike: IKE_FOLLOWUP_KE answer carried ADDITIONAL_KEY_EXCHANGE after the last key exchange")
+		}
+		return nil, &saEnding{reason: "rekey answer refused", err: err}
 	}
 	ciphertext, err := keData(answer, method)
 	var secret []byte

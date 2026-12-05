@@ -80,6 +80,8 @@ func linkPayload(data []byte) RawPayload {
 }
 
 // linkOf returns the data of the sole correctly framed ADDITIONAL_KEY_EXCHANGE notify, or nil if absent
+// one with an SPI fails, and the Protocol ID of one without is ignored
+// RFC 7296 section 3.10, of the Protocol ID: "If the SPI field is empty, this field MUST be sent as zero and MUST be ignored on receipt."
 func linkOf(payloads []RawPayload) ([]byte, error) {
 	var link []byte
 	for _, payload := range payloads {
@@ -93,7 +95,7 @@ func linkOf(payloads []RawPayload) ([]byte, error) {
 		if notify.Type != N_ADDITIONAL_KEY_EXCHANGE {
 			continue
 		}
-		if notify.Protocol != 0 || len(notify.SPI) != 0 || link != nil {
+		if len(notify.SPI) != 0 || link != nil {
 			return nil, errors.New("ike: invalid ADDITIONAL_KEY_EXCHANGE link")
 		}
 		link = append([]byte{}, notify.Data...)
