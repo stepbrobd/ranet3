@@ -133,6 +133,7 @@ testers.runNixOSTest {
             "TestExitLabCrashHelper": crash,
             "TestKillSwitchLabCrashHelper": crash,
             "TestSaveFailsWhereTheStateDirectoryWillNotSync": "root reads a directory whatever its mode, so the sync the test needs refused succeeds, and the test skips",
+            "TestUpDownViewDoesNotTreatAnUnreadableFlagAsAbsent": "root searches a directory whatever its mode, so the stat the test needs refused succeeds, and the test skips",
         },
         "netnstest-tests": {"TestFenceHelper": "a helper, which runs in a process a test of its package starts and skips anywhere else"},
     }
