@@ -2667,9 +2667,7 @@ func testSessionAnswersAHigherMajorVersionAndDropsIt(t *testing.T) {
 	sender = peer
 	// section 3.1 on the X bits: "'X' bits MUST be cleared when sending and MUST be ignored on receipt."
 	// section 3.1 on the V bit: "Implementations of IKEv2 MUST clear this bit when sending and MUST ignore it in incoming messages."
-	header.Flags |= FlagVersion | 0xc7
-
-	taken, reply = answer(sealedEdited(t, held.suite, held.sker, header, nil, atMinorVersion1))
+	taken, reply = answer(sealedEdited(t, held.suite, held.sker, header, nil, atMinorVersion1WithIgnoredFlags))
 	// section 2.5: "If it receives a message with a major version that it supports, it MUST respond with that version number."
 	if reply[17] != 0x20 {
 		t.Errorf("the answer's version octet is %#x, want 2.0", reply[17])

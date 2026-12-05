@@ -97,6 +97,9 @@ func TestOnlyACriticalPayloadOfAnUnsupportedTypeIsRefused(t *testing.T) {
 	}
 }
 
+// RFC 7296 section 3.1 on the X bits: "'X' bits MUST be cleared when sending and MUST be ignored on receipt."
+// section 3.1 on the V bit: "Implementations of IKEv2 MUST clear this bit when sending and MUST ignore it in incoming messages."
+// so a header with every flag bit set goes out with the I and R bits alone, in the clear as under SK
 func TestEncodedHeaderClearsReservedFlags(t *testing.T) {
 	flags := FlagInitiator | FlagVersion | FlagResponse | 0xc7
 	plain := (&Message{Header: Header{Flags: flags}}).Encode()
@@ -106,8 +109,8 @@ func TestEncodedHeaderClearsReservedFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, raw := range map[string][]byte{"plain": plain, "encrypted": sealed} {
-		if got := raw[19]; got != FlagInitiator|FlagVersion|FlagResponse {
-			t.Errorf("%s header flags are %#x, want only I, V and R set", name, got)
+		if got := raw[19]; got != FlagInitiator|FlagResponse {
+			t.Errorf("%s header flags are %#x, want only I and R set", name, got)
 		}
 	}
 }

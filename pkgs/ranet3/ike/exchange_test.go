@@ -245,9 +245,11 @@ func testExchangeAnswersAHigherMajorVersionAndDropsIt(t *testing.T) {
 	answered.Flags = FlagResponse
 	answer := encodeTestMessage(t, answered, nil)
 	asked := Header{SPIInitiator: header.SPIInitiator, SPIResponder: header.SPIResponder, ExchangeType: INFORMATIONAL, MessageID: 0}
+	// encode clears the V bit and every X bit, so they are set on the octet sent
 	ignoring := func(h Header) []byte {
-		h.Flags |= FlagVersion | 0xc7
-		return atVersion(encodeTestMessage(t, h, nil), 0x21)
+		raw := atVersion(encodeTestMessage(t, h, nil), 0x21)
+		raw[19] |= FlagVersion | 0xc7
+		return raw
 	}
 	laterRequest, laterAnswer := ignoring(asked), ignoring(answered)
 	elsewhere := listenPeer(t)
@@ -331,6 +333,12 @@ func sealedEdited(t *testing.T, suite SASuite, key []byte, header Header, inner 
 func atMajorVersion3(aad []byte) { aad[17] = 0x30 }
 
 func atMinorVersion1(aad []byte) { aad[17] = 0x21 }
+
+// atMinorVersion1WithIgnoredFlags is atMinorVersion1 with the V bit and every X bit set, which encode clears and a receiver must ignore
+func atMinorVersion1WithIgnoredFlags(aad []byte) {
+	atMinorVersion1(aad)
+	aad[19] |= FlagVersion | 0xc7
+}
 
 func criticalSK(aad []byte) { aad[HeaderLen+1] |= 0x80 }
 

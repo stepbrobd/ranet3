@@ -3488,9 +3488,8 @@ func testResponderAnswersAHigherMajorVersionWhileItWaitsForIKEAuth(t *testing.T)
 
 	// section 3.1 on the X bits: "'X' bits MUST be cleared when sending and MUST be ignored on receipt."
 	// section 3.1 on the V bit: "Implementations of IKEv2 MUST clear this bit when sending and MUST ignore it in incoming messages."
-	header.Flags |= FlagVersion | 0xc7
 	// an IKE_AUTH carrying no IDi or AUTH, which the half-open SA refuses
-	if err := mux.SendIKE(sealedEdited(t, held.suite, held.skei, header, nil, atMinorVersion1)); err != nil {
+	if err := mux.SendIKE(sealedEdited(t, held.suite, held.skei, header, nil, atMinorVersion1WithIgnoredFlags)); err != nil {
 		t.Fatal(err)
 	}
 	answer, inner, raw := responderMessage(t, mux, held)
