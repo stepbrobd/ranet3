@@ -4,7 +4,7 @@
 title: "Repository layout"
 description: "Where everything lives in the repository."
 created: 2026-10-03
-updated: 2026-12-02
+updated: 2026-12-06
 order: 10
 ---
 
@@ -180,6 +180,7 @@ also a dev shell of the same name.
 | `legacyPackages.<system>.go-tools`, `.gomod2nix`, `.templ`          | the tools the checks, the formatter and the dev shells take                                                                                                                                             |
 | `legacyPackages.<system>.profile.integration`, `.profile.namespace` | the profiling runs [testing](testing.md) describes, which build only on Linux                                                                                                                           |
 | `checks.<system>.go-test`, `.go-lint`, `.tree`                      | the Go tests, the linters, and the format and licenses of the tree with its `atelier.toml` exclusions, on every system                                                                                  |
+| `checks.<system>.trust-commands`                                    | the documented trust and key commands, run as the pages give them, on every system                                                                                                                      |
 | `checks.<system>.wireguard`                                         | the vet and the tests of `pkgs/wireguard`, on every system                                                                                                                                              |
 | `checks.<system>.raweb3`                                            | the vet and the tests of the generator in `pkgs/raweb3`, on every system                                                                                                                                |
 | `checks.<system>.modules`                                           | an evaluation of the NixOS module's networkd default and of the nix-darwin module with its activation steps, on Linux                                                                                   |
