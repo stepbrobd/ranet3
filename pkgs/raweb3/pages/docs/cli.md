@@ -4,7 +4,7 @@
 title: "Command line"
 description: "Every RANet3 command and flag, the signals the daemon takes and the exit status of each command."
 created: 2026-10-16
-updated: 2026-12-04
+updated: 2026-12-06
 order: 75
 ---
 
@@ -190,14 +190,14 @@ files of the same signed format at startup and reload, as
 describes. [Trust order](trust.md#order-and-refusals) describes what the daemon
 takes.
 
-| Command                      | Help                                               | Flags                                                                                                  |
-| ---------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `key generate`               | Generate an authority key                          | `--type`, `--out`                                                                                      |
-| `trust show <signed file>`   | Show a verified trust document                     | `--authority`, `--config`, `--mesh`                                                                    |
-| `trust verify <signed file>` | Verify a signed trust document                     | `--authority`, `--config`                                                                              |
-| `trust init <document.json>` | Sign a new mesh trust document                     | `--key`, `--out`, `--publisher`, `--backup`                                                            |
-| `trust sign <document.json>` | Sign a successor trust document                    | `--key`, `--previous`, `--out`, `--authority`, `--config`, `--publisher`, `--backup`, `--burn-through` |
-| `trust reset`                | Replace the stopped daemon's stored trust snapshot | `--digest`, `--config`, `--state-dir`                                                                  |
+| Command                      | Help                                               | Flags                                                                                       |
+| ---------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `key generate`               | Generate an authority key                          | `--type`, `--out`                                                                           |
+| `trust show <signed file>`   | Show a verified trust document                     | `--authority`, `--config`, `--mesh`                                                         |
+| `trust verify <signed file>` | Verify a signed trust document                     | `--authority`, `--config`                                                                   |
+| `trust init <document.json>` | Sign a new mesh trust document                     | `--mesh`, `--admin-dir`, `--type`, `--key`, `--authority`, `--backup`, `--out-dir`, `--out` |
+| `trust sign <document.json>` | Sign a successor trust document                    | `--mesh`, `--admin-dir`, `--previous`, `--key`, `--backup`, `--out`, `--burn-through`       |
+| `trust reset`                | Replace the stopped daemon's stored trust snapshot | `--digest`, `--config`, `--state-dir`                                                       |
 
 - `key generate` requires `--type` (`ed25519`, `p256` or `p384`) and `--out`. It
   writes a new PKCS8 PEM private key at mode 0600 without replacing a file, then
@@ -214,15 +214,33 @@ takes.
   `trust show --mesh` prints the mesh identifier, after verification.
   `trust verify` prints verified facts to standard error, without the document
   or a `--mesh` flag. Neither prints an unverified payload.
-- `trust init <document.json>` requires `--key` (an authority private key),
-  `--out`, `--publisher` and `--backup`. It creates a UUIDv7 mesh identifier and
-  signs height 1. `trust sign <document.json>` also requires a verified
-  `--previous` expected parent and an explicitly selected parent authority
-  source through `--authority` or `--config`. Both compare the authored bytes
-  against the canonical render and self-verify the signed output.
-  [Publisher state](trust.md#publisher-state) specifies durable issuance,
-  identical retries, `--burn-through` and recovery. Neither command has a force
-  or overwrite flag.
+- `trust init <document.json>` and `trust sign <document.json>` require
+  `--mesh`, the name of the mesh's [admin state](trust.md#admin-state) under
+  `--admin-dir`, which defaults to `$XDG_STATE_HOME/ranet3/trust` or else
+  `~/.local/state/ranet3/trust`. A name is 1 to 64 lowercase letters, digits,
+  `.`, `_` or `-`, starting with a letter or digit.
+- `trust init` requires `--backup`, an existing directory for the second
+  publisher copy, and exactly one of `--type` (`ed25519`, `p256` or `p384`),
+  which generates a signer kept in the admin state, or `--key`, an existing
+  authority private key that stays outside it. Each `--authority`, a padded
+  base64 DER SubjectPublicKeyInfo, authorizes another signer of the mesh. It
+  creates the admin state and a UUIDv7 mesh identifier, signs height 1 and
+  writes it to `--out` or else `<height>.cose` in `--out-dir`, by default
+  `<admin state>/snapshots`. It records the backup and output directory, prints
+  the signer's public key for `auth.authority` to standard output and a backup
+  and recovery notice after the verified facts on standard error. On an existing
+  admin state it only delivers the recorded first snapshot again for an
+  identical request.
+- `trust sign` requires `--previous`, the expected parent, which must verify
+  under an authority of the admin state and match its durable head. It signs
+  with the admin state's signer, or with `--key` when its public half is one of
+  the mesh's authorities. `--backup` names the second copy for one call in place
+  of the recorded one, and `--out` a signed file in place of the recorded output
+  directory.
+- Both compare the authored bytes against the canonical render and self-verify
+  the signed output. [Publisher state](trust.md#publisher-state) specifies
+  durable issuance, identical retries, `--burn-through` and recovery. Neither
+  command has a force or overwrite flag.
 - `trust reset` takes no arguments. `--digest` is a required 64-character
   lowercase SHA-256 payload digest. `--config` defaults to
   `/etc/ranet3/config.toml` and `--state-dir` to `/var/lib/ranet3` on Linux or

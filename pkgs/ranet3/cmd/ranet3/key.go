@@ -60,14 +60,29 @@ func keyCommandWithPublish(publish func(string, []byte, fs.FileMode) error) *cob
 }
 
 func generateKey(w io.Writer, keyType, output string, publish func(string, []byte, fs.FileMode) error) error {
-	var signer crypto.Signer
+	signer, err := newAuthorityKey(keyType)
+	if err != nil {
+		return err
+	}
+	body, publicDER, err := encodeAuthorityKey(signer)
+	if err != nil {
+		return err
+	}
+	if err := publish(output, body, 0600); err != nil {
+		return fmt.Errorf("write authority private key %s: %w", output, err)
+	}
+	_, err = fmt.Fprintln(w, base64.StdEncoding.EncodeToString(publicDER))
+	return err
+}
+
+func newAuthorityKey(keyType string) (crypto.Signer, error) {
 	switch keyType {
 	case "ed25519":
 		_, private, err := ed25519.GenerateKey(rand.Reader)
 		if err != nil {
-			return fmt.Errorf("generate Ed25519 key: %w", err)
+			return nil, fmt.Errorf("generate Ed25519 key: %w", err)
 		}
-		signer = private
+		return private, nil
 	case "p256", "p384":
 		curve := elliptic.P256()
 		if keyType == "p384" {
@@ -75,24 +90,24 @@ func generateKey(w io.Writer, keyType, output string, publish func(string, []byt
 		}
 		private, err := ecdsa.GenerateKey(curve, rand.Reader)
 		if err != nil {
-			return fmt.Errorf("generate %s key: %w", keyType, err)
+			return nil, fmt.Errorf("generate %s key: %w", keyType, err)
 		}
-		signer = private
+		return private, nil
 	default:
-		return fmt.Errorf("unknown authority key type %q", keyType)
+		return nil, fmt.Errorf("unknown authority key type %q", keyType)
 	}
+}
+
+// encodeAuthorityKey gives the PKCS8 PEM private key and the DER
+// SubjectPublicKeyInfo of its public half
+func encodeAuthorityKey(signer crypto.Signer) ([]byte, []byte, error) {
 	privateDER, err := x509.MarshalPKCS8PrivateKey(signer)
 	if err != nil {
-		return fmt.Errorf("encode authority private key: %w", err)
+		return nil, nil, fmt.Errorf("encode authority private key: %w", err)
 	}
 	publicDER, err := x509.MarshalPKIXPublicKey(signer.Public())
 	if err != nil {
-		return fmt.Errorf("encode authority public key: %w", err)
+		return nil, nil, fmt.Errorf("encode authority public key: %w", err)
 	}
-	body := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateDER})
-	if err := publish(output, body, 0600); err != nil {
-		return fmt.Errorf("write authority private key %s: %w", output, err)
-	}
-	_, err = fmt.Fprintln(w, base64.StdEncoding.EncodeToString(publicDER))
-	return err
+	return pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateDER}), publicDER, nil
 }

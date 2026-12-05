@@ -48,9 +48,9 @@ let
   ranet3 = inputs.self.legacyPackages.${pkgs.stdenv.hostPlatform.system}.ranet3;
   signedTrust = pkgs.runCommand "ranet3-reload-signed-trust" { nativeBuildInputs = [ ranet3 ]; } ''
     mkdir "$out"
-    mkdir "$out/publisher" "$out/backup"
-    ranet3 trust init --publisher "$out/publisher" --backup "$out/backup" --key ${signer} --out "$out/initial.cose" ${initialDocument}
-    ranet3 trust sign --publisher "$out/publisher" --backup "$out/backup" --key ${signer} --previous "$out/initial.cose" --authority ${authority} --out "$out/applied.cose" ${appliedDocument}
+    mkdir "$out/backup"
+    ranet3 trust init --admin-dir "$out/admin" --mesh reload --backup "$out/backup" --key ${signer} --out "$out/initial.cose" ${initialDocument}
+    ranet3 trust sign --admin-dir "$out/admin" --mesh reload --key ${signer} --previous "$out/initial.cose" --out "$out/applied.cose" ${appliedDocument}
   '';
 
   settings = {

@@ -4,7 +4,7 @@
 title: "Trust document and keys"
 description: "The document naming who may join the mesh, and the key files nodes authenticate with."
 created: 2026-10-16
-updated: 2026-12-04
+updated: 2026-12-06
 order: 38
 ---
 
@@ -18,11 +18,12 @@ private key is separate from the keys that sign snapshots.
 
 ## Signed documents and running nodes
 
-The `ranet3 trust init` command signs an initial COSE_Sign1 snapshot at height 1
-with a new mesh identifier. The `ranet3 trust sign --previous` command compares
-an expected signed parent with the [publisher head](#publisher-state). The
-authority private key signs each snapshot. Put its public key in
-`auth.authority` on every node that should accept that signature.
+The `ranet3 trust init` command creates a mesh's [admin state](#admin-state) and
+signs an initial COSE_Sign1 snapshot at height 1 with a new mesh identifier. The
+`ranet3 trust sign --previous` command compares an expected signed parent with
+the [publisher head](#publisher-state). The authority private key signs each
+snapshot. Put its public key, which `trust init` prints, in `auth.authority` on
+every node that should accept that signature.
 [Signed trust commands](cli.md#signed-trust-commands) gives the flags and file
 checks.
 
@@ -84,14 +85,60 @@ The stage is `while writing`, `at the file sync`, `at the rename` or
 sync reports `replacement not durable`, even if the replacement is at the path.
 These are command diagnostics, not D24's running-daemon event grammar.
 
+## Admin state
+
+`trust init` and `trust sign` keep a mesh's signing state in its admin state, a
+directory on the signing machine named by `--mesh` under `--admin-dir`. The
+daemon does not read it. It holds:
+
+- `authority.pub`, the public keys that may sign the mesh, the init signer first
+- `authority.key`, the signer `--type` generated, absent when `--key` named a
+  signer that stays outside
+- `admin.json`, the backup and output directories init recorded
+- `publisher`, the first [publisher copy](#publisher-state)
+- `snapshots`, the default output directory, unless `--out-dir` named another
+
+Init creates the directory at mode 0700 and its files at mode 0600. It refuses a
+name that already holds an admin state, except for an identical request, which
+delivers the recorded first snapshot again. If init stops before it records that
+snapshot, nothing was delivered and the admin state stays refused. Remove it and
+the backup's `journal` and `head`, then run init again.
+
+`--backup` names the second publisher copy, which must be a different directory
+from the first. Init and every signing write the journal and head to both copies
+before any output. Two copies on one disk guard against a torn or corrupt write
+in one copy, not against losing that disk. Keep the backup on another device to
+guard against that, as init's notice says. The admin state records the backup's
+path, and `trust sign --backup` names it for one call when the device is mounted
+elsewhere. An absent or empty backup stops issuance.
+
+The signer is the mesh's authority private key. A signer that `--type` generated
+exists only in `authority.key`, so copy it once to offline storage, as init's
+notice says. Neither the admin state nor the backup copies it. With `--key` the
+key stays where it is, and each `trust sign` names it with `--key`.
+`trust sign --key` accepts a key whose public half the admin state lists and
+refuses any other. `trust init --authority` lists another signer's public key,
+whose private half is kept apart.
+
+What recovery takes depends on what is lost:
+
+- One publisher copy torn or lost: restore it from the other, as
+  [publisher state](#publisher-state) gives.
+- The signer lost while another listed signer is held: when every node also has
+  that signer's key in `auth.authority`, continue with `trust sign --key` and
+  that key. Then remove the lost key from `auth.authority`, or move it to
+  `auth.revoked` if it may be compromised.
+- The signer lost with no other listed signer, or both publisher copies lost:
+  the mesh issues no more successors. Create a new mesh with a new signer, put
+  its key in each node's `auth.authority` and the old key in `auth.revoked`, and
+  run `trust reset` with the new snapshot's digest on each stopped node.
+
 ## Publisher state
 
-Each mesh has one logical publisher with recorded approval and custody. Both
-signing verbs require `--publisher` and `--backup`, naming two existing,
-distinct directories. Keep the second copy on durable storage that survives loss
-of the signing machine. Distinct directories alone do not establish independent
-failure domains. Keep the signing key offline during normal routing, and do not
-run independent publishers with copies of that key.
+Each mesh has one logical publisher with recorded approval and custody. Its two
+copies are the admin state's `publisher` directory and the recorded backup. Keep
+the signing key offline during normal routing, and do not run independent
+publishers with copies of that key or of the admin state.
 
 The publisher locks both directories through delivery. Each holds an append-only
 `journal` of pending, committed and burned heights, and a recoverable signed
@@ -131,7 +178,7 @@ higher.
 Missing journals, inconsistent evidence, or a head that cannot be recovered from
 matching signed bytes stop successor issuance. Restore the preserved journal and
 matching verified head, not just a reported digest. If the evidence is
-irrecoverable, rotate the authority through trusted configuration on every node.
+irrecoverable, recover as the last case of [admin state](#admin-state) gives.
 The highest height reachable peers report is only a lower bound. A consistent
 rollback of both publisher copies cannot be detected locally. Nodes can keep
 using last-verified membership while issuance is stopped.
@@ -453,24 +500,37 @@ keys, as [signed trust commands](cli.md#signed-trust-commands) describes:
 ranet3 key generate --type ed25519 --out authority.pem > authority.pub
 ```
 
-Sign the authored document and verify the resulting snapshot:
+Sign the authored document into a new mesh named `example` and verify the
+resulting snapshot:
 
 ```sh
-mkdir publisher backup
-ranet3 trust init document.json --key authority.pem --out trust.cose --publisher publisher --backup backup
+mkdir backup
+ranet3 trust init document.json --mesh example --key authority.pem --backup backup --out trust.cose
 ranet3 trust verify trust.cose --authority "$(cat authority.pub)"
 ```
 
-The private-key and signed-snapshot output paths must be absent before their
-commands run. Install the same `trust.cose` at both hosts' `auth.trust` paths
-and replace the service example's sample `auth.authority` with the public key in
-`authority.pub`. Keep the authority private key on the signing system, not on
-either node. This initializes a new mesh, not a replacement for an existing
-node's `trust.store`. [Trust order](#order-and-refusals) governs later loads.
+`key generate` and `--out` refuse an existing file. `authority.pem` stays
+outside the [admin state](#admin-state), which records only its public key.
+`backup` here shares the signing system's disk, so put it on another device to
+guard against losing that disk. Install the same `trust.cose` at both hosts'
+`auth.trust` paths and replace the service example's sample `auth.authority`
+with the public key in `authority.pub`. Keep the authority private key on the
+signing system, not on either node. This initializes a new mesh, not a
+replacement for an existing node's `trust.store`.
+[Trust order](#order-and-refusals) governs later loads.
+
+To change the membership, edit `document.json` and sign its successor against
+the snapshot both hosts hold:
+
+```sh
+ranet3 trust sign document.json --mesh example --key authority.pem --previous trust.cose --out trust-2.cose
+ranet3 trust verify trust-2.cose --authority "$(cat authority.pub)"
+```
 
 ## Keep it private
 
-Store both private keys with mode 0600 outside version control. The
+Store both private keys with mode 0600 outside version control, and keep the
+admin state, which can hold the signer, on the signing machine. The
 [NixOS and nix-darwin modules](service.md) refuse a `settings.auth.key` in the
 Nix store. The signed file and `trust.store` contain no private key, but can
 expose node names and addresses. The repository's `.gitignore` excludes

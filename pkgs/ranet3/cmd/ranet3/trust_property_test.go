@@ -60,7 +60,7 @@ func TestTrustSigningRoundTripProperty(t *testing.T) {
 			ht.Fatalf("show(init(J)) = %q, want %q: %s, %v", shown, document, stderr, err)
 		}
 		second := filepath.Join(dir, "second.cose")
-		if _, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", first, "--authority", public, "--out", second, input); err != nil {
+		if _, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", first, "--out", second, input); err != nil {
 			ht.Fatalf("sign %s: %s: %v", document, stderr, err)
 		}
 		shown, stderr, err = runTrustCommand("trust", "show", "--authority", public, second)

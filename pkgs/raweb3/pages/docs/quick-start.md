@@ -4,7 +4,7 @@
 title: "Quick start"
 description: "Two NixOS hosts joined into one mesh: keys, trust document, config and service."
 created: 2026-11-29
-updated: 2026-12-02
+updated: 2026-12-06
 order: 25
 ---
 
@@ -33,16 +33,6 @@ sudo openssl pkey -in /var/lib/ranet3/key.pem -pubout -outform DER | openssl bas
 
 Keep each private key on its own host. The document gives each device a separate
 node record and public key, as [key files](trust.md#key-files) describes.
-
-On the signing machine, generate a separate authority key once:
-
-```sh
-ranet3 key generate --type ed25519 --out authority.pem
-```
-
-Save the public key printed by this command for both hosts' `auth.authority`.
-Keep `authority.pem` private on the signing machine, outside the Nix store.
-Neither host needs the authority private key.
 
 ## Trust document
 
@@ -83,18 +73,25 @@ addresses the hosts can dial:
 ```
 
 Canonicalize it to the member order the signer requires, without whitespace or a
-trailing newline, then sign it once:
+trailing newline, then create the mesh `example` and sign it once:
 
 ```sh
 jq -c -j -S . document.json > document.canonical.json
-ranet3 trust init document.canonical.json --key authority.pem --out trust.cose
+mkdir backup
+ranet3 trust init document.canonical.json --mesh example --type ed25519 --backup backup --out trust.cose > authority.pub
 ```
 
-The output path must not exist. Replace `AUTHORITY_PUBLIC_KEY` below with the
-public key printed by `key generate`, then verify the signed file:
+The output path must not exist. `trust init` generates the mesh's authority key
+in its [admin state](trust.md#admin-state) on the signing machine and prints the
+public key, here saved as `authority.pub`, for both hosts' `auth.authority`.
+Neither host needs the authority private key. Follow the notice it prints: back
+up the key once to offline storage, and keep `backup`, the second copy of the
+signing state, on another device, since two copies on one disk guard against a
+torn or corrupt write in one copy, not against losing that disk. Verify the
+signed file:
 
 ```sh
-ranet3 trust verify trust.cose --authority AUTHORITY_PUBLIC_KEY
+ranet3 trust verify trust.cose --authority "$(cat authority.pub)"
 ```
 
 Copy this same `trust.cose` to `/var/lib/ranet3/trust.cose` on both hosts. The
@@ -146,8 +143,8 @@ Host A imports the module and writes its settings:
 }
 ```
 
-Replace `AUTHORITY_PUBLIC_KEY` with the signing authority's public key on both
-hosts. Host B writes the same settings with `example/bravo` as `node` and
+Replace `AUTHORITY_PUBLIC_KEY` with the line in `authority.pub` on both hosts.
+Host B writes the same settings with `example/bravo` as `node` and
 `203.0.113.2/32` in both address lists.
 
 - `inputs.ranet3` is `github:ranet3/ranet3` as an input of the host's own flake,

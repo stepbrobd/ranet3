@@ -24,16 +24,28 @@ func TestTrustMissingSourceDoesNotOpenInput(t *testing.T) {
 	if err := os.WriteFile(configPath, []byte(configuration), 0600); err != nil {
 		t.Fatal(err)
 	}
-	for _, verb := range []string{"show", "verify", "sign"} {
-		for _, source := range []struct {
-			name string
-			args []string
-			want string
-		}{
-			{"absent", nil, "--authority or --config"},
-			{"empty configuration", []string{"--config", configPath}, "no authority key"},
-			{"invalid key", []string{"--authority", "not base64"}, "invalid --authority key"},
-		} {
+	type refusal struct {
+		name string
+		args []string
+		want string
+	}
+	cases := map[string][]refusal{}
+	for _, verb := range []string{"show", "verify"} {
+		cases[verb] = []refusal{
+			{"absent", []string{path}, "--authority or --config"},
+			{"empty configuration", []string{"--config", configPath, path}, "no authority key"},
+			{"invalid key", []string{"--authority", "not base64", path}, "invalid --authority key"},
+		}
+	}
+	// sign reads the parent's authorities from the admin state, so a missing
+	// selection or state refuses before the parent is opened
+	sign := []string{"--key", "absent.pem", "--previous", path, "--out", "absent.cose"}
+	cases["sign"] = []refusal{
+		{"absent mesh", append(sign, "absent.json"), "--mesh is required"},
+		{"absent admin state", append(sign, "--mesh", "absent", "--admin-dir", directory, "absent.json"), "no admin state for this mesh"},
+	}
+	for verb, refusals := range cases {
+		for _, source := range refusals {
 			t.Run(verb+"/"+source.name, func(t *testing.T) {
 				fd, err := syscall.InotifyInit1(syscall.IN_NONBLOCK | syscall.IN_CLOEXEC)
 				if err != nil {
@@ -43,17 +55,7 @@ func TestTrustMissingSourceDoesNotOpenInput(t *testing.T) {
 				if _, err := syscall.InotifyAddWatch(fd, path, syscall.IN_OPEN); err != nil {
 					t.Fatal(err)
 				}
-				args := []string{"trust", verb}
-				if verb == "sign" {
-					args = append(args, "--key", "absent.pem", "--previous", path, "--out", "absent.cose")
-				}
-				args = append(args, source.args...)
-				if verb == "sign" {
-					args = append(args, "absent.json")
-				} else {
-					args = append(args, path)
-				}
-				out, stderr, err := runTrustCommand(args...)
+				out, stderr, err := runTrustCommand(append([]string{"trust", verb}, source.args...)...)
 				if err == nil || out != "" || !strings.Contains(stderr, source.want) {
 					t.Fatalf("%s returned stdout %q, stderr %q, error %v", verb, out, stderr, err)
 				}

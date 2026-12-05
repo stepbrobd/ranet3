@@ -624,7 +624,26 @@ protocol babel {
         )
     )
     trust = args.output / "trust.cose"
-    run([args.client, "trust", "init", "--key", args.fixtures / "authority-key.pem", "--out", trust, document])
+    backup = args.output / "trust-backup"
+    backup.mkdir(exist_ok=True)
+    run(
+        [
+            args.client,
+            "trust",
+            "init",
+            "--admin-dir",
+            args.output / "trust-admin",
+            "--mesh",
+            "profile",
+            "--backup",
+            backup,
+            "--key",
+            args.fixtures / "authority-key.pem",
+            "--out",
+            trust,
+            document,
+        ]
+    )
     if ranet_peer:
         # The same trust document and organization key, a second identity, and
         # nothing to dial: this instance only answers. Its tunnel addresses are

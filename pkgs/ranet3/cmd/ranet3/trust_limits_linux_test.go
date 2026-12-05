@@ -21,7 +21,7 @@ import (
 
 func TestTrustSigningShortStatByteLimit(t *testing.T) {
 	// A FIFO reports zero at stat but supplies exactly one byte beyond the cap.
-	keyPath, input, public := trustSigningFixture(t)
+	keyPath, input, _ := trustSigningFixture(t)
 	paths := publisherTestArgs(t)
 	parent := filepath.Join(t.TempDir(), "parent.cose")
 	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
@@ -78,7 +78,7 @@ func TestTrustSigningShortStatByteLimit(t *testing.T) {
 		output := filepath.Join(t.TempDir(), "signed.cose")
 		args := []string{"trust", verb, "--key", keyPath, "--out", output}
 		if verb == "sign" {
-			args = append(args, "--previous", parent, "--authority", public)
+			args = append(args, "--previous", parent)
 		}
 		out, stderr, err := runTrustAtPublisher(paths, append(args, path)...)
 		close(stop)

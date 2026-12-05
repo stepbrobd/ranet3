@@ -14,7 +14,7 @@ import (
 )
 
 func TestTrustSigningEntryLimits(t *testing.T) {
-	keyPath, input, public := trustSigningFixture(t)
+	keyPath, input, _ := trustSigningFixture(t)
 	paths := publisherTestArgs(t)
 	parent := filepath.Join(t.TempDir(), "parent.cose")
 	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
@@ -48,7 +48,7 @@ func TestTrustSigningEntryLimits(t *testing.T) {
 			output := filepath.Join(t.TempDir(), "output.cose")
 			args := []string{"trust", verb, "--key", keyPath, "--out", output}
 			if verb == "sign" {
-				args = append(args, "--previous", parent, "--authority", public)
+				args = append(args, "--previous", parent)
 			}
 			out, stderr, err := runTrustAtPublisher(paths, append(args, input)...)
 			if err == nil || out != "" || !strings.Contains(stderr, "131072") {

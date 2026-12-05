@@ -32,7 +32,7 @@ func TestTrustCurveFacts(t *testing.T) {
 			}
 			path := filepath.Join(t.TempDir(), "trust.cose")
 			paths := publisherTestArgs(t)
-			if out, stderr, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", path, input); err != nil || out != "" {
+			if out, stderr, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", path, input); err != nil || out != public {
 				t.Fatalf("init %s: stdout %q, stderr %q, error %v", test.keyType, out, stderr, err)
 			}
 			verified, err := trust.ReadSignedFile(path, []trust.AuthorityKey{key})
@@ -59,7 +59,7 @@ func TestTrustRepeatedAuthorityKeys(t *testing.T) {
 	otherPath := filepath.Join(t.TempDir(), "other.pem")
 	_, other := writeTrustTestKey(t, otherPath, 0x43)
 	parent := filepath.Join(t.TempDir(), "parent.cose")
-	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
+	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--authority", other, "--out", parent, input); err != nil {
 		t.Fatal(err)
 	}
 	key, err := trust.ParseAuthorityKey(public)
@@ -80,9 +80,9 @@ func TestTrustRepeatedAuthorityKeys(t *testing.T) {
 			}
 		}
 		output := filepath.Join(t.TempDir(), "successor.cose")
-		out, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parent, "--authority", pair[0], "--authority", pair[1], "--out", output, input)
+		out, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parent, "--out", output, input)
 		if err != nil || out != "" || !strings.HasPrefix(stderr, "height 2\nprevious ") {
-			t.Fatalf("sign keys in order %v: stdout %q, stderr %q, error %v", pair[0] == public, out, stderr, err)
+			t.Fatalf("sign after reading keys in order %v: stdout %q, stderr %q, error %v", pair[0] == public, out, stderr, err)
 		}
 		successor, err := trust.ReadSignedFile(output, []trust.AuthorityKey{key})
 		if err != nil || successor.Payload.Previous == nil || *successor.Payload.Previous != verified.Digest {

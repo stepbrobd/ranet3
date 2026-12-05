@@ -169,7 +169,7 @@ func TestTrustInitCreatesSeparateMeshes(t *testing.T) {
 		output := filepath.Join(t.TempDir(), fmt.Sprintf("trust-%d.cose", i))
 		paths := publisherTestArgs(t)
 		out, stderr, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", output, input)
-		if err != nil || out != "" {
+		if err != nil || out != public+"\n" {
 			t.Fatalf("init: stdout %q, stderr %q, error %v", out, stderr, err)
 		}
 		verified, err := trust.ReadSignedFile(output, []trust.AuthorityKey{key})
@@ -178,8 +178,8 @@ func TestTrustInitCreatesSeparateMeshes(t *testing.T) {
 		}
 		meshes[i] = verified.Payload.Mesh
 		fingerprint := sha256.Sum256(key.DER)
-		want := fmt.Sprintf("height 1\ndigest %x\nalgorithm Ed25519 (-19)\nkey SHA256:%s\nwritten %s (%d bytes)\n", verified.Digest, base64.RawStdEncoding.EncodeToString(fingerprint[:]), output, fileSize(t, output))
-		if stderr != want {
+		want := fmt.Sprintf("height 1\ndigest %x\nalgorithm Ed25519 (-19)\nkey SHA256:%s\nwritten %s (%d bytes)\nadmin state %s\n", verified.Digest, base64.RawStdEncoding.EncodeToString(fingerprint[:]), output, fileSize(t, output), filepath.Join(paths[1], paths[3]))
+		if !strings.HasPrefix(stderr, want) || !strings.Contains(stderr, "notice: the signer stays at "+keyPath) {
 			t.Fatalf("init facts: got %q, want %q", stderr, want)
 		}
 		shown, _, err := runTrustCommand("trust", "show", "--authority", public, output)
@@ -259,6 +259,9 @@ func TestTrustInitRefusalsAndRace(t *testing.T) {
 	var order atomic.Int32
 	firstDone := make(chan struct{})
 	publish := func(path string, body []byte, mode fs.FileMode) error {
+		if path != output {
+			return statefile.PublishNew(path, body, mode)
+		}
 		position := order.Add(1)
 		arrived <- struct{}{}
 		<-release
@@ -292,11 +295,11 @@ func TestTrustInitRefusalsAndRace(t *testing.T) {
 		result := <-results
 		if result.err == nil {
 			winners++
-		} else if result.stderr != output+" exists, refusing to replace a mesh\n" {
+			if result.out != public+"\n" {
+				t.Fatalf("race winner stdout %q, want the authority alone", result.out)
+			}
+		} else if result.stderr != output+" exists, refusing to replace a mesh\n" || result.out != "" {
 			t.Fatalf("race refusal: %+v", result)
-		}
-		if result.out != "" {
-			t.Fatalf("signed bytes printed on stdout: %q", result.out)
 		}
 	}
 	if winners != 1 {
@@ -318,7 +321,7 @@ func TestTrustSignSuccessors(t *testing.T) {
 	keyB := filepath.Join(directory, "authority-b.pem")
 	_, publicB := writeTrustTestKey(t, keyB, 0x43)
 	parentPath := filepath.Join(directory, "trust-1.cose")
-	if out, stderr, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyA, "--out", parentPath, input); err != nil || out != "" || !strings.HasPrefix(stderr, "height 1\n") {
+	if out, stderr, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyA, "--authority", publicB, "--out", parentPath, input); err != nil || out != publicA+"\n" || !strings.HasPrefix(stderr, "height 1\n") {
 		t.Fatalf("init parent: stdout %q, stderr %q, error %v", out, stderr, err)
 	}
 	key, err := trust.ParseAuthorityKey(publicA)
@@ -329,17 +332,18 @@ func TestTrustSignSuccessors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// B, authorized at init, signs over A and A over B
 	for i, step := range []struct {
-		key, parentAuthority, newAuthority, document string
+		key, newAuthority, document string
 	}{
-		{keyB, publicA, publicB, `{"nodes":[{"endpoints":[],"name":"example/gateway"}]}`},
-		{keyA, publicB, publicA, `{"nodes":[{"endpoints":[],"name":"example/gateway"},{"endpoints":[],"name":"example/relay"}]}`},
+		{keyB, publicB, `{"nodes":[{"endpoints":[],"name":"example/gateway"}]}`},
+		{keyA, publicA, `{"nodes":[{"endpoints":[],"name":"example/gateway"},{"endpoints":[],"name":"example/relay"}]}`},
 	} {
 		if err := os.WriteFile(input, []byte(step.document), 0600); err != nil {
 			t.Fatal(err)
 		}
 		output := filepath.Join(directory, fmt.Sprintf("trust-%d.cose", i+2))
-		out, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", step.key, "--previous", parentPath, "--authority", step.parentAuthority, "--out", output, input)
+		out, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", step.key, "--previous", parentPath, "--out", output, input)
 		if err != nil || out != "" {
 			t.Fatalf("sign height %d: stdout %q, stderr %q, error %v", i+2, out, stderr, err)
 		}
@@ -381,19 +385,25 @@ func TestTrustSignRefusals(t *testing.T) {
 		t.Fatal(err)
 	}
 	output := filepath.Join(directory, "successor.cose")
-	out, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parentPath, "--out", output, input)
-	if err == nil || out != "" || stderr != "--previous requires --authority or --config\n" {
-		t.Fatalf("signed without authority source: stdout %q, stderr %q, error %v", out, stderr, err)
+	state := filepath.Join(paths[1], paths[3])
+	otherKey := filepath.Join(directory, "other.pem")
+	writeTrustTestKey(t, otherKey, 0x43)
+	out, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", otherKey, "--previous", parentPath, "--out", output, input)
+	if err == nil || out != "" || stderr != otherKey+": key is not an authority of "+state+"\n" {
+		t.Fatalf("signed with an unlisted key: stdout %q, stderr %q, error %v", out, stderr, err)
 	}
-	_, other := writeTrustTestKey(t, filepath.Join(directory, "other.pem"), 0x43)
-	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parentPath, "--authority", other, "--out", output, input)
-	if err == nil || out != "" || stderr != parentPath+": parent does not verify under the key given\n" {
-		t.Fatalf("accepted wrong parent authority: stdout %q, stderr %q, error %v", out, stderr, err)
+	otherParent := filepath.Join(directory, "other-parent.cose")
+	if _, _, err := runTrustAtPublisher(publisherTestArgs(t), "trust", "init", "--key", otherKey, "--out", otherParent, input); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", otherParent, "--out", output, input)
+	if err == nil || out != "" || stderr != otherParent+": parent does not verify under the authorities of "+state+"\n" {
+		t.Fatalf("accepted a parent of another authority: stdout %q, stderr %q, error %v", out, stderr, err)
 	}
 	if err := os.WriteFile(input, []byte(`{"nodes":[{"endpoints":[],"name":"example/\u0061"}]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parentPath, "--authority", public, "--out", output, input)
+	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parentPath, "--out", output, input)
 	if err == nil || out != "" || stderr != input+": reviewed bytes differ from the canonical render\n" {
 		t.Fatalf("signed escaped input: stdout %q, stderr %q, error %v", out, stderr, err)
 	}
@@ -406,7 +416,7 @@ func TestTrustSignRefusals(t *testing.T) {
 	if err := os.WriteFile(input, []byte(`{"nodes":[]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parentPath, "--authority", public, "--out", parentPath, input)
+	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parentPath, "--out", parentPath, input)
 	if err == nil || out != "" || stderr != parentPath+" exists, refusing to replace signed output\n" {
 		t.Fatalf("replaced distributed parent: stdout %q, stderr %q, error %v", out, stderr, err)
 	}
@@ -414,7 +424,7 @@ func TestTrustSignRefusals(t *testing.T) {
 		t.Fatalf("distribution file changed: %v", err)
 	}
 	for _, flag := range []string{"--force", "--first", "--new-mesh"} {
-		out, _, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parentPath, "--authority", public, "--out", output, flag, input)
+		out, _, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parentPath, "--out", output, flag, input)
 		if err == nil || out != "" {
 			t.Fatalf("accepted %s: stdout %q, error %v", flag, out, err)
 		}
@@ -436,7 +446,7 @@ func TestTrustSignRefusals(t *testing.T) {
 	if err := os.WriteFile(limitPath, limitFile, 0600); err != nil {
 		t.Fatal(err)
 	}
-	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", limitPath, "--authority", public, "--out", output, input)
+	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", limitPath, "--out", output, input)
 	if err == nil || out != "" || stderr != limitPath+": parent is at the maximum height\n" {
 		t.Fatalf("incremented maximum height: stdout %q, stderr %q, error %v", out, stderr, err)
 	}
@@ -485,7 +495,7 @@ func TestTrustSigningRejectsMalformedAuthoredJSON(t *testing.T) {
 				output := filepath.Join(t.TempDir(), "signed.cose")
 				args := []string{"trust", verb, "--key", keyPath, "--out", output}
 				if verb == "sign" {
-					args = append(args, "--previous", parent, "--authority", public)
+					args = append(args, "--previous", parent)
 				}
 				out, stderr, err := runTrustAtPublisher(paths, append(args, input)...)
 				if err == nil || out != "" || !strings.Contains(stderr, input) {
@@ -499,8 +509,8 @@ func TestTrustSigningRejectsMalformedAuthoredJSON(t *testing.T) {
 	}
 }
 
-func TestTrustSignAuthoritySources(t *testing.T) {
-	keyPath, input, public := trustSigningFixture(t)
+func TestTrustSignLeavesDaemonState(t *testing.T) {
+	keyPath, input, _ := trustSigningFixture(t)
 	paths := publisherTestArgs(t)
 	directory := t.TempDir()
 	parent := filepath.Join(directory, "parent.cose")
@@ -518,46 +528,15 @@ func TestTrustSignAuthoritySources(t *testing.T) {
 	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
 		t.Fatal(err)
 	}
-	configPath := filepath.Join(directory, "trust.toml")
-	configuration := fmt.Sprintf("node = \"example/laptop\"\n[auth]\nkey = \"key.pem\"\ntrust = %q\nauthority = [%q]\n[link]\nport = 13000\nendpoints = [{serial = \"0\", family = \"ip4\"}]\n[dial]\nall = true\n", store, public)
-	if err := os.WriteFile(configPath, []byte(configuration), 0600); err != nil {
-		t.Fatal(err)
-	}
-	out, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parent, "--config", configPath, "--out", output, input)
+	out, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parent, "--out", output, input)
 	if err != nil || out != "" || !strings.HasPrefix(stderr, "height 2\nprevious ") {
-		t.Fatalf("config-only parent: stdout %q, stderr %q, error %v", out, stderr, err)
+		t.Fatalf("sign: stdout %q, stderr %q, error %v", out, stderr, err)
 	}
 	if after, err := os.ReadFile(store); err != nil || !bytes.Equal(after, sentinel) {
 		t.Fatalf("sign changed state trust file: %v", err)
 	}
 	if entries, err := os.ReadDir(stateDir); err != nil || len(entries) != 1 {
 		t.Fatalf("sign created state files: %v, %v", entries, err)
-	}
-	if err := os.Remove(output); err != nil {
-		t.Fatal(err)
-	}
-	_, other := writeTrustTestKey(t, filepath.Join(directory, "other.pem"), 0x43)
-	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parent, "--config", configPath, "--authority", other, "--out", output, input)
-	if err == nil || out != "" || stderr != parent+": parent does not verify under the key given\n" {
-		t.Fatalf("sign ignored explicit authority: stdout %q, stderr %q, error %v", out, stderr, err)
-	}
-	configuration = strings.Replace(configuration, fmt.Sprintf("%q", public), fmt.Sprintf("%q", other), 1)
-	if err := os.WriteFile(configPath, []byte(configuration), 0600); err != nil {
-		t.Fatal(err)
-	}
-	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parent, "--config", configPath, "--out", output, input)
-	if err == nil || out != "" || stderr != parent+": parent does not verify under the eligible keys of "+configPath+"\n" {
-		t.Fatalf("sign accepted wrong configured authority: stdout %q, stderr %q, error %v", out, stderr, err)
-	}
-	if err := os.WriteFile(configPath, []byte("not valid configuration"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	out, stderr, err = runTrustAtPublisher(paths, "trust", "sign", "--key", keyPath, "--previous", parent, "--config", configPath, "--authority", public, "--out", output, input)
-	if err == nil || out != "" || !strings.Contains(stderr, configPath) {
-		t.Fatalf("sign ignored invalid named configuration: stdout %q, stderr %q, error %v", out, stderr, err)
-	}
-	if _, err := os.Lstat(output); !os.IsNotExist(err) {
-		t.Fatalf("failed source left output: %v", err)
 	}
 }
 

@@ -884,10 +884,10 @@ testers.runNixOSTest {
         ranet3 = inputs.self.legacyPackages.${pkgs.stdenv.hostPlatform.system}.ranet3;
         signedTrust = pkgs.runCommand "ranet3-synthetic-signed-trust" { nativeBuildInputs = [ ranet3 ]; } ''
           mkdir "$out"
-          mkdir "$out/publisher6" "$out/backup6" "$out/publisher4" "$out/backup4"
-          ranet3 trust init --publisher "$out/publisher6" --backup "$out/backup6" --key ${signer} --out "$out/ip6.cose" ${ip6}
-          ranet3 trust sign --publisher "$out/publisher6" --backup "$out/backup6" --key ${signer} --previous "$out/ip6.cose" --authority ${authority} --out "$out/ip4-after-ip6.cose" ${ip4}
-          ranet3 trust init --publisher "$out/publisher4" --backup "$out/backup4" --key ${signer} --out "$out/ip4.cose" ${ip4}
+          mkdir "$out/backup6" "$out/backup4"
+          ranet3 trust init --admin-dir "$out/admin" --mesh ip6 --backup "$out/backup6" --key ${signer} --out "$out/ip6.cose" ${ip6}
+          ranet3 trust sign --admin-dir "$out/admin" --mesh ip6 --key ${signer} --previous "$out/ip6.cose" --out "$out/ip4-after-ip6.cose" ${ip4}
+          ranet3 trust init --admin-dir "$out/admin" --mesh ip4 --backup "$out/backup4" --key ${signer} --out "$out/ip4.cose" ${ip4}
         '';
         trustFile =
           family:

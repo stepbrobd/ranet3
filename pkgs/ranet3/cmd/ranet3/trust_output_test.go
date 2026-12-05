@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"ranet3.com/pkgs/ranet3/internal/statefile"
 	"ranet3.com/pkgs/ranet3/trust"
 )
 
@@ -58,6 +59,9 @@ func TestTrustSigningPublisherError(t *testing.T) {
 			fault := errors.New("publication failed")
 			calls := 0
 			publish := func(path string, raw []byte, mode fs.FileMode) error {
+				if path != output {
+					return statefile.PublishNew(path, raw, mode)
+				}
 				calls++
 				if path != output || mode != 0600 {
 					t.Fatalf("publisher received %s with mode %o", path, mode)
@@ -67,9 +71,9 @@ func TestTrustSigningPublisherError(t *testing.T) {
 				}
 				return fault
 			}
-			args := append([]string{"--key", keyPath, "--out", output}, paths...)
+			args := append([]string{"--key", keyPath, "--out", output}, publisherTestArgs(t)...)
 			if verb == "sign" {
-				args = append(args, "--previous", parent, "--authority", public)
+				args = append([]string{"--key", keyPath, "--out", output, "--previous", parent}, paths...)
 			}
 			out, stderr, err := runTrustWithPublisher(verb, publish, append(args, input)...)
 			if calls != 1 || !errors.Is(err, fault) || out != "" || stderr != output+": publish signed output: publication failed\n" {

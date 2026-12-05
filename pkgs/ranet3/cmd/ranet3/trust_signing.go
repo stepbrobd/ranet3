@@ -6,13 +6,16 @@ package main
 import (
 	"bytes"
 	"crypto"
+	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -24,41 +27,40 @@ func trustInitCommand() *cobra.Command {
 	return trustInitWithPublish(statefile.PublishNew)
 }
 
+// trustInitWithPublish takes the writer of each admin file and of the signed
+// output, so a test can fail init at any of those writes
 func trustInitWithPublish(publish func(string, []byte, fs.FileMode) error) *cobra.Command {
-	var keyPath, output string
-	var publisher publisherOptions
+	var admin adminSelection
+	var create meshCreation
 	command := &cobra.Command{
 		Use:   "init <document.json>",
 		Short: "Sign a new mesh trust document",
-		Long:  "Create a mesh and durably record its first signed snapshot in two publisher directories before delivery.",
+		Long:  "Create a per-mesh admin state with its signer and both publisher copies, then record and deliver the first signed snapshot.",
 		Args:  cobra.ExactArgs(1),
 		ValidArgsFunction: func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 			return nil, cobra.ShellCompDirectiveDefault
 		},
 		RunE: func(command *cobra.Command, args []string) error {
-			if keyPath == "" {
-				return errors.New("--key is required")
-			}
-			if output == "" {
-				return errors.New("--out is required")
-			}
-			signer, key, err := trust.LoadAuthorityPrivateKey(keyPath)
-			if err != nil {
-				return err
-			}
-			mesh, err := trust.NewMeshID()
-			if err != nil {
-				return err
-			}
-			publisher.keys = []trust.AuthorityKey{key}
-			return signTrustDocument(command.ErrOrStderr(), args[0], output, trust.Payload{Height: 1, Mesh: mesh}, signer, key, publish, "a mesh", publisher)
+			return initMesh(command.OutOrStdout(), command.ErrOrStderr(), args[0], admin, create, publish)
 		},
 	}
-	command.Flags().StringVar(&keyPath, "key", "", "Authority private key file")
-	command.Flags().StringVar(&output, "out", "", "New signed output file")
+	admin.flags(command)
+	command.Flags().StringVar(&create.keyType, "type", "", "Type of a new signer kept in the admin state")
+	command.Flags().StringVar(&create.keyPath, "key", "", "Existing authority private key file, kept outside the admin state")
+	command.Flags().StringArrayVar(&create.authorities, "authority", nil, "Public key of another authorized signer as base64 DER SPKI")
+	command.Flags().StringVar(&create.backup, "backup", "", "Directory of the second publisher copy, recorded in the admin state")
+	command.Flags().StringVar(&create.outDir, "out-dir", "", "Output directory to record instead of the admin state's snapshots")
+	command.Flags().StringVar(&create.output, "out", "", "Signed output file instead of the recorded output directory")
+	command.RegisterFlagCompletionFunc("type", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+		return []string{"ed25519", "p256", "p384"}, cobra.ShellCompDirectiveNoFileComp
+	})
+	command.RegisterFlagCompletionFunc("authority", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	})
 	command.MarkFlagFilename("key")
+	command.MarkFlagDirname("backup")
+	command.MarkFlagDirname("out-dir")
 	command.MarkFlagFilename("out")
-	publisher.flags(command, false)
 	return command
 }
 
@@ -67,66 +69,457 @@ func trustSignCommand() *cobra.Command {
 }
 
 func trustSignWithPublish(publish func(string, []byte, fs.FileMode) error) *cobra.Command {
-	var keyPath, output, previousPath string
-	var source trustSource
-	var publisher publisherOptions
+	var admin adminSelection
+	var keyPath, previousPath, backup, output string
+	var burn uint64
 	command := &cobra.Command{
 		Use:   "sign <document.json>",
 		Short: "Sign a successor trust document",
-		Long:  "Compare the expected parent with the durable publisher head and record a signed successor before delivery.",
+		Long:  "Compare the expected parent with the selected mesh's durable publisher head and record a signed successor before delivery.",
 		Args:  cobra.ExactArgs(1),
 		ValidArgsFunction: func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 			return nil, cobra.ShellCompDirectiveDefault
 		},
 		RunE: func(command *cobra.Command, args []string) error {
-			if keyPath == "" {
-				return errors.New("--key is required")
+			dir, err := admin.path()
+			if err != nil {
+				return err
 			}
 			if previousPath == "" {
 				return errors.New("--previous is required")
 			}
-			if output == "" {
-				return errors.New("--out is required")
-			}
-			if !command.Flags().Changed("authority") && !command.Flags().Changed("config") {
-				return errors.New("--previous requires --authority or --config")
-			}
-			keys, err := source.keys(command)
+			state, err := loadMeshState(dir)
 			if err != nil {
 				return err
 			}
-			parent, err := trust.ReadSignedFile(previousPath, keys)
+			signer, key, err := state.signer(keyPath)
+			if err != nil {
+				return err
+			}
+			parent, err := trust.ReadSignedFile(previousPath, state.authorities)
 			if err != nil {
 				if errors.Is(err, trust.ErrSignature) {
-					if command.Flags().Changed("authority") {
-						return fmt.Errorf("%s: parent does not verify under the key given", previousPath)
-					}
-					return fmt.Errorf("%s: parent does not verify under the eligible keys of %s", previousPath, source.configPath)
+					return fmt.Errorf("%s: parent does not verify under the authorities of %s", previousPath, dir)
 				}
 				return fmt.Errorf("%s: %w", previousPath, err)
 			}
 			if parent.Payload.Height == trust.MaxHeight {
 				return fmt.Errorf("%s: parent is at the maximum height", previousPath)
 			}
-			signer, key, err := trust.LoadAuthorityPrivateKey(keyPath)
+			copies := state.record.Backup
+			if backup != "" {
+				if copies, err = existingDirectory(backup, "--backup"); err != nil {
+					return err
+				}
+			}
+			body, document, err := readCanonicalDocument(args[0])
 			if err != nil {
 				return err
 			}
 			previous := parent.Digest
 			payload := trust.Payload{Height: parent.Payload.Height + 1, Previous: &previous, Mesh: parent.Payload.Mesh}
-			publisher.keys = append(keys, key)
-			return signTrustDocument(command.ErrOrStderr(), args[0], output, payload, signer, key, publish, "signed output", publisher)
+			options := publisherOptions{primary: filepath.Join(dir, "publisher"), backup: copies, burn: burn, keys: state.authorities, output: output, outDir: state.record.Out}
+			return signTrustDocument(command.ErrOrStderr(), args[0], body, document, payload, signer, key, publish, "signed output", options)
 		},
 	}
-	source.flags(command)
-	command.Flags().StringVar(&keyPath, "key", "", "Authority private key file")
-	command.Flags().StringVar(&previousPath, "previous", "", "Verified parent signed file")
-	command.Flags().StringVar(&output, "out", "", "New signed output file")
-	command.MarkFlagFilename("key")
+	admin.flags(command)
+	command.Flags().StringVar(&previousPath, "previous", "", "Expected parent, the signed file nodes hold")
+	command.Flags().StringVar(&keyPath, "key", "", "Authority private key file instead of the admin state's signer")
+	command.Flags().StringVar(&backup, "backup", "", "Directory of the second publisher copy instead of the recorded one")
+	command.Flags().StringVar(&output, "out", "", "Signed output file instead of the recorded output directory")
+	command.Flags().Uint64Var(&burn, "burn-through", 0, "Highest uncertain or forked height to skip")
+	command.RegisterFlagCompletionFunc("burn-through", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	})
 	command.MarkFlagFilename("previous")
+	command.MarkFlagFilename("key")
+	command.MarkFlagDirname("backup")
 	command.MarkFlagFilename("out")
-	publisher.flags(command, true)
 	return command
+}
+
+// adminSelection names one mesh's admin state: the directory that holds the
+// mesh's authority list, its signer unless that stays outside, its primary
+// publisher copy and the paths init recorded
+type adminSelection struct{ root, mesh string }
+
+func (a *adminSelection) flags(command *cobra.Command) {
+	command.Flags().StringVar(&a.root, "admin-dir", "", "Directory of admin states, by default $XDG_STATE_HOME/ranet3/trust or ~/.local/state/ranet3/trust")
+	command.Flags().StringVar(&a.mesh, "mesh", "", "Name of the mesh's admin state")
+	command.MarkFlagDirname("admin-dir")
+	command.RegisterFlagCompletionFunc("mesh", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	})
+}
+
+func (a adminSelection) path() (string, error) {
+	if a.mesh == "" {
+		return "", errors.New("--mesh is required")
+	}
+	if !validMeshName(a.mesh) {
+		return "", fmt.Errorf("--mesh %q is not 1 to 64 lowercase letters, digits, '.', '_' or '-' starting with a letter or digit", a.mesh)
+	}
+	root := a.root
+	if root == "" {
+		var err error
+		if root, err = defaultAdminRoot(); err != nil {
+			return "", err
+		}
+	}
+	root, err := filepath.Abs(root)
+	if err != nil {
+		return "", fmt.Errorf("--admin-dir: %w", err)
+	}
+	return filepath.Join(root, a.mesh), nil
+}
+
+func validMeshName(name string) bool {
+	if len(name) == 0 || len(name) > 64 {
+		return false
+	}
+	for i, c := range name {
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+		case i > 0 && (c == '.' || c == '_' || c == '-'):
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// defaultAdminRoot follows the XDG base directory rule for state, which
+// ignores a relative XDG_STATE_HOME
+func defaultAdminRoot() (string, error) {
+	if state := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(state) {
+		return filepath.Join(state, "ranet3", "trust"), nil
+	}
+	if home := os.Getenv("HOME"); filepath.IsAbs(home) {
+		return filepath.Join(home, ".local", "state", "ranet3", "trust"), nil
+	}
+	return "", errors.New("no admin directory: supply --admin-dir or set XDG_STATE_HOME or HOME")
+}
+
+func existingDirectory(path, flag string) (string, error) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w", flag, path, err)
+	}
+	info, err := os.Stat(absolute)
+	if err != nil {
+		return "", fmt.Errorf("%s %s: %w", flag, path, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%s %s: not a directory", flag, path)
+	}
+	return absolute, nil
+}
+
+// adminRecord is admin.json, which init writes once
+type adminRecord struct {
+	Backup string `json:"backup"`
+	Out    string `json:"out"`
+}
+
+// maxAdminFileBytes bounds admin.json and authority.pub, which hold two paths
+// and at most a few public keys
+const maxAdminFileBytes = 1 << 20
+
+// meshState is a loaded admin state. Its authorities may sign the mesh, the
+// init signer first
+type meshState struct {
+	dir         string
+	record      adminRecord
+	authorities []trust.AuthorityKey
+}
+
+func loadMeshState(dir string) (meshState, error) {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return meshState{}, fmt.Errorf("%s: no admin state for this mesh", dir)
+	}
+	if err != nil {
+		return meshState{}, fmt.Errorf("%s: inspect admin state: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return meshState{}, fmt.Errorf("%s: admin state is not a directory", dir)
+	}
+	state := meshState{dir: dir}
+	raw, err := readPublisherFile(filepath.Join(dir, "admin.json"), maxAdminFileBytes)
+	if err != nil {
+		return meshState{}, fmt.Errorf("%s: read admin.json: %w", dir, err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&state.record); err != nil {
+		return meshState{}, fmt.Errorf("%s: admin.json: %w", dir, err)
+	}
+	if _, err := decoder.Token(); err != io.EOF || !filepath.IsAbs(state.record.Backup) || !filepath.IsAbs(state.record.Out) {
+		return meshState{}, fmt.Errorf("%s: admin.json must hold one object with absolute backup and out paths", dir)
+	}
+	raw, err = readPublisherFile(filepath.Join(dir, "authority.pub"), maxAdminFileBytes)
+	if err != nil {
+		return meshState{}, fmt.Errorf("%s: read authority.pub: %w", dir, err)
+	}
+	if state.authorities, err = parseAuthorityList(raw); err != nil {
+		return meshState{}, fmt.Errorf("%s: authority.pub: %w", dir, err)
+	}
+	return state, nil
+}
+
+func parseAuthorityList(raw []byte) ([]trust.AuthorityKey, error) {
+	text, ok := strings.CutSuffix(string(raw), "\n")
+	if !ok || text == "" {
+		return nil, errors.New("want one key per line, each line ended")
+	}
+	lines := strings.Split(text, "\n")
+	keys := make([]trust.AuthorityKey, 0, len(lines))
+	for _, line := range lines {
+		key, err := trust.ParseAuthorityKey(line)
+		if err != nil {
+			return nil, err
+		}
+		if authorizes(keys, key) {
+			return nil, errors.New("a key is listed twice")
+		}
+		keys = append(keys, key)
+	}
+	return keys, nil
+}
+
+func renderAuthorityList(keys []trust.AuthorityKey) []byte {
+	var list []byte
+	for _, key := range keys {
+		list = append(list, base64.StdEncoding.EncodeToString(key.DER)...)
+		list = append(list, '\n')
+	}
+	return list
+}
+
+func authorizes(keys []trust.AuthorityKey, key trust.AuthorityKey) bool {
+	for _, listed := range keys {
+		if bytes.Equal(listed.DER, key.DER) {
+			return true
+		}
+	}
+	return false
+}
+
+// signer loads the named key, or the admin state's own signer when none is
+// named, and accepts it only when the mesh lists its public half
+func (m meshState) signer(keyPath string) (crypto.Signer, trust.AuthorityKey, error) {
+	if keyPath == "" {
+		keyPath = filepath.Join(m.dir, "authority.key")
+		if _, err := os.Lstat(keyPath); errors.Is(err, fs.ErrNotExist) {
+			return nil, trust.AuthorityKey{}, fmt.Errorf("%s keeps its signer outside the admin state: supply --key", m.dir)
+		}
+	}
+	signer, key, err := trust.LoadAuthorityPrivateKey(keyPath)
+	if err != nil {
+		return nil, trust.AuthorityKey{}, err
+	}
+	if !authorizes(m.authorities, key) {
+		return nil, trust.AuthorityKey{}, fmt.Errorf("%s: key is not an authority of %s", keyPath, m.dir)
+	}
+	return signer, key, nil
+}
+
+type meshCreation struct {
+	keyType, keyPath, backup, outDir, output string
+	authorities                              []string
+}
+
+func initMesh(stdout, stderr io.Writer, input string, admin adminSelection, create meshCreation, publish func(string, []byte, fs.FileMode) error) error {
+	dir, err := admin.path()
+	if err != nil {
+		return err
+	}
+	if create.keyType == "" && create.keyPath == "" {
+		return errors.New("--type or --key is required")
+	}
+	if create.keyType != "" && create.keyPath != "" {
+		return errors.New("--type and --key exclude each other")
+	}
+	if create.backup == "" {
+		return errors.New("--backup is required")
+	}
+	backup, err := existingDirectory(create.backup, "--backup")
+	if err != nil {
+		return err
+	}
+	body, document, err := readCanonicalDocument(input)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Lstat(dir); err == nil {
+		return repeatInit(stdout, stderr, dir, input, body, document, backup, create, publish)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%s: inspect admin state: %w", dir, err)
+	}
+	out := filepath.Join(dir, "snapshots")
+	if create.outDir != "" {
+		if out, err = existingDirectory(create.outDir, "--out-dir"); err != nil {
+			return err
+		}
+	}
+	if create.output != "" {
+		if _, err := os.Lstat(create.output); err == nil {
+			return fmt.Errorf("%s exists, refusing to replace a mesh", create.output)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s: inspect signed output: %w", create.output, err)
+		}
+	}
+	var signer crypto.Signer
+	var key trust.AuthorityKey
+	var private []byte
+	if create.keyPath != "" {
+		if signer, key, err = trust.LoadAuthorityPrivateKey(create.keyPath); err != nil {
+			return err
+		}
+	} else {
+		if signer, err = newAuthorityKey(create.keyType); err != nil {
+			return err
+		}
+		var public []byte
+		if private, public, err = encodeAuthorityKey(signer); err != nil {
+			return err
+		}
+		if key, err = trust.ParseAuthorityKey(base64.StdEncoding.EncodeToString(public)); err != nil {
+			return err
+		}
+	}
+	keys := []trust.AuthorityKey{key}
+	for _, text := range create.authorities {
+		other, err := trust.ParseAuthorityKey(text)
+		if err != nil {
+			return fmt.Errorf("invalid --authority key: %w", err)
+		}
+		if authorizes(keys, other) {
+			return errors.New("--authority repeats an authorized key")
+		}
+		keys = append(keys, other)
+	}
+	mesh, err := trust.NewMeshID()
+	if err != nil {
+		return err
+	}
+	record, err := json.Marshal(adminRecord{Backup: backup, Out: out})
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0700); err != nil {
+		return fmt.Errorf("%s: create admin directory: %w", filepath.Dir(dir), err)
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		return fmt.Errorf("%s: create admin state: %w", dir, err)
+	}
+	if err := statefile.SyncDirectory(dir); err != nil {
+		return fmt.Errorf("%s: sync admin directory: %w", dir, err)
+	}
+	if private != nil {
+		if err := publish(filepath.Join(dir, "authority.key"), private, signedOutputMode); err != nil {
+			return fmt.Errorf("%s: write signer: %w", dir, err)
+		}
+	}
+	if err := publish(filepath.Join(dir, "authority.pub"), renderAuthorityList(keys), signedOutputMode); err != nil {
+		return fmt.Errorf("%s: write authority list: %w", dir, err)
+	}
+	if err := publish(filepath.Join(dir, "admin.json"), append(record, '\n'), signedOutputMode); err != nil {
+		return fmt.Errorf("%s: write admin record: %w", dir, err)
+	}
+	created := []string{"publisher"}
+	if create.outDir == "" {
+		created = append(created, "snapshots")
+	}
+	for _, name := range created {
+		if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
+			return fmt.Errorf("%s: create %s: %w", dir, name, err)
+		}
+	}
+	if err := statefile.SyncDirectory(filepath.Join(dir, "publisher")); err != nil {
+		return fmt.Errorf("%s: sync admin state: %w", dir, err)
+	}
+	options := publisherOptions{primary: filepath.Join(dir, "publisher"), backup: backup, keys: keys, initialize: true, output: create.output, outDir: out}
+	if err := signTrustDocument(stderr, input, body, document, trust.Payload{Height: 1, Mesh: mesh}, signer, key, publish, "a mesh", options); err != nil {
+		return err
+	}
+	return initNotice(stdout, stderr, dir, backup, create.keyPath, key)
+}
+
+// repeatInit delivers the recorded first snapshot again for an identical
+// request, the only init an existing admin state takes. It never starts a
+// journal, so an admin state that init left before its first commit stays
+// refused
+func repeatInit(stdout, stderr io.Writer, dir, input string, body []byte, document trust.Document, backup string, create meshCreation, publish func(string, []byte, fs.FileMode) error) error {
+	state, err := loadMeshState(dir)
+	if err != nil {
+		return err
+	}
+	if state.record.Backup != backup {
+		return fmt.Errorf("%s: admin state exists with backup %s", dir, state.record.Backup)
+	}
+	if create.outDir != "" {
+		out, err := existingDirectory(create.outDir, "--out-dir")
+		if err != nil {
+			return err
+		}
+		if out != state.record.Out {
+			return fmt.Errorf("%s: admin state exists with output directory %s", dir, state.record.Out)
+		}
+	}
+	signer, key, err := state.signer(create.keyPath)
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(key.DER, state.authorities[0].DER) {
+		return fmt.Errorf("%s: admin state exists with another signer", dir)
+	}
+	if create.keyType != "" && keyTypeName(key) != create.keyType {
+		return fmt.Errorf("%s: admin state exists with signer type %s", dir, keyTypeName(key))
+	}
+	requested := []trust.AuthorityKey{key}
+	for _, text := range create.authorities {
+		other, err := trust.ParseAuthorityKey(text)
+		if err != nil {
+			return fmt.Errorf("invalid --authority key: %w", err)
+		}
+		requested = append(requested, other)
+	}
+	if !bytes.Equal(renderAuthorityList(requested), renderAuthorityList(state.authorities)) {
+		return fmt.Errorf("%s: admin state exists with other authorities", dir)
+	}
+	options := publisherOptions{primary: filepath.Join(dir, "publisher"), backup: backup, keys: state.authorities, output: create.output, outDir: state.record.Out}
+	if err := signTrustDocument(stderr, input, body, document, trust.Payload{Height: 1}, signer, key, publish, "a mesh", options); err != nil {
+		return err
+	}
+	return initNotice(stdout, stderr, dir, backup, create.keyPath, key)
+}
+
+func keyTypeName(key trust.AuthorityKey) string {
+	switch key.Algorithm {
+	case -19:
+		return "ed25519"
+	case -9:
+		return "p256"
+	case -51:
+		return "p384"
+	default:
+		panic("unrecognized authority algorithm")
+	}
+}
+
+// initNotice prints the authority value for auth.authority on stdout and the
+// one backup and recovery notice init gives
+func initNotice(stdout, stderr io.Writer, dir, backup, keyPath string, key trust.AuthorityKey) error {
+	if _, err := fmt.Fprintln(stdout, base64.StdEncoding.EncodeToString(key.DER)); err != nil {
+		return err
+	}
+	custody := "back up " + filepath.Join(dir, "authority.key") + " once to offline storage, the admin state holds the only copy of this signer"
+	if keyPath != "" {
+		custody = "the signer stays at " + keyPath + " and the admin state holds only its public key, keep an offline copy of that key"
+	}
+	_, err := fmt.Fprintf(stderr, "admin state %s\nnotice: %s\nnotice: each signing records the journal and head in %s and in %s\nnotice: two copies on one disk guard against a torn or corrupt write in one copy, not against losing that disk, so keep %s on another device\nnotice: the trust page's admin state section gives the recovery cases\n", dir, custody, filepath.Join(dir, "publisher"), backup, backup)
+	return err
 }
 
 func readAuthoredJSON(path string) ([]byte, error) {
@@ -169,23 +562,29 @@ func readAuthoredJSON(path string) ([]byte, error) {
 	return body[:n], nil
 }
 
-func signTrustDocument(w io.Writer, input, output string, payload trust.Payload, signer crypto.Signer, key trust.AuthorityKey, publish func(string, []byte, fs.FileMode) error, outputKind string, options publisherOptions) error {
+// readCanonicalDocument reads authored JSON that must already be the canonical
+// render of the document it holds
+func readCanonicalDocument(input string) ([]byte, trust.Document, error) {
 	body, err := readAuthoredJSON(input)
 	if err != nil {
-		return err
+		return nil, trust.Document{}, err
 	}
 	document, err := trust.ReadJSON(body)
 	if err != nil {
-		return fmt.Errorf("%s: %w", input, err)
+		return nil, trust.Document{}, fmt.Errorf("%s: %w", input, err)
 	}
 	rendered, err := trust.RenderJSON(document)
 	if err != nil {
-		return fmt.Errorf("%s: %w", input, err)
+		return nil, trust.Document{}, fmt.Errorf("%s: %w", input, err)
 	}
 	if !bytes.Equal(rendered, body) {
-		return fmt.Errorf("%s: reviewed bytes differ from the canonical render", input)
+		return nil, trust.Document{}, fmt.Errorf("%s: reviewed bytes differ from the canonical render", input)
 	}
-	publisher, err := openTrustPublisher(options, payload.Height == 1)
+	return body, document, nil
+}
+
+func signTrustDocument(w io.Writer, input string, body []byte, document trust.Document, payload trust.Payload, signer crypto.Signer, key trust.AuthorityKey, publish func(string, []byte, fs.FileMode) error, outputKind string, options publisherOptions) error {
+	publisher, err := openTrustPublisher(options, options.initialize)
 	if err != nil {
 		return err
 	}
@@ -238,6 +637,10 @@ func signTrustDocument(w io.Writer, input, output string, payload trust.Payload,
 			return fmt.Errorf("%s: self-verification failed: %w", input, err)
 		}
 	}
+	output := options.output
+	if output == "" {
+		output = filepath.Join(options.outDir, fmt.Sprintf("%d.cose", verified.Payload.Height))
+	}
 	existing, readErr := readPublisherFile(output, trust.MaxSignedBytes)
 	if readErr == nil && retry && bytes.Equal(existing, signed) {
 		if err := statefile.SyncDirectory(output); err != nil {
@@ -276,19 +679,10 @@ type publisherOptions struct {
 	primary, backup string
 	burn            uint64
 	keys            []trust.AuthorityKey
-}
-
-func (p *publisherOptions) flags(command *cobra.Command, successor bool) {
-	command.Flags().StringVar(&p.primary, "publisher", "", "Durable publisher directory")
-	command.Flags().StringVar(&p.backup, "backup", "", "Second durable publisher directory")
-	command.MarkFlagDirname("publisher")
-	command.MarkFlagDirname("backup")
-	if successor {
-		command.Flags().Uint64Var(&p.burn, "burn-through", 0, "Highest uncertain or forked height to skip")
-		command.RegisterFlagCompletionFunc("burn-through", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
-			return nil, cobra.ShellCompDirectiveNoFileComp
-		})
-	}
+	// initialize lets an absent journal pair start, which only a new admin state does
+	initialize bool
+	// output names the signed file, or else outDir receives <height>.cose
+	output, outDir string
 }
 
 type publisherJournal struct {
@@ -401,7 +795,7 @@ func appendPublisherFile(path string, raw []byte) error {
 
 func openTrustPublisher(options publisherOptions, initialize bool) (_ *trustPublisher, err error) {
 	if options.primary == "" || options.backup == "" {
-		return nil, errors.New("--publisher and --backup are required")
+		return nil, errors.New("publisher: both durable copies are required")
 	}
 	p := &trustPublisher{dirs: [2]string{options.primary, options.backup}}
 	defer func() {

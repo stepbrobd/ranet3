@@ -13,25 +13,32 @@ import (
 	"testing"
 )
 
+// publisherTestArgs selects a new admin state and backup directory, which
+// init records and sign then reads
 func publisherTestArgs(t *testing.T) []string {
 	t.Helper()
-	return []string{"--publisher", t.TempDir(), "--backup", t.TempDir()}
+	return []string{"--admin-dir", t.TempDir(), "--mesh", "test", "--backup", t.TempDir()}
+}
+
+// publisherDirs names the two publisher copies of the admin state paths selects
+func publisherDirs(paths []string) []string {
+	return []string{filepath.Join(paths[1], paths[3], "publisher"), paths[5]}
 }
 
 func TestTrustPublisherRetryAndStaleParent(t *testing.T) {
-	key, input, public := trustSigningFixture(t)
+	key, input, _ := trustSigningFixture(t)
 	paths := publisherTestArgs(t)
 	parent := filepath.Join(t.TempDir(), "parent.cose")
 	if _, stderr, err := runTrustCommand(append([]string{"trust", "init", "--key", key, "--out", parent, input}, paths...)...); err != nil {
 		t.Fatalf("init: %s %v", stderr, err)
 	}
 	output := filepath.Join(t.TempDir(), "successor.cose")
-	args := append([]string{"--key", key, "--previous", parent, "--authority", public, "--out", output, input}, paths...)
+	args := append([]string{"--key", key, "--previous", parent, "--out", output, input}, paths...)
 	fault := errors.New("delivery failed")
 	var committed []byte
 	publish := func(_ string, raw []byte, _ fs.FileMode) error {
 		committed = bytes.Clone(raw)
-		for _, dir := range []string{paths[1], paths[3]} {
+		for _, dir := range publisherDirs(paths) {
 			head, err := os.ReadFile(filepath.Join(dir, "head"))
 			if err != nil || !bytes.Equal(head, raw) {
 				t.Fatalf("distribution preceded durable head: %v", err)
@@ -61,21 +68,21 @@ func TestTrustPublisherRetryAndStaleParent(t *testing.T) {
 }
 
 func TestTrustPublisherBurnAndStateLoss(t *testing.T) {
-	key, input, public := trustSigningFixture(t)
+	key, input, _ := trustSigningFixture(t)
 	paths := publisherTestArgs(t)
 	parent := filepath.Join(t.TempDir(), "parent.cose")
 	if _, _, err := runTrustCommand(append([]string{"trust", "init", "--key", key, "--out", parent, input}, paths...)...); err != nil {
 		t.Fatal(err)
 	}
 	output := filepath.Join(t.TempDir(), "recovery.cose")
-	args := append([]string{"trust", "sign", "--key", key, "--previous", parent, "--authority", public, "--out", output, "--burn-through", "2", input}, paths...)
+	args := append([]string{"trust", "sign", "--key", key, "--previous", parent, "--out", output, "--burn-through", "2", input}, paths...)
 	if _, stderr, err := runTrustCommand(args...); err != nil || !strings.HasPrefix(stderr, "height 4\n") {
 		t.Fatalf("burn recovery: %s %v", stderr, err)
 	}
 	if _, _, err := runTrustCommand(append(args, "--burn-through", "100")...); err == nil {
 		t.Fatal("retry ignored a newly requested uncertain height")
 	}
-	for _, dir := range []string{paths[1], paths[3]} {
+	for _, dir := range publisherDirs(paths) {
 		if err := os.Rename(filepath.Join(dir, "journal"), filepath.Join(dir, "lost-journal")); err != nil {
 			t.Fatal(err)
 		}
@@ -86,13 +93,13 @@ func TestTrustPublisherBurnAndStateLoss(t *testing.T) {
 }
 
 func TestTrustPublisherSerialization(t *testing.T) {
-	key, input, public := trustSigningFixture(t)
+	key, input, _ := trustSigningFixture(t)
 	paths := publisherTestArgs(t)
 	parent := filepath.Join(t.TempDir(), "parent.cose")
 	if _, _, err := runTrustCommand(append([]string{"trust", "init", "--key", key, "--out", parent, input}, paths...)...); err != nil {
 		t.Fatal(err)
 	}
-	args := append([]string{"--key", key, "--previous", parent, "--authority", public, "--out", filepath.Join(t.TempDir(), "next.cose"), input}, paths...)
+	args := append([]string{"--key", key, "--previous", parent, "--out", filepath.Join(t.TempDir(), "next.cose"), input}, paths...)
 	entered, release := make(chan struct{}), make(chan struct{})
 	done := make(chan error, 1)
 	go func() {
@@ -119,7 +126,7 @@ func TestTrustPublisherSerialization(t *testing.T) {
 }
 
 func TestTrustPublisherCrashRecovery(t *testing.T) {
-	key, input, public := trustSigningFixture(t)
+	key, input, _ := trustSigningFixture(t)
 	source := publisherTestArgs(t)
 	parent := filepath.Join(t.TempDir(), "parent.cose")
 	if _, _, err := runTrustAtPublisher(source, "trust", "init", "--key", key, "--out", parent, input); err != nil {
@@ -130,14 +137,14 @@ func TestTrustPublisherCrashRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	next := filepath.Join(t.TempDir(), "next.cose")
-	if _, _, err := runTrustAtPublisher(source, "trust", "sign", "--key", key, "--previous", parent, "--authority", public, "--out", next, input); err != nil {
+	if _, _, err := runTrustAtPublisher(source, "trust", "sign", "--key", key, "--previous", parent, "--out", next, input); err != nil {
 		t.Fatal(err)
 	}
 	second, err := os.ReadFile(next)
 	if err != nil {
 		t.Fatal(err)
 	}
-	journal, err := os.ReadFile(filepath.Join(source[1], "journal"))
+	journal, err := os.ReadFile(filepath.Join(publisherDirs(source)[0], "journal"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,24 +164,32 @@ func TestTrustPublisherCrashRecovery(t *testing.T) {
 		{"torn journals", 90, 90, first, first, parent, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			// a new admin state for the same signer, whose copies then take the
+			// source's journal prefixes and heads
 			paths := publisherTestArgs(t)
-			for i, count := range []int{test.primary, test.backup} {
-				dir := paths[2*i+1]
+			if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", key, "--out", filepath.Join(t.TempDir(), "unused.cose"), input); err != nil {
+				t.Fatal(err)
+			}
+			for i, dir := range publisherDirs(paths) {
+				count, head := test.primary, test.headA
+				if i == 1 {
+					count, head = test.backup, test.headB
+				}
 				if err := os.WriteFile(filepath.Join(dir, "journal"), journal[:count], 0600); err != nil {
 					t.Fatal(err)
 				}
-				head := test.headA
-				if i == 1 {
-					head = test.headB
+				var err error
+				if head == nil {
+					err = os.Remove(filepath.Join(dir, "head"))
+				} else {
+					err = os.WriteFile(filepath.Join(dir, "head"), head, 0600)
 				}
-				if head != nil {
-					if err := os.WriteFile(filepath.Join(dir, "head"), head, 0600); err != nil {
-						t.Fatal(err)
-					}
+				if err != nil {
+					t.Fatal(err)
 				}
 			}
 			output := filepath.Join(t.TempDir(), "recovered.cose")
-			_, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", key, "--previous", test.expected, "--authority", public, "--out", output, input)
+			_, stderr, err := runTrustAtPublisher(paths, "trust", "sign", "--key", key, "--previous", test.expected, "--out", output, input)
 			if test.want == "" {
 				if err == nil {
 					t.Fatal("issued without recoverable publisher evidence")
