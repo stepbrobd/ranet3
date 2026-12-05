@@ -131,6 +131,10 @@ type ikeContext struct {
 	requestFragments, responseFragments reassembly
 }
 
+type trafficProof struct {
+	mono, boot time.Duration
+}
+
 // Session is an established IKE SA: it owns the shared UDP mux and can
 // still service the peer's INFORMATIONAL exchanges (DPD liveness checks,
 // deletes) for as long as the ESP Child SA is in use.
@@ -236,7 +240,7 @@ type Session struct {
 	onHold        func(ChildSA) error
 	onTake        func(uint32)
 	onCancel      func(uint32) bool
-	trafficSeen   atomic.Bool
+	trafficSeen   atomic.Pointer[trafficProof]
 	childRekeying atomic.Bool
 	childRetry    childRetry
 	// serving is true while Run is draining the request queue. Nothing else
@@ -261,13 +265,11 @@ type Session struct {
 	// moment the SA was established, then every piece of authenticated
 	// traffic and every answered exchange after it.
 	//
-	// An offset rather than a wall timestamp, because Active compares it
-	// against a window of seconds. A wall clock that steps further than that,
-	// which a laptop waking, an NTP correction at boot or a VM resuming all
-	// do, would otherwise flip every session on the node at once: forward, all
-	// of them read dead and tear down together. Backward, all of them read
-	// alive until the clock catches up.
-	lastActive atomic.Int64
+	// An offset rather than a wall timestamp keeps Idle and DPD unaffected
+	// by wall clock steps. Active uses a separate suspend-inclusive proof.
+	lastActive     atomic.Int64
+	lastActiveBoot atomic.Int64
+	activeClock    func() time.Duration
 	// lastPeerChildRekey is when the last peer-initiated Child SA rekey was
 	// accepted, on the same clock and with the same plus-one as lastActive.
 	lastPeerChildRekey atomic.Int64
@@ -640,9 +642,20 @@ func newSession(mux *transport.Mux, current *ikeContext, timing RekeyTiming, sui
 
 // NoteTraffic records successfully authenticated ESP traffic for the DPD
 // policy. RFC 7296 section 2.4 treats it as proof that the IKE SA is alive.
-// Run consumes this edge the next time it wakes, so the data plane pays an
-// atomic store rather than a clock read per packet.
-func (s *Session) NoteTraffic() { s.trafficSeen.Store(true) }
+// Run consumes the newest proof in each interval.
+func (s *Session) NoteTraffic() {
+	boot := s.activeTime()
+	proof := &trafficProof{time.Since(s.started), boot}
+	for {
+		old := s.trafficSeen.Load()
+		if old != nil && (proof.boot < old.boot || proof.boot == old.boot && proof.mono <= old.mono) {
+			return
+		}
+		if s.trafficSeen.CompareAndSwap(old, proof) {
+			return
+		}
+	}
+}
 
 // RFC 7296 section 2.6 bounds a cookie to 1..64 octets.
 const maxCookieLength = 64
@@ -1532,12 +1545,29 @@ func refusal(exchange string, answer []RawPayload) error {
 // its own control loop to start, and two nodes resolving a simultaneous open
 // in that window could keep different sessions.
 func (s *Session) Active() bool {
-	last := s.lastActive.Load()
-	return last != 0 && time.Since(s.started)-time.Duration(last-1) < activeDPDIntervals*s.dpdEvery
+	if s.lastActive.Load() == 0 {
+		return false
+	}
+	return s.activeTime()-time.Duration(s.lastActiveBoot.Load()) < activeDPDIntervals*s.dpdEvery
 }
 
 // noteActive records that the peer has just proved it is still there.
-func (s *Session) noteActive() { s.lastActive.Store(int64(time.Since(s.started)) + 1) }
+func (s *Session) noteActive() {
+	s.lastActiveBoot.Store(int64(s.activeTime()))
+	s.lastActive.Store(int64(time.Since(s.started)) + 1)
+}
+
+func (s *Session) noteActiveAt(mono, boot time.Duration) {
+	s.lastActiveBoot.Store(max(s.lastActiveBoot.Load(), int64(boot)))
+	s.lastActive.Store(max(s.lastActive.Load(), int64(mono)+1))
+}
+
+func (s *Session) activeTime() time.Duration {
+	if s.activeClock != nil {
+		return s.activeClock()
+	}
+	return bootTime()
+}
 
 // StartedAt is when this end made the session, before the peer holds any
 // message of this end's it could decide INITIAL_CONTACT from: as the IKE_SA_INIT

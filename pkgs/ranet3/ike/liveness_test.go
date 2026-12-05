@@ -1381,6 +1381,8 @@ func silentPeerSession(t *testing.T, setup func(*Session)) (*Session, *Session, 
 	t.Helper()
 	h := newResponderHarness(t, nil)
 	s, peer := dialPaused(t, h, h.peerConfig())
+	s.activeClock = func() time.Duration { return time.Since(s.started) }
+	s.noteActive()
 	t.Cleanup(func() {
 		s.Mux().Close()
 		peer.Mux().Close()
@@ -1480,14 +1482,13 @@ func TestRunChecksAndEndsASilentPeerWithinTheDocumentedTimes(t *testing.T) {
 			s, peer, run := silentPeerSession(t, nil)
 			started := time.Now()
 			// the limits page gives a check after 10 seconds without authenticated IKE,
-			// failure after 72 and a live window of 20
+			// failure after 72 and a live window of 20 from the last proof
 			wantFirst, wantEnd, wantLive := 10*time.Second, 72*time.Second, 20*time.Second
 			if at > 0 {
 				time.Sleep(at)
 				s.NoteTraffic()
-				// ESP between wakes puts those bounds at 20, 82 and 30 seconds from the preceding wake,
-				// giving the page's 10 to 20, 72 to 82 and 20 to 30 seconds after the packet
-				wantFirst, wantEnd, wantLive = 20*time.Second, 82*time.Second, 30*time.Second
+				// ESP between wakes puts the check and failure bounds at 20 and 82 seconds
+				wantFirst, wantEnd, wantLive = 20*time.Second, 82*time.Second, at+20*time.Second
 			}
 			if _, err := recvIKEUntil(peer.Mux(), started.Add(wantFirst+slack)); err != nil {
 				t.Fatal(err)
@@ -1580,14 +1581,14 @@ func TestNoteTrafficCoalescesPacketsUntilRunConsumesThem(t *testing.T) {
 	for range 1000 {
 		s.NoteTraffic()
 	}
-	if !s.trafficSeen.Swap(false) {
+	if s.trafficSeen.Swap(nil) == nil {
 		t.Fatal("authenticated traffic was not recorded")
 	}
-	if s.trafficSeen.Swap(false) {
+	if s.trafficSeen.Swap(nil) != nil {
 		t.Fatal("traffic indication was not consumed")
 	}
 	s.NoteTraffic()
-	if !s.trafficSeen.Swap(false) {
+	if s.trafficSeen.Swap(nil) == nil {
 		t.Fatal("traffic after consumption was not recorded")
 	}
 }
@@ -3325,6 +3326,7 @@ func TestLivenessClockIsOffsetRatherThanWallTimestamp(t *testing.T) {
 func TestActiveExpiresAndComesBack(t *testing.T) {
 	s := seamed(&Session{started: time.Now().Add(-time.Hour)})
 	s.lastActive.Store(1) // last proof of life at the session's start
+	s.lastActiveBoot.Store(int64(s.activeTime() - time.Hour))
 	if s.Active() {
 		t.Fatal("a session last active an hour ago reads as live")
 	}

@@ -456,7 +456,6 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	s.serving.Store(true)
 	defer s.serving.Store(false)
 	lastAuthenticated := time.Now()
-	s.noteActive()
 	if s.timing.RekeyRetryInitial == 0 && s.timing.RekeyRetryMax == 0 {
 		s.timing.RekeyRetryInitial = DefaultRetryFirst
 		s.timing.RekeyRetryMax = DefaultRetryMax
@@ -619,9 +618,9 @@ func (s *Session) run(ctx context.Context, ending error) (err error) {
 	livenessHeld := func() bool { return expired() || deleted || s.quiet.Load() || s.closing.Load() }
 	// NoteTraffic only sets an edge and never wakes the loop, so lastAuthenticated is stale until a reader folds it
 	foldTraffic := func() {
-		if s.trafficSeen.Swap(false) {
+		if proof := s.trafficSeen.Swap(nil); proof != nil {
 			lastAuthenticated = time.Now()
-			s.noteActive()
+			s.noteActiveAt(proof.mono, proof.boot)
 		}
 	}
 	livenessDue := func() time.Time {
