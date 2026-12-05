@@ -317,7 +317,9 @@ func (f *sourcedRouteReplies) execute(kind, flags uint16, body []byte) ([]netlin
 
 func TestSourcedRouteViewUsesSecondTableAndKeepsForeign(t *testing.T) {
 	conn := &sourcedRouteReplies{fakeNetlink: &fakeNetlink{}}
-	plat := &netlinkPlatform{table: Table{ID: 200, Proto: DefaultProtocol}, index: 7, conn: conn}
+	plat := &netlinkPlatform{table: Table{ID: 200, Proto: DefaultProtocol,
+		Sourced: &Sourced{To: []schema.Prefix{schema.MustPrefix("2001:db8::/32")}, ID: 201}},
+		index: 7, conn: conn}
 	route := Route{Destination: netip.MustParsePrefix("2001:db8::/32"), Source: netip.MustParsePrefix("2001:db8:aa::/64"), Metric: 42}
 	view := plat.sourcedRouteView(201)
 	foreign := view.routeMessage(Route{Destination: netip.MustParsePrefix("2001:db8:80::/96"), Metric: 42}, false)
