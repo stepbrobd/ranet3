@@ -87,7 +87,7 @@ func sendRecvWithin(mux *transport.Mux, req *transmission, attempts int, timeout
 		for time.Now().Before(deadline) {
 			raw, source, err := mux.RecvIKEFromUntil(deadline)
 			if err != nil {
-				// a closed mux still sends, so its exchange ends here instead of retransmitting
+				// a closed mux sends nothing, so its exchange ends here instead of retransmitting
 				if mux.IsClosed() {
 					return nil, err
 				}

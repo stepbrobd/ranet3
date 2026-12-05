@@ -856,8 +856,8 @@ func TestClosedMuxJoinsNoPair(t *testing.T) {
 	if err := mux.Close(); err != nil {
 		t.Fatal(err)
 	}
-	// where the datagram goes is beside the point, only that the send took no pair
-	_ = mux.SendIKE([]byte("after the close"))
+	// a send whose closed check the close overtook still asks for a pair
+	_ = mux.pairFor(mux.Endpoint())
 	if mux.pair.Load() != nil || pairsHeld(hub) != 0 {
 		t.Fatalf("a closed mux joined a pair, and the table holds %d", pairsHeld(hub))
 	}

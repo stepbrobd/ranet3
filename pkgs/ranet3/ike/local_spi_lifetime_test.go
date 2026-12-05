@@ -90,7 +90,7 @@ func TestRefusedPeerIKESAPlacementReleasesLocalSPI(t *testing.T) {
 	replaced := &ikeContext{spiI: 102}
 	reservation := reserveIKESPI(nil)
 	made := &ikeContext{spiI: 103, localSPI: reservation}
-	s := newSession(mux, current, RekeyTiming{}, nil, false, nil)
+	s := newSession(mux, nil, current, RekeyTiming{}, nil, false, nil)
 	s.ownIKESPI(reservation)
 	assertLocalSPI(t, s, reservation, true)
 	s.stateMu.Lock()
@@ -106,7 +106,7 @@ func TestDisplacedIKESAReleasesLocalSPI(t *testing.T) {
 	mux, other := lifecycleMuxes(t)
 	reservation := reserveIKESPI(nil)
 	displaced := &ikeContext{spiI: reservation.value, localSPI: reservation}
-	s := newSession(mux, &ikeContext{spiI: 105}, RekeyTiming{}, nil, false, nil)
+	s := newSession(mux, nil, &ikeContext{spiI: 105}, RekeyTiming{}, nil, false, nil)
 	s.ownIKESPI(reservation)
 	if err := mux.RegisterIKE(displaced.spiI); err != nil {
 		t.Fatal(err)
@@ -124,7 +124,7 @@ func TestDisplacedIKESAReleasesLocalSPI(t *testing.T) {
 func TestFailedPeerIKEFollowupInstallReleasesLocalSPI(t *testing.T) {
 	mux, other := lifecycleMuxes(t)
 	old := chainContext(t, classicalSuite)
-	s := newSession(mux, old, RekeyTiming{}, nil, false, nil)
+	s := newSession(mux, nil, old, RekeyTiming{}, nil, false, nil)
 	reservation := reserveIKESPI(nil)
 	made := &peerIKE{suite: classicalSuite, spiI: randUint64Nonzero(), spiR: reservation.value, localSPI: reservation}
 	s.ownIKESPI(reservation)

@@ -914,7 +914,13 @@ func (m *Mux) KnowsSPI(spi uint32) bool {
 	return m.hub.knows(spi, int64(time.Since(m.hub.started)))
 }
 
+// SendIKE writes one IKE message to this mux's endpoint, which a closed mux refuses as it refuses every send
 func (m *Mux) SendIKE(b []byte) error {
+	select {
+	case <-m.done:
+		return m.doneError()
+	default:
+	}
 	out := make([]byte, nonESPMarkerLen+len(b))
 	copy(out[nonESPMarkerLen:], b)
 	return m.send([][]byte{out}, m.Endpoint())
@@ -946,7 +952,13 @@ func (m *Mux) Endpoint() Endpoint {
 	return m.endpoint
 }
 
+// SendIKETo writes one IKE message to endpoint, which a closed mux refuses as it refuses every send
 func (m *Mux) SendIKETo(b []byte, endpoint Endpoint) error {
+	select {
+	case <-m.done:
+		return m.doneError()
+	default:
+	}
 	out := make([]byte, nonESPMarkerLen+len(b))
 	copy(out[nonESPMarkerLen:], b)
 	return m.hub.bind.Send([][]byte{out}, endpoint)
@@ -1101,7 +1113,8 @@ func (m *Mux) RecvESPBatchConcurrent() (*Received, error) {
 
 var errTimeout = fmt.Errorf("transport: receive timeout")
 
-// ErrClosed answers a receive or an ESP send on a mux that its own Close or its hub's Close closed, an ESP send the mux closed under, and an SPI registration on any closed mux
+// ErrClosed answers a receive or a send on a mux that its own Close or its hub's Close closed, an ESP send the mux closed under, and an SPI registration on any closed mux
+// a closed mux refuses every send, IKE included, so a send a session makes on purpose once its mux closed, such as the last copy of a Delete its peer never answered, goes through Hub.SendIKETo
 var ErrClosed = errors.New("transport: closed")
 
 func (m *Mux) closeDone(err error) {

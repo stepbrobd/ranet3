@@ -5,7 +5,7 @@ package ike
 
 // seamed sets each seam a hand-built Session leaves unset to the value newSession gives
 func seamed(s *Session) *Session {
-	made := newSession(nil, nil, RekeyTiming{}, nil, false, nil)
+	made := newSession(nil, nil, nil, RekeyTiming{}, nil, false, nil)
 	if s.clock == nil {
 		s.clock = made.clock
 	}

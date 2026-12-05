@@ -46,7 +46,7 @@ func TestRetiringIKEContextReleasesOnlyItsLocalSPI(t *testing.T) {
 	mux, _ := lifecycleMuxes(t)
 	current := &ikeContext{spiI: 1101, localSPI: reserveIKESPI(nil)}
 	retired := &ikeContext{spiI: 1102, localSPI: reserveIKESPI(nil)}
-	s := newSession(mux, current, RekeyTiming{}, nil, false, nil)
+	s := newSession(mux, nil, current, RekeyTiming{}, nil, false, nil)
 	s.ownIKESPI(current.localSPI)
 	s.ownIKESPI(retired.localSPI)
 	s.old = retired

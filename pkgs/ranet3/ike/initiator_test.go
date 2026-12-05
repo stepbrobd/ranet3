@@ -1288,6 +1288,7 @@ func testAuthenticatedSAIsDeletedAgainWhenItsMuxClosesUnderTheDelete(t *testing.
 	suite := SASuite{EncrID: ENCR_AES_GCM_16, EncrKeyBits: 128, PRFID: PRF_HMAC_SHA2_256}
 	s := &Session{
 		mux: mux,
+		hub: hub,
 		current: &ikeContext{
 			suite: suite, spiI: spiI, spiR: spiR, authMID: 1, nextLocalMID: 2,
 			skei: make([]byte, 20), sker: make([]byte, 20),

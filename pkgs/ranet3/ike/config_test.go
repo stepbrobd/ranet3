@@ -79,7 +79,7 @@ func TestConfiguredCryptoReachesEveryTimer(t *testing.T) {
 	}
 	want := RekeyTiming{ChildRekeyInterval: 2 * time.Hour, IKERekeyInterval: 8 * time.Hour, RekeyMargin: 10 * time.Minute, RekeyJitter: 2 * time.Minute,
 		RekeyRetryInitial: 3 * time.Second, RekeyRetryMax: 30 * time.Second}
-	s := newSession(nil, nil, crypto.Timing(), nil, false, nil)
+	s := newSession(nil, nil, nil, crypto.Timing(), nil, false, nil)
 	if s.timing != want {
 		t.Errorf("a session built with the configured timing runs %+v, want %+v", s.timing, want)
 	}

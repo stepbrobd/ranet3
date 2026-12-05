@@ -139,7 +139,9 @@ type trafficProof struct {
 // still service the peer's INFORMATIONAL exchanges (DPD liveness checks,
 // deletes) for as long as the ESP Child SA is in use.
 type Session struct {
-	mux     *transport.Mux
+	mux *transport.Mux
+	// hub is the hub mux is on, which carries what the session sends on purpose once mux closed
+	hub     *transport.Hub
 	stateMu sync.RWMutex
 	current *ikeContext
 	old     *ikeContext
@@ -621,13 +623,14 @@ func (s *Session) contextRetired(ctx *ikeContext) bool {
 	return ctx != s.current && ctx != s.old && ctx != s.collision
 }
 
-// newSession is the session on mux holding current, under timing and the lists suites gives, both ends of it having said whether they support IKE fragmentation in fragments
+// newSession is the session on mux, which hub carries, holding current, under timing and the lists suites gives, both ends of it having said whether they support IKE fragmentation in fragments
 // pathMTU stands in for the mux's PathMTU, and nil reads the mux
-func newSession(mux *transport.Mux, current *ikeContext, timing RekeyTiming, suites func() Suites, fragments bool, pathMTU func() (int, error)) *Session {
+func newSession(mux *transport.Mux, hub *transport.Hub, current *ikeContext, timing RekeyTiming, suites func() Suites, fragments bool, pathMTU func() (int, error)) *Session {
 	return &Session{
 		started:           time.Now(),
 		childRetireDelay:  childRetireDelay,
 		mux:               mux,
+		hub:               hub,
 		current:           current,
 		requests:          make(chan *localRequest, 1),
 		probes:            make(chan struct{}, 1),
@@ -1018,7 +1021,7 @@ func InitiateContext(ctx context.Context, cfg PeerConfig) (session *Session, err
 		skD: keys.SKd, skei: keys.SKei, sker: keys.SKer, skpi: keys.SKpi, skpr: keys.SKpr,
 		spiI: spiI, spiR: spiR, localSPI: reservation, authMID: authMID, nextLocalMID: authMID + 1, established: time.Now()}
 	// RFC 7383 section 2.3: "If the responder also supports this extension and is willing to use it, it includes this notification in the response message."
-	sess := newSession(mux, current, cfg.RekeyTiming, cfg.Suites, carriesNotify(resp, N_IKEV2_FRAGMENTATION_SUPPORTED), cfg.pathMTU)
+	sess := newSession(mux, cfg.Hub, current, cfg.RekeyTiming, cfg.Suites, carriesNotify(resp, N_IKEV2_FRAGMENTATION_SUPPORTED), cfg.pathMTU)
 	sess.ownIKESPI(reservation)
 	reservation = nil
 	sess.events, sess.local, sess.remote = cfg.Events, cfg.Local, cfg.Remote
@@ -1186,10 +1189,11 @@ func (s *Session) informAfterAuth(inner []RawPayload) error {
 		return nil
 	}
 	if response == nil && s.mux.IsClosed() {
-		// the responder holds its SA until told, and a closed mux still sends, so the request goes out once more whether or not it left before
+		// the responder holds its SA until told, so the request goes out once more whether or not it left before
+		// the closed mux sends nothing, so this send goes through the hub to the mux's endpoint
 		// RFC 7296 section 2.1: "A retransmission from the initiator MUST be bitwise identical to the original request."
 		// RFC 7383 section 2.5.2: "it MUST start from larger values and refragment the original message"
-		_, _ = s.resend(request, 0, s.mux.SendIKE)
+		_, _ = s.resend(request, 0, func(datagram []byte) error { return s.hub.SendIKETo(datagram, s.mux.Endpoint()) })
 	}
 	if err != nil {
 		return err

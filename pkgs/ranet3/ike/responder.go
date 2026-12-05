@@ -422,7 +422,7 @@ func (r *Responder) handshake(ctx context.Context, datagram transport.Unclaimed)
 		// with no EAP the initiator's next request is the one after IKE_AUTH, and this end has made no request of its own
 		nextPeerMID: authMID + 1, nextLocalMID: 0,
 	}
-	session := newSession(mux, current, r.cfg.RekeyTiming, r.cfg.Suites, fragments, r.cfg.pathMTU)
+	session := newSession(mux, r.cfg.Hub, current, r.cfg.RekeyTiming, r.cfg.Suites, fragments, r.cfg.pathMTU)
 	session.ownIKESPI(reservation)
 	reservation = nil
 	session.started = started

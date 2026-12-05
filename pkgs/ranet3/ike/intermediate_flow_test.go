@@ -973,7 +973,7 @@ func retainedHalfOpenOctets(oldKeys *IKEKeys, roots ...any) int {
 		switch v.Kind() {
 		case reflect.Pointer:
 			// the separately bounded transport queues and shared hub are outside the retained exchange-data figure
-			if v.Type() == reflect.TypeFor[*transport.Mux]() {
+			if v.Type() == reflect.TypeFor[*transport.Mux]() || v.Type() == reflect.TypeFor[*transport.Hub]() {
 				return
 			}
 			if !v.IsNil() && !seen[v.Pointer()] {

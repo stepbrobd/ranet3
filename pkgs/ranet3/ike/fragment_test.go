@@ -1475,7 +1475,7 @@ func fragmentingSessionAt(t *testing.T, events *recorder) (*Session, *transport.
 	if err := mux.RegisterIKE(ctx.spiI); err != nil {
 		t.Fatal(err)
 	}
-	return seamed(&Session{mux: mux, current: ctx, fragments: true, events: events.record}), peer, hub
+	return seamed(&Session{mux: mux, hub: hub, current: ctx, fragments: true, events: events.record}), peer, hub
 }
 
 // openedOf is the request datagrams carry as s opens them, whole or reassembled in a queue of its own

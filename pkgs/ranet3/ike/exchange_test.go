@@ -73,7 +73,7 @@ func testInitiateCancellationLeavesSharedHubOpen(t *testing.T) {
 	}
 }
 
-// an exchange whose mux closes ends at once and sends nothing more, since a closed mux still reaches the shared socket
+// an exchange whose mux closes ends at once and sends nothing more
 func TestClosedMuxEndsTheExchangeWithoutRetransmitting(t *testing.T) {
 	bubble.Run(testClosedMuxEndsTheExchangeWithoutRetransmitting)(t)
 }

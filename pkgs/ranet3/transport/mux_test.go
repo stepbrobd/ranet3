@@ -132,6 +132,39 @@ func TestHubFailureIsTerminal(t *testing.T) {
 	}
 }
 
+// an IKE send on a mux its own Close closed answers ErrClosed and puts nothing on the wire, though the hub it shares stays open
+func TestIKESendOnAClosedMuxAnswersErrClosedAndSendsNothing(t *testing.T) {
+	for _, send := range []struct {
+		name string
+		send func(*Mux, []byte) error
+	}{
+		{"SendIKE", (*Mux).SendIKE},
+		{"SendIKETo", func(m *Mux, b []byte) error { return m.SendIKETo(b, m.Endpoint()) }},
+	} {
+		t.Run(send.name, func(t *testing.T) {
+			peer := listenPeer(t, "udp4", "127.0.0.1")
+			at := peer.LocalAddr().(*net.UDPAddr)
+			mux := dial(t, at.IP, at.Port)
+			if err := mux.Close(); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-mux.hub.Done():
+				t.Fatal("closing the mux closed the hub it shares")
+			default:
+			}
+			if err := send.send(mux, []byte("after the close")); !errors.Is(err, ErrClosed) {
+				t.Errorf("%s on the closed mux answered %v, want ErrClosed", send.name, err)
+			}
+			buf := make([]byte, 64)
+			peer.SetReadDeadline(time.Now().Add(silenceWait))
+			if n, _, err := peer.ReadFromUDP(buf); err == nil {
+				t.Errorf("%s on the closed mux put %q on the wire", send.name, buf[:n])
+			}
+		})
+	}
+}
+
 // a send on a mux its own Close or its hub's closed answers ErrClosed, and one on a hub whose read failed answers that failure
 // registering an SPI on any of them answers ErrClosed
 func TestSendOnAClosedMuxAnswersErrClosed(t *testing.T) {
