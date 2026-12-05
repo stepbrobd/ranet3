@@ -317,3 +317,82 @@ func TestInboundByteExhaustionClosesTheIKESAAfterFailedRekey(t *testing.T) {
 		t.Fatal("the session went on with its inbound byte lifetime spent and its rekey failed")
 	}
 }
+
+func TestByteAskFromReplacedSARekeysNoSuccessor(t *testing.T) {
+	for _, inbound := range []bool{false, true} {
+		t.Run(map[bool]string{false: "outbound seal after retirement", true: "inbound packet after promotion"}[inbound], func(t *testing.T) {
+			old, next := tunnelChild(1), tunnelChild(2)
+			old.ByteLimit = 720
+			var sess handlerSession
+			tun, err := sessionTunnel(&sess, old, esp.DefaultReplayWindow, func(error) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tun.launchAsk = func(ask func()) { ask() }
+			tun.askedAt.Store(-int64(rekeyAskInterval))
+			if err := tun.hold(next); err != nil {
+				t.Fatal(err)
+			}
+			// eighteen packets reach the soft byte limit of 720, so the old SA's byte callback asks
+			const packets = 18
+			if inbound {
+				sender := remoteSA(t, old)
+				in := tun.sas.Load().inbound[old.LocalSPI]
+				tun.take(next.LocalSPI)
+				for range packets {
+					packet, err := sender.Seal(nil, esp.NextHeaderIPv4)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if _, _, err := in.Open(packet); err != nil {
+						t.Fatal(err)
+					}
+				}
+			} else {
+				// a sealer holds this range once its first retirement check passed
+				r, err := tun.sas.Load().outbound.ReserveSequenceRange(packets)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := tun.retire(old.LocalSPI); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := r.SealBatchInto(make([][]byte, packets), slices.Repeat([]byte{esp.NextHeaderIPv4}, packets), nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if spi := tun.sas.Load().outboundSPI; spi != next.LocalSPI {
+				t.Fatalf("outbound SPI is %08x, want the successor's %08x", spi, next.LocalSPI)
+			}
+			if sess.asked != 0 {
+				t.Fatalf("the replaced SA's byte ask requested %d rekeys of its successor", sess.asked)
+			}
+			if !tun.requestRekey(nil) || sess.asked != 1 {
+				t.Fatalf("the successor's own ask requested %d rekeys, want one", sess.asked)
+			}
+		})
+	}
+}
+
+func TestSealRefusedAtTheByteLimitReportsTheSpentSA(t *testing.T) {
+	child := tunnelChild(1)
+	child.ByteLimit, child.Serial = 72, 9
+	var sess handlerSession
+	tun, err := sessionTunnel(&sess, child, esp.DefaultReplayWindow, func(error) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tun.launchAsk = func(ask func()) { ask() }
+	// the reservation spends no byte, so only the count in SealBatchInto meets the limit
+	seal, err := tun.reserve(3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packets, err := seal(make([][]byte, 3), slices.Repeat([]byte{esp.NextHeaderIPv4}, 3), nil)
+	if !errors.Is(err, esp.ErrByteLimit) || len(packets) != 0 {
+		t.Fatalf("over-limit batch sealed %d packets with error %v, want ErrByteLimit", len(packets), err)
+	}
+	if !slices.Equal(sess.spent, []uint32{child.LocalSPI}) || !slices.Equal(sess.spentSerials, []uint64{child.Serial}) || len(sess.failed) != 0 {
+		t.Fatalf("over-limit batch reported spent %v with serials %v and failures %v", sess.spent, sess.spentSerials, sess.failed)
+	}
+}
