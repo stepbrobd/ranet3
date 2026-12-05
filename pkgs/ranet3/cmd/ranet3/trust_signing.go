@@ -178,7 +178,18 @@ func (a adminSelection) path() (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("--admin-dir: %w", err)
 	}
-	return filepath.Join(root, a.mesh), nil
+	dir := filepath.Join(root, a.mesh)
+	if within(dir, defaultStateDir) {
+		return "", fmt.Errorf("%s: an admin state stays outside the daemon state directory %s", dir, defaultStateDir)
+	}
+	return dir, nil
+}
+
+// within reports whether the cleaned absolute path is parent or lies under it,
+// by name alone
+func within(path, parent string) bool {
+	relative, err := filepath.Rel(parent, path)
+	return err == nil && relative != ".." && !strings.HasPrefix(relative, "../")
 }
 
 func validMeshName(name string) bool {
@@ -252,6 +263,9 @@ func loadMeshState(dir string) (meshState, error) {
 	if !info.IsDir() {
 		return meshState{}, fmt.Errorf("%s: admin state is not a directory", dir)
 	}
+	if info.Mode().Perm()&0077 != 0 {
+		return meshState{}, fmt.Errorf("%s: admin state is open to group or other, make it mode 0700", dir)
+	}
 	state := meshState{dir: dir}
 	raw, err := readPublisherFile(filepath.Join(dir, "admin.json"), maxAdminFileBytes)
 	if err != nil {
@@ -318,8 +332,12 @@ func authorizes(keys []trust.AuthorityKey, key trust.AuthorityKey) bool {
 func (m meshState) signer(keyPath string) (crypto.Signer, trust.AuthorityKey, error) {
 	if keyPath == "" {
 		keyPath = filepath.Join(m.dir, "authority.key")
-		if _, err := os.Lstat(keyPath); errors.Is(err, fs.ErrNotExist) {
+		info, err := os.Lstat(keyPath)
+		if errors.Is(err, fs.ErrNotExist) {
 			return nil, trust.AuthorityKey{}, fmt.Errorf("%s keeps its signer outside the admin state: supply --key", m.dir)
+		}
+		if err == nil && info.Mode().Perm()&0077 != 0 {
+			return nil, trust.AuthorityKey{}, fmt.Errorf("%s: signer is open to group or other, make it mode 0600", keyPath)
 		}
 	}
 	signer, key, err := trust.LoadAuthorityPrivateKey(keyPath)

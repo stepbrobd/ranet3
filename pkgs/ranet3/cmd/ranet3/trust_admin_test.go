@@ -331,3 +331,59 @@ func TestTrustAdminDefaultRoot(t *testing.T) {
 		})
 	}
 }
+
+func TestTrustAdminRefusesDaemonStateAndOpenModes(t *testing.T) {
+	_, input, _ := trustSigningFixture(t)
+	for _, root := range []string{
+		defaultStateDir,
+		filepath.Join(defaultStateDir, "admin"),
+		filepath.Join(defaultStateDir, "..", filepath.Base(defaultStateDir), "admin"),
+	} {
+		dir := filepath.Join(root, "home")
+		_, before := os.Lstat(dir)
+		out, stderr, err := runTrustCommand("trust", "init", "--admin-dir", root, "--mesh", "home", "--type", "ed25519", "--backup", t.TempDir(), input)
+		want := filepath.Clean(dir) + ": an admin state stays outside the daemon state directory " + defaultStateDir + "\n"
+		if err == nil || out != "" || stderr != want {
+			t.Fatalf("init under %s: stdout %q, stderr %q, error %v", root, out, stderr, err)
+		}
+		if _, after := os.Lstat(dir); os.IsNotExist(before) && !os.IsNotExist(after) {
+			t.Fatalf("a refused init created %s", dir)
+		}
+	}
+	if within(defaultStateDir+"-admin", defaultStateDir) || !within(defaultStateDir, defaultStateDir) {
+		t.Fatal("within reads a sibling name as inside or the directory itself as outside")
+	}
+	admin, backup := t.TempDir(), t.TempDir()
+	dir := filepath.Join(admin, "home")
+	if _, stderr, err := runTrustCommand("trust", "init", "--admin-dir", admin, "--mesh", "home", "--type", "ed25519", "--backup", backup, input); err != nil {
+		t.Fatalf("init: %s %v", stderr, err)
+	}
+	first := filepath.Join(dir, "snapshots", "1.cose")
+	sign := []string{"trust", "sign", "--admin-dir", admin, "--mesh", "home", "--previous", first, "--out", filepath.Join(t.TempDir(), "next.cose"), input}
+	for _, test := range []struct {
+		path string
+		mode fs.FileMode
+		want string
+	}{
+		{dir, 0750, dir + ": admin state is open to group or other, make it mode 0700\n"},
+		{filepath.Join(dir, "authority.key"), 0640, filepath.Join(dir, "authority.key") + ": signer is open to group or other, make it mode 0600\n"},
+	} {
+		info, err := os.Stat(test.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(test.path, test.mode); err != nil {
+			t.Fatal(err)
+		}
+		out, stderr, err := runTrustCommand(sign...)
+		if err == nil || out != "" || stderr != test.want {
+			t.Fatalf("signed with %s at %o: stdout %q, stderr %q, error %v", test.path, test.mode, out, stderr, err)
+		}
+		if err := os.Chmod(test.path, info.Mode().Perm()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, stderr, err := runTrustCommand(sign...); err != nil {
+		t.Fatalf("sign after the modes were restored: %s %v", stderr, err)
+	}
+}

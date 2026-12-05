@@ -218,7 +218,8 @@ takes.
   `--mesh`, the name of the mesh's [admin state](trust.md#admin-state) under
   `--admin-dir`, which defaults to `$XDG_STATE_HOME/ranet3/trust` or else
   `~/.local/state/ranet3/trust`. A name is 1 to 64 lowercase letters, digits,
-  `.`, `_` or `-`, starting with a letter or digit.
+  `.`, `_` or `-`, starting with a letter or digit. An admin state under the
+  daemon's default `--state-dir` is refused.
 - `trust init` requires `--backup`, an existing directory for the second
   publisher copy, and exactly one of `--type` (`ed25519`, `p256` or `p384`),
   which generates a signer kept in the admin state, or `--key`, an existing
