@@ -24,11 +24,15 @@ func TestForcedRekeyRetriesWhileSuiteUnlisted(t *testing.T) {
 		t.Run(name, bubble.Run(func(t *testing.T) {
 			dialed := &recorder{}
 			var rekeys, refusals atomic.Int32
+			var refused atomic.Pointer[time.Time]
 			record := func(local, remote identity.Identity, kind string, attrs ...slog.Attr) {
 				if kind == "ike.rekey.failed" {
 					for _, attr := range attrs {
 						if attr.Key == "err" && attr.Value.Kind() == slog.KindString && strings.Contains(attr.Value.String(), fmt.Sprintf("notify type %d", N_NO_PROPOSAL_CHOSEN)) {
-							refusals.Add(1)
+							if refusals.Add(1) == 1 {
+								now := time.Now()
+								refused.Store(&now)
+							}
 						}
 					}
 				}
@@ -51,6 +55,7 @@ func TestForcedRekeyRetriesWhileSuiteUnlisted(t *testing.T) {
 			})
 			initiator, responder := dialPaused(t, h, cfg)
 			initiator.rekeyJitterSource = func(time.Duration) (time.Duration, error) { return 0, nil }
+			established := initiator.current.established
 			runSession(t, initiator)
 			runSession(t, responder)
 			if err := responder.RekeyChild(); err != nil {
@@ -63,7 +68,13 @@ func TestForcedRekeyRetriesWhileSuiteUnlisted(t *testing.T) {
 			if got := refusals.Load(); got != 1 {
 				t.Fatalf("the peer refused the forced rekey %d times, want one NO_PROPOSAL_CHOSEN", got)
 			}
-			time.Sleep(forcedRetry + quietPeriod)
+			// where the subtest schedules a rekey it falls due forcedDue into the SA
+			// a first refusal whose retry window closes before then is the forced rekey's, so the counts below see its retries and not the scheduled rekey
+			first, window := *refused.Load(), forcedRetry+quietPeriod
+			if at := first.Sub(established); at+window >= forcedDue {
+				t.Fatalf("the peer first refused a rekey %s into the IKE SA, want it more than %s before a scheduled rekey falls due at %s", at, window, forcedDue)
+			}
+			time.Sleep(time.Until(first.Add(window)))
 			if got := rekeys.Load(); got < 2 {
 				t.Errorf("the forced rekey sent %d requests after its retry timer, want at least two", got)
 			}
