@@ -1570,14 +1570,15 @@ testers.runNixOSTest {
             # The mesh first, so a failure below is the exit rather than the tunnel.
             client.wait_until_succeeds("ping -c 1 ${gatewayTunnel}", timeout=timeout)
 
-            # Only this tree's own table exists, holding the translator's two
-            # base chains and IPv6's chain, which forward's first line sends
-            # IPv6 on to, and the antispoof filter's, which is chain entry
-            # alone on a node with no overlay. Anything else here would be a
-            # rule written outside what the ownership rules allow.
+            # Only this tree's own tables exist, the translator's guard and
+            # inet ranet3, which holds the translator's two base chains and
+            # IPv6's chain, which forward's first line sends IPv6 on to, and the
+            # antispoof filter's, which is chain entry alone on a node with no
+            # overlay. Anything else here would be a rule written outside what
+            # the ownership rules allow.
             client.wait_until_succeeds("nft list chain inet ranet3 postrouting", timeout=timeout)
             tables = sorted(t for t in client.succeed("nft list tables").splitlines() if t.strip())
-            assert tables == ["table inet ranet3"], tables
+            assert tables == ["table inet ranet3", "table inet ranet3guard"], tables
             chains = sorted(line.split()[1] for line in client.succeed("nft list table inet ranet3").splitlines() if line.strip().startswith("chain "))
             assert chains == ["entry", "forward", "forward6", "postrouting"], f"table inet ranet3 holds the chains {chains}, where this exit with no overlay holds the translator's three and entry"
             ruleset = client.succeed("nft list ruleset")
@@ -2839,7 +2840,7 @@ testers.runNixOSTest {
             tables, theirs = [], True
             for line in client.succeed("nft -s -t list ruleset").splitlines():
                 if line.startswith("table "):
-                    theirs = line.split()[2] != "ranet3"
+                    theirs = line.split()[2] not in ("ranet3", "ranet3guard")
                 if theirs:
                     tables.append(line)
             return rules, tables
