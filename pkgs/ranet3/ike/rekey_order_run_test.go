@@ -40,6 +40,18 @@ func TestRunAnswersBeforePeerRekeyAtMessageZeroConverges(t *testing.T) {
 		}
 
 		c.refused(t)
+		// the responder replaced the crossed SA before the initiator's request 0 reached it, refused that request there, and keeps the refusal for the initiator's resends past the SA's retention
+		c.responder.stateMu.RLock()
+		old, record := c.responder.old, c.responder.recovery
+		var retained time.Time
+		if old != nil {
+			retained = old.replacedAt.Add(retainedContextDeadline)
+		}
+		c.responder.stateMu.RUnlock()
+		if old == nil || old.spiI != c.crossed.spiI || record.replaced != old || record.mid != 0 || record.replacement == nil || record.replacement.spiI != c.candidates[1] ||
+			!record.until.After(retained) || !c.responder.servesRepeat(old, 0) {
+			t.Fatalf("the responder keeps no record of its refusal of request 0 on the crossed SA %016x past its retention, its record is at Message ID %d until %v", c.crossed.spiI, record.mid, record.until)
+		}
 		c.path.loseAnswers(false, false)
 		c.path.loseStaleRequests(false)
 		time.Sleep(crossingSettled)
