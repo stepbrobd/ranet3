@@ -18,6 +18,7 @@ import (
 
 	"ranet3.com/pkgs/ranet3/internal/netlink"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
+	"ranet3.com/pkgs/ranet3/sadr"
 	"ranet3.com/pkgs/ranet3/schema"
 )
 
@@ -149,6 +150,24 @@ func (*sourcedRunPlatform) Close() error {
 	return nil
 }
 
+// heldSource holds each pass that starts while it is armed at the pass's first
+// step, reading the mesh, which comes before any kernel write of that pass
+type heldSource struct {
+	RouteSource
+	armed   atomic.Bool
+	release chan struct{}
+}
+
+func (s *heldSource) Snapshot() []sadr.Route[*netstack.Peer] {
+	if s.armed.Load() {
+		select {
+		case <-s.release:
+		case <-time.After(waitBudget):
+		}
+	}
+	return s.RouteSource.Snapshot()
+}
+
 func TestSourcedFirstPassReportsUninstalledProtection(t *testing.T) {
 	r, plat, conn := sourcedStandingHarness(t)
 	conn.failNew = true
@@ -191,6 +210,8 @@ func TestSourcedReloadRefusesUntilFirstPassFinishes(t *testing.T) {
 func TestSourcedReloadRefusesForeignSelectorWithoutPublishingOrWriting(t *testing.T) {
 	r, plat, conn := sourcedStandingHarness(t)
 	r.use(&sourcedRunPlatform{plat})
+	src := &heldSource{RouteSource: r.src, release: make(chan struct{})}
+	r.src = src
 	r.table.Reconcile = schema.Duration(time.Minute)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -210,12 +231,16 @@ func TestSourcedReloadRefusesForeignSelectorWithoutPublishingOrWriting(t *testin
 	refusal := sourcedStandingRules(r.table.Sourced.To, nil)[1]
 	conn.rules = append(conn.rules, netlink.Message{Kind: unix.RTM_NEWRULE,
 		Data: netlink.PutAttr(plat.ruleMessage(refusal), unix.FRA_IP_PROTO, []byte{unix.IPPROTO_UDP})})
+	// Run follows a refused reload with an ordinary pass over the table in force,
+	// whose writes are not the reload's, so that pass waits until the count is read
+	src.armed.Store(true)
 	if err := r.SetTable(Table{}, nil, nil); err == nil || r.Table().Sourced == nil || plat.table.Sourced == nil {
 		t.Errorf("foreign sourced object was accepted by a removal reload: %v, table %v", err, r.Table().Sourced)
 	}
 	if got := conn.writes.Load(); got != before {
 		t.Errorf("a refused reload wrote %d kernel objects", got-before)
 	}
+	close(src.release)
 	cancel()
 	select {
 	case <-ended:
