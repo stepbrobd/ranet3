@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
-	"ranet3.com/pkgs/ranet3/internal/netlink"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
 	"ranet3.com/pkgs/ranet3/internal/netstack"
 	"ranet3.com/pkgs/ranet3/schema"
@@ -487,7 +486,9 @@ func TestStagedStartDeletesA5110AheadOfTheMeshsRouteItRestsOn(t *testing.T) {
 // namespace of its own, beside a mesh's table that holds an exit's default and then none, in both families: while the tun holds the
 // address the local table answers its lookup, and with the address off the tun, another address of the tun's keeping the mesh's
 // routes through it, the lookup goes past the mesh's table to main's route for the uplink's network, where without the throw it
-// would follow the exit's default into the mesh
+// would follow the exit's default into the mesh. The kernel's local route of the assigned IPv6 address is held back past each add
+// until the test waits for it (localHold), so a lookup no wait stands in front of misses it on every run and not only on a run on
+// which addrconf_dad_work runs late
 func TestNetlinkLookupOfAnAssignedAddressAnUplinkHoldsMeetsTheUplink(t *testing.T) {
 	plat := rootRulePlatform(t, stagedMesh)
 	for _, path := range []string{"ipv6/conf/all/accept_dad", "ipv6/conf/default/accept_dad", "ipv6/conf/" + stagedMesh + "/accept_dad"} {
@@ -512,38 +513,11 @@ func TestNetlinkLookupOfAnAssignedAddressAnUplinkHoldsMeetsTheUplink(t *testing.
 	if err != nil {
 		t.Fatalf("look up up0: %v", err)
 	}
-	waitLocal := func(address netip.Prefix) {
-		t.Helper()
-		body := make([]byte, unix.SizeofRtMsg)
-		body[0] = unix.AF_INET6
-		body = netlink.PutAttrU32(body, unix.RTA_TABLE, unix.RT_TABLE_LOCAL)
-		for deadline := time.Now().Add(waitBudget); ; time.Sleep(waitPoll) {
-			replies, err := conn.execute(unix.RTM_GETROUTE, unix.NLM_F_DUMP, body)
-			if err != nil {
-				t.Fatalf("dump the local table for %s: %v", address, err)
-			}
-			for _, reply := range replies {
-				if reply.Kind != unix.RTM_NEWROUTE || len(reply.Data) < unix.SizeofRtMsg {
-					continue
-				}
-				route, _, err := decodeMatchedRoute(reply)
-				if err != nil {
-					t.Fatalf("decode the local table for %s: %v", address, err)
-				}
-				if route.Table == unix.RT_TABLE_LOCAL && route.Type == "local" && route.Prefix == netip.PrefixFrom(address.Addr(), 128) {
-					return
-				}
-			}
-			if time.Now().After(deadline) {
-				t.Fatalf("no local table /128 route for %s within %s", address, waitBudget)
-			}
-		}
-	}
 	var network NetworkState
 	for i, address := range []netip.Prefix{prefix("192.0.2.130/24"), prefix("3fff:800::10/20")} {
 		writeBatchAddress(t, conn, up.index, address)
 		if address.Addr().Is6() {
-			waitLocal(address)
+			waitLocalRoute(t, conn, address.Addr())
 		}
 		family := &network.IPv4
 		if i == 1 {
@@ -573,6 +547,9 @@ func TestNetlinkLookupOfAnAssignedAddressAnUplinkHoldsMeetsTheUplink(t *testing.
 	for _, p := range defaults {
 		routes.Set(netip.Prefix{}, p, nil)
 	}
+	hold := &localHold{tb: t, conn: conn, index: plat.index, address: assigned[1].Addr()}
+	plat.conn = hold.product(plat.conn)
+	guard := hold.guard(conn)
 	r := newReconciler(tbl, rt, tbl.Assigned(nil), routes, plat)
 	settle := func(state string) {
 		var err error
@@ -583,25 +560,9 @@ func TestNetlinkLookupOfAnAssignedAddressAnUplinkHoldsMeetsTheUplink(t *testing.
 		}
 		t.Fatalf("%s: the pass fails: %v", state, err)
 	}
-	answer := func(to netip.Addr) string {
-		route, indexes, err := matchedRoute(conn, netip.Addr{}, to, 0, 0, 0)
-		switch {
-		case err != nil:
-			return "error " + err.Error()
-		case route.Table == unix.RT_TABLE_LOCAL:
-			return "local"
-		case len(indexes) == 0:
-			return "no hop"
-		}
-		hop, err := conn.link(indexes[0], "")
-		if err != nil {
-			return "error " + err.Error()
-		}
-		return "dev " + hop.name
-	}
 	check := func(state, want string) {
 		for _, p := range assigned {
-			got := answer(p.Addr())
+			got := lookupAnswer(conn, p.Addr())
 			t.Logf("%s: %s answers %s", state, p.Addr(), got)
 			if got != want {
 				t.Errorf("%s: the lookup of %s answers %s, want %s", state, p.Addr(), got, want)
@@ -616,7 +577,7 @@ func TestNetlinkLookupOfAnAssignedAddressAnUplinkHoldsMeetsTheUplink(t *testing.
 		}
 	}
 	settle("an exit's default")
-	waitLocal(assigned[1])
+	waitLocalRoute(t, guard, assigned[1].Addr())
 	listed, err := plat.Routes()
 	if err != nil {
 		t.Fatalf("list the mesh's table: %v", err)
@@ -633,7 +594,7 @@ func TestNetlinkLookupOfAnAssignedAddressAnUplinkHoldsMeetsTheUplink(t *testing.
 		routes.Remove(netip.Prefix{}, p)
 	}
 	settle("no default")
-	waitLocal(assigned[1])
+	waitLocalRoute(t, guard, assigned[1].Addr())
 	check("on the tun, no shorter route in the mesh's table", "local")
 	off()
 	check("off the tun, no shorter route in the mesh's table", "dev up0")
