@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 
 	"golang.org/x/sys/unix"
 
@@ -71,8 +72,10 @@ func (p *netlinkPlatform) sourcedRouteView(id schema.TableID) netlinkPlatform {
 }
 
 // SourcedRoutes reads both families and every protocol in the second table.
-// Even an unrelated object there is foreign to this reconciler's mirror. It
-// cannot be withdrawn on the strength of a shared table number.
+// Even an unrelated object there is foreign to this reconciler's mirror, and
+// so is a route the mirror could not have written exactly or one meeting no
+// named destination. None can be withdrawn on the strength of a shared table
+// number.
 func (p *netlinkPlatform) SourcedRoutes(id schema.TableID) (ours []Route, foreign int, err error) {
 	view := p.sourcedRouteView(id)
 	for _, family := range []uint8{unix.AF_INET, unix.AF_INET6} {
@@ -81,7 +84,8 @@ func (p *netlinkPlatform) SourcedRoutes(id schema.TableID) (ours []Route, foreig
 			return nil, 0, readErr
 		}
 		for _, reply := range replies {
-			if route, ok := view.decodeRoute(reply); ok && sourcedRouteShape(reply, route, id, p.index) {
+			if route, ok := view.decodeRoute(reply); ok && sourcedRouteShape(reply, route, id, p.index) &&
+				sourcedProjected(route) && p.sourcedNamed(route.Destination) {
 				ours = append(ours, route)
 			} else {
 				foreign++
@@ -89,6 +93,14 @@ func (p *netlinkPlatform) SourcedRoutes(id schema.TableID) (ours []Route, foreig
 		}
 	}
 	return ours, foreign, nil
+}
+
+// sourcedNamed reports whether a destination meets one the key in force names
+// or one an earlier key named whose entries this platform may still hold.
+func (p *netlinkPlatform) sourcedNamed(destination netip.Prefix) bool {
+	return p.table.Sourced != nil && slices.ContainsFunc(p.table.Sourced.To, func(named schema.Prefix) bool {
+		return named.Overlaps(destination)
+	}) || slices.ContainsFunc(p.sourcedWritten, destination.Overlaps)
 }
 
 // sourcedRouteShape accepts only the mirror's wire shape. The ordinary route

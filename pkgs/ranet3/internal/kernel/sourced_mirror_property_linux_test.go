@@ -36,14 +36,13 @@ func TestSourcedMirrorPreservesWholeIntersectingEntries(t *testing.T) {
 	office := netip.MustParsePrefix("fd5e:db8:10:1::/64")
 	pbt.Check(t, func(ht *hegel.T) {
 		original := []Route{
-			{Destination: choices[0], Source: office, Metric: 80},
-			{Destination: choices[2], Cover: true, Metric: 81},
-			{Destination: choices[3], Unreachable: true, Source: office, Metric: 82},
-			{Destination: choices[1], Throw: true, Metric: 83},
+			{Destination: choices[0], Source: office, Metric: defaultIPv6Metric},
+			{Destination: choices[2], Cover: true, Metric: defaultIPv6Metric},
+			{Destination: choices[3], Unreachable: true, Source: office, Metric: holdMetric},
+			{Destination: choices[1], Throw: true, Metric: holdMetric},
 		}
-		for i := range 8 {
-			entry := Route{Destination: choices[hegel.Draw(ht, pbt.Spanning(0, len(choices)-1))],
-				Metric: uint32(100 + i)}
+		for range 8 {
+			entry := Route{Destination: choices[hegel.Draw(ht, pbt.Spanning(0, len(choices)-1))]}
 			if hegel.Draw(ht, pbt.Spanning(0, 1)) != 0 {
 				entry.Source = office
 			}
@@ -53,12 +52,15 @@ func TestSourcedMirrorPreservesWholeIntersectingEntries(t *testing.T) {
 				entry.Throw = true
 			}
 			entry.Cover = hegel.Draw(ht, pbt.Spanning(0, 1)) != 0
+			entry.Metric = typedMetric(entry)
+			// a stale metric is one the reconciler never gives the type
+			entry.Metric -= uint32(hegel.Draw(ht, pbt.Spanning(0, 1)))
 			original = append(original, entry)
 		}
 		var want []Route
 		for _, entry := range original {
 			if !entry.Destination.IsValid() || !entry.Destination.Addr().Is6() ||
-				entry.Cover || schema.CapturesTheMachine(entry.Destination, overlay) {
+				entry.Cover || schema.CapturesTheMachine(entry.Destination, overlay) || entry.Metric != typedMetric(entry) {
 				continue
 			}
 			for _, named := range destinations {
@@ -72,6 +74,15 @@ func TestSourcedMirrorPreservesWholeIntersectingEntries(t *testing.T) {
 			ht.Fatalf("mirrored %v, want original intersecting entries %v, from %v", got, want, original)
 		}
 	})
+}
+
+// typedMetric is the metric every desired route of this type carries, a unicast
+// route the kernel's IPv6 default and a hold or throw the largest.
+func typedMetric(route Route) uint32 {
+	if route.Unreachable || route.Throw {
+		return holdMetric
+	}
+	return defaultIPv6Metric
 }
 
 // A pair exists only where a nondefault peer intersects both the named D
@@ -90,9 +101,9 @@ func TestSourcedPairAdmissionFollowsBothConcreteIntersections(t *testing.T) {
 			{Destination: netip.MustParsePrefix("2000::/3"), Source: office},
 			{Destination: destinations[0].Prefix, Cover: true},
 			{Destination: netip.MustParsePrefix("2001:db8:80::2000:0/112"), Source: uplink, Unreachable: true},
-			{Destination: destinations[0].Prefix, Source: office, Metric: 80},
+			{Destination: destinations[0].Prefix, Source: office, Metric: defaultIPv6Metric},
 		}
-		second := Route{Destination: destinations[1].Prefix, Source: office, Metric: 81}
+		second := Route{Destination: destinations[1].Prefix, Source: office, Metric: defaultIPv6Metric}
 		if hegel.Draw(ht, pbt.Spanning(0, 1)) != 0 {
 			second.Source = uplink
 		}

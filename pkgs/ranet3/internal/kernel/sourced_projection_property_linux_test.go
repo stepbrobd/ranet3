@@ -51,7 +51,7 @@ func TestSourcedProjectionPreservesDestinationThenSourceOrdering(t *testing.T) {
 		return base
 	}
 	for fixture := range 128 {
-		routes := []Route{{Destination: netip.PrefixFrom(destination.Addr(), 120), Metric: 42}}
+		routes := []Route{{Destination: netip.PrefixFrom(destination.Addr(), 120), Metric: defaultIPv6Metric}}
 		for i := 1; i < 9; i++ {
 			bits := 120
 			switch random.IntN(3) {
@@ -60,7 +60,7 @@ func TestSourcedProjectionPreservesDestinationThenSourceOrdering(t *testing.T) {
 			case 2:
 				bits = 126
 			}
-			route := Route{Destination: netip.PrefixFrom(at(destination.Addr(), random.IntN(16)), bits).Masked(), Metric: uint32(i)}
+			route := Route{Destination: netip.PrefixFrom(at(destination.Addr(), random.IntN(16)), bits).Masked()}
 			switch random.IntN(5) {
 			case 1:
 				route.Source = netip.PrefixFrom(source.Addr(), 120)
@@ -77,6 +77,7 @@ func TestSourcedProjectionPreservesDestinationThenSourceOrdering(t *testing.T) {
 			case 2:
 				route.Throw = true
 			}
+			route.Metric = routeMetric(route.Destination, route.Unreachable || route.Throw)
 			routes = append(routes, route)
 		}
 		for shape := range 3 {

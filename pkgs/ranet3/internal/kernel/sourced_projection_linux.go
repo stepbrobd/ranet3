@@ -55,3 +55,16 @@ func (r *Reconciler) sourcedProjection(desired []Route) []Route {
 func sourcedAnchor(destination netip.Prefix) Route {
 	return Route{Destination: destination, Metric: holdMetric - 1, Unreachable: true}
 }
+
+// sourcedProjected reports whether the projection writes exactly this route
+// for some route sourcedCopied admits. Clipping copies that route's type and
+// metric and gives it a source of nonzero length, which is any source the
+// decoder yields, and an anchor is the only source-less entry. Ownership also
+// needs the destination to meet a named one, which config keeps clear of the
+// overlay, so no overlay is passed.
+func sourcedProjected(route Route) bool {
+	if !route.Source.IsValid() {
+		return sourcedWritable(route.Destination, nil) && route == sourcedAnchor(route.Destination)
+	}
+	return sourcedCopied(route, nil)
+}

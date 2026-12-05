@@ -222,9 +222,9 @@ func TestSourcedFilterReadFailureReportsUnknownAnswers(t *testing.T) {
 func mirrorFixture() (wanted []Route, original []Route) {
 	broad := netip.MustParsePrefix("fd5e:db8:10::/48")
 	child := netip.MustParsePrefix("fd5e:db8:10:2::2000:0/112")
-	peer := Route{Destination: broad, Metric: 60}
-	hold := Route{Destination: child, Source: netip.MustParsePrefix("fd5e:db8:10:1::/64"), Metric: 42, Unreachable: true}
-	throw := Route{Destination: broad, Source: netip.MustParsePrefix("fd5e:db8:11::/48"), Metric: 55, Throw: true}
+	peer := Route{Destination: broad, Metric: defaultIPv6Metric}
+	hold := Route{Destination: child, Source: netip.MustParsePrefix("fd5e:db8:10:1::/64"), Metric: holdMetric, Unreachable: true}
+	throw := Route{Destination: broad, Source: netip.MustParsePrefix("fd5e:db8:11::/48"), Metric: holdMetric, Throw: true}
 	return []Route{hold, throw, peer}, []Route{
 		{Destination: netip.MustParsePrefix("::/0"), Metric: 1},
 		{Destination: broad, Metric: 2, Cover: true},
@@ -417,8 +417,8 @@ func TestSourcedReplacementDisarmsBeforeRemovingWholeMirror(t *testing.T) {
 	traceStart := len(conn.sent)
 	changed := slices.Clone(original)
 	for i := range changed {
-		if changed[i].Unreachable {
-			changed[i].Metric++
+		if changed[i].Throw {
+			changed[i].Throw, changed[i].Unreachable = false, true
 		}
 	}
 	if err := plat.retireSourced(r, changed, false); err != nil {
@@ -661,8 +661,8 @@ func TestSourcedEffectiveHeldChildOverridesEligibleBroadPeer(t *testing.T) {
 		Rule{Family: FamilyIPv6, Priority: priorityMain, Table: schema.TableMain}) {
 		conn.rules = append(conn.rules, netlink.Message{Kind: unix.RTM_NEWRULE, Data: plat.ruleMessage(rule)})
 	}
-	peer := Route{Destination: destination.Prefix, Metric: routeMetric(destination.Prefix, false)}
-	hold := Route{Destination: child, Metric: routeMetric(child, true), Unreachable: true}
+	peer := Route{Destination: destination.Prefix, Source: sourcedSourceRoots[1], Metric: routeMetric(destination.Prefix, false)}
+	hold := Route{Destination: child, Source: sourcedSourceRoots[1], Metric: routeMetric(child, true), Unreachable: true}
 	for _, route := range []Route{peer, hold} {
 		conn.mirror = append(conn.mirror, netlink.Message{Kind: unix.RTM_NEWROUTE, Data: conn.view.routeMessage(route, false)})
 	}

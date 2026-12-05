@@ -94,10 +94,8 @@ func sourcedPeerRules(destinations []schema.Prefix, networks map[netip.Prefix]st
 	for _, destination := range destinations {
 		for source := range networks {
 			for _, route := range desired {
-				if !route.Destination.IsValid() || !route.Destination.Addr().Is6() ||
-					route.Cover || route.Unreachable || route.Throw ||
-					!route.Destination.Overlaps(destination.Prefix) ||
-					schema.CapturesTheMachine(route.Destination, overlay) {
+				if !sourcedCopied(route, overlay) || route.Unreachable || route.Throw ||
+					!route.Destination.Overlaps(destination.Prefix) {
 					continue
 				}
 				if route.Source.IsValid() && !route.Source.Overlaps(source) {
@@ -117,6 +115,20 @@ func sourcedPeerRules(destinations []schema.Prefix, networks map[netip.Prefix]st
 	return peers
 }
 
+// sourcedWritable reports whether the mirror can hold an entry at destination.
+// Defaults and other prefixes that capture the machine never enter it.
+func sourcedWritable(destination netip.Prefix, overlay []schema.Prefix) bool {
+	return destination.IsValid() && destination.Addr().Is6() && !schema.CapturesTheMachine(destination, overlay)
+}
+
+// sourcedCopied reports whether the mirror copies a desired route: no cover
+// member, a destination it can hold, and the metric routeMetric gives the
+// route's type, which every route the reconciler desires carries.
+func sourcedCopied(route Route, overlay []schema.Prefix) bool {
+	return !route.Cover && sourcedWritable(route.Destination, overlay) &&
+		route.Metric == routeMetric(route.Destination, route.Unreachable || route.Throw)
+}
+
 // sourcedMirrors preserves each whole nondefault original entry, even when
 // only a part of it intersects a named destination. The table's later lookup
 // must still see broader peer, hold and source-specific entries as written.
@@ -124,8 +136,7 @@ func sourcedPeerRules(destinations []schema.Prefix, networks map[netip.Prefix]st
 func sourcedMirrors(destinations []schema.Prefix, desired []Route, overlay []schema.Prefix) iter.Seq[Route] {
 	return func(yield func(Route) bool) {
 		for _, route := range desired {
-			if !route.Destination.IsValid() || !route.Destination.Addr().Is6() || route.Cover ||
-				schema.CapturesTheMachine(route.Destination, overlay) {
+			if !sourcedCopied(route, overlay) {
 				continue
 			}
 			for _, destination := range destinations {

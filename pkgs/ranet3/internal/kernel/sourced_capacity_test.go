@@ -159,10 +159,10 @@ func TestSourcedStandingShapesProtectUnboundAndForwarded(t *testing.T) {
 
 func TestSourcedMirrorKeepsWholeNondefaultEntries(t *testing.T) {
 	destinations := []schema.Prefix{schema.MustPrefix("2001:db8:80::/96"), schema.MustPrefix("2001:db8:81::/96")}
-	broad := Route{Destination: netip.MustParsePrefix("2001:db8::/32"), Metric: 42}
-	bareThrow := Route{Destination: broad.Destination, Metric: 55, Throw: true}
-	held := Route{Destination: netip.MustParsePrefix("2001:db8:80::/112"), Source: netip.MustParsePrefix("2001:db8:aa::/64"), Unreachable: true}
-	thrown := Route{Destination: broad.Destination, Source: netip.MustParsePrefix("2001:db8:bb::/64"), Throw: true}
+	broad := Route{Destination: netip.MustParsePrefix("2001:db8::/32"), Metric: defaultIPv6Metric}
+	bareThrow := Route{Destination: broad.Destination, Metric: holdMetric, Throw: true}
+	held := Route{Destination: netip.MustParsePrefix("2001:db8:80::/112"), Source: netip.MustParsePrefix("2001:db8:aa::/64"), Metric: holdMetric, Unreachable: true}
+	thrown := Route{Destination: broad.Destination, Source: netip.MustParsePrefix("2001:db8:bb::/64"), Metric: holdMetric, Throw: true}
 	desired := []Route{
 		{Destination: netip.MustParsePrefix("::/0"), Metric: 1},
 		{Destination: netip.MustParsePrefix("2001:db8::/32"), Metric: 1, Cover: true},
@@ -172,6 +172,8 @@ func TestSourcedMirrorKeepsWholeNondefaultEntries(t *testing.T) {
 		thrown,
 		{Destination: netip.MustParsePrefix("2001:db8:90::/48")},
 		{Destination: netip.MustParsePrefix("198.51.100.0/24")},
+		// a metric the reconciler never gives a unicast route
+		{Destination: netip.MustParsePrefix("2001:db8:80::/96"), Metric: 42},
 	}
 	if got, want := slices.Collect(sourcedMirrors(destinations, desired, nil)), []Route{broad, bareThrow, held, thrown}; !slices.Equal(got, want) {
 		t.Fatalf("nondefault whole-prefix mirror = %v, want %v", got, want)
@@ -182,8 +184,8 @@ func TestSourcedSplitDefaultDoesNotAdmitPeer(t *testing.T) {
 	overlay := []schema.Prefix{schema.MustPrefix("fd5e:db8:10::/48")}
 	destination := schema.MustPrefix("2001:db8:80::/96")
 	source := netip.MustParsePrefix("fd5e:db8:11::/48")
-	split := Route{Destination: netip.MustParsePrefix("2000::/3"), Source: source}
-	narrow := Route{Destination: destination.Prefix, Source: source}
+	split := Route{Destination: netip.MustParsePrefix("2000::/3"), Source: source, Metric: defaultIPv6Metric}
+	narrow := Route{Destination: destination.Prefix, Source: source, Metric: defaultIPv6Metric}
 	if !schema.CapturesTheMachine(split.Destination, overlay) {
 		t.Fatal("split route is not classified as a default")
 	}
@@ -290,13 +292,15 @@ func TestSourcedPeerAdmissionExcludesDefaultHoldsAndCovers(t *testing.T) {
 	b := netip.MustParsePrefix("2001:db8:bb::/64")
 	c := netip.MustParsePrefix("2001:db8:cc::/64")
 	desired := []Route{
-		{Destination: netip.MustParsePrefix("::/0")},
-		{Destination: first.Prefix, Cover: true},
-		{Destination: netip.MustParsePrefix("2001:db8:80::/112"), Source: b, Unreachable: true},
-		{Destination: netip.MustParsePrefix("2001:db8:80::/112"), Source: a},
-		{Destination: first.Prefix, Source: netip.MustParsePrefix("2001:db8:cc::/80")},
-		{Destination: second.Prefix, Source: a, Throw: true},
-		{Destination: second.Prefix, Source: b},
+		{Destination: netip.MustParsePrefix("::/0"), Metric: defaultIPv6Metric},
+		{Destination: first.Prefix, Cover: true, Metric: defaultIPv6Metric},
+		{Destination: netip.MustParsePrefix("2001:db8:80::/112"), Source: b, Metric: holdMetric, Unreachable: true},
+		{Destination: netip.MustParsePrefix("2001:db8:80::/112"), Source: a, Metric: defaultIPv6Metric},
+		{Destination: first.Prefix, Source: netip.MustParsePrefix("2001:db8:cc::/80"), Metric: defaultIPv6Metric},
+		{Destination: second.Prefix, Source: a, Metric: holdMetric, Throw: true},
+		{Destination: second.Prefix, Source: b, Metric: defaultIPv6Metric},
+		// the mirror copies no unicast route at another metric
+		{Destination: second.Prefix, Source: c, Metric: defaultIPv6Metric - 1},
 	}
 	got := sourcedPeerRules([]schema.Prefix{first, second}, map[netip.Prefix]struct{}{a: {}, b: {}, c: {}}, desired, nil, 201)
 	want := []Rule{sourcedPeerRule(first, a, 201), sourcedPeerRule(first, c, 201), sourcedPeerRule(second, b, 201)}
@@ -317,8 +321,10 @@ func (f *sourcedRouteReplies) execute(kind, flags uint16, body []byte) ([]netlin
 
 func TestSourcedRouteViewUsesSecondTableAndKeepsForeign(t *testing.T) {
 	conn := &sourcedRouteReplies{fakeNetlink: &fakeNetlink{}}
-	plat := &netlinkPlatform{table: Table{ID: 200, Proto: DefaultProtocol}, index: 7, conn: conn}
-	route := Route{Destination: netip.MustParsePrefix("2001:db8::/32"), Source: netip.MustParsePrefix("2001:db8:aa::/64"), Metric: 42}
+	plat := &netlinkPlatform{table: Table{ID: 200, Proto: DefaultProtocol,
+		Sourced: &Sourced{To: []schema.Prefix{schema.MustPrefix("2001:db8::/32")}, ID: 201}},
+		index: 7, conn: conn}
+	route := Route{Destination: netip.MustParsePrefix("2001:db8::/32"), Source: netip.MustParsePrefix("2001:db8:aa::/64"), Metric: defaultIPv6Metric}
 	view := plat.sourcedRouteView(201)
 	foreign := view.routeMessage(Route{Destination: netip.MustParsePrefix("2001:db8:80::/96"), Metric: 42}, false)
 	foreign[5] = unix.RTPROT_STATIC
@@ -433,7 +439,7 @@ func TestSourcedInitialOccupancyRefusesForeignBeforeWrites(t *testing.T) {
 	}
 	conn.ruleReplies = []netlink.Message{owned}
 	view := plat.sourcedRouteView(201)
-	route := Route{Destination: destination.Prefix}
+	route := Route{Destination: destination.Prefix, Source: sourcedSourceRoots[0], Metric: defaultIPv6Metric}
 	foreign := view.routeMessage(route, false)
 	foreign[5] = unix.RTPROT_STATIC
 	conn.routeReplies = []netlink.Message{{Kind: unix.RTM_NEWROUTE, Data: foreign}}
@@ -509,7 +515,7 @@ func TestSourcedStartupExcludesExistingTunFromCapacity(t *testing.T) {
 func TestSourcedStartupReadsOwnershipBeforeAnyKernelWrite(t *testing.T) {
 	destination := schema.MustPrefix("2001:db8:80::/96")
 	table := Table{ID: 200, Proto: DefaultProtocol, Sourced: &Sourced{To: []schema.Prefix{destination}, ID: 201}}
-	route := Route{Destination: destination.Prefix, Throw: true}
+	route := Route{Destination: destination.Prefix, Source: sourcedSourceRoots[0], Metric: holdMetric, Throw: true}
 	for _, tc := range []struct {
 		name, refusal string
 		foreignRoute  bool

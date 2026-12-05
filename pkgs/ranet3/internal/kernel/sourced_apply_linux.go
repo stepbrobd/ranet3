@@ -167,10 +167,16 @@ func (p *netlinkPlatform) mirrorSourced(r *Reconciler, desired []Route) (err err
 		return fmt.Errorf("sourced table %d holds %d foreign routes", key.ID, foreign)
 	}
 	if p.sourcedVerified && sameSourcedMembers(held, wanted) {
+		p.sourcedWritten = SchemaPrefixes(key.To)
 		return nil
 	}
 	if err := p.disarmSourcedPeers(r); err != nil {
 		return err
+	}
+	for _, destination := range key.To {
+		if !slices.Contains(p.sourcedWritten, destination.Prefix) {
+			p.sourcedWritten = append(p.sourcedWritten, destination.Prefix)
+		}
 	}
 	var anchors []Route
 	for _, route := range held {
@@ -239,6 +245,7 @@ func (p *netlinkPlatform) mirrorSourced(r *Reconciler, desired []Route) (err err
 			}
 		}
 	}
+	p.sourcedWritten = SchemaPrefixes(key.To)
 	return nil
 }
 
@@ -500,6 +507,8 @@ func (p *netlinkPlatform) withdrawSourcedAdmission(r *Reconciler) (safe bool, er
 		debts = append(debts, fmt.Errorf("read back sourced mirror withdrawal: %w", readErr))
 	} else if len(remaining) != 0 {
 		debts = append(debts, fmt.Errorf("%d sourced mirror routes remain after withdrawal", len(remaining)))
+	} else {
+		p.sourcedWritten = nil
 	}
 	return true, errors.Join(debts...)
 }

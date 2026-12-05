@@ -671,7 +671,11 @@ sources become two fixed nonzero source roots. Other source prefixes stay whole.
 This avoids Linux's plain-sibling miss without deriving expansion from link
 state or foreign routes. Replacements withdraw positive pair admission, anchor
 each old sourced destination, remove all source siblings, then remove the
-anchors before installing and checking the replacement.
+anchors before installing and checking the replacement. An entry in the sourced
+table is the daemon's only where the mirror could have written exactly that
+entry, at a nondefault destination meeting one the key names, or one an earlier
+key named until its entries are retired. Startup and reload refuse any other
+route there, and no withdrawal deletes it.
 
 Nondefault sourced IPv6 entries never enter the ordinary mesh table, whether the
 key is on or off. Unsupported forwarded sources and unmarked tun ingress keep

@@ -46,6 +46,10 @@ type netlinkPlatform struct {
 	// without withdrawing already admitted pairs.
 	sourcedStarted  bool
 	sourcedVerified bool
+	// sourcedWritten holds the destinations of each key whose mirror entries
+	// this platform may have written and not yet seen replaced or withdrawn,
+	// so a retable keeps them owned. Only the reconcile loop uses it.
+	sourcedWritten []netip.Prefix
 	// sourcedPeers journals unguarded owned admissions and writes whose
 	// acknowledgement or readback may be lost. Only the reconcile loop uses it.
 	sourcedPeers []Rule

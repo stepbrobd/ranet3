@@ -180,7 +180,7 @@ func TestNetlinkSourcedInitialOccupancyRefusesForeignAndAdoptsOwn(t *testing.T) 
 	}
 	t.Cleanup(func() { _ = plat.DelRule(standing) })
 	foreign := foreignTable(plat.conn.(*nlConn), 201, plat.index)
-	route := Route{Destination: destination.Prefix, Throw: true}
+	route := Route{Destination: destination.Prefix, Source: sourcedSourceRoots[0], Metric: holdMetric, Throw: true}
 	if err := foreign.AddRoute(route); err != nil {
 		t.Fatalf("seed a foreign mirror occupant: %v", err)
 	}
