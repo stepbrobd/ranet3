@@ -19,6 +19,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/statefile"
 	"ranet3.com/pkgs/ranet3/trust"
 )
@@ -70,7 +71,7 @@ func trustSignCommand() *cobra.Command {
 
 func trustSignWithPublish(publish func(string, []byte, fs.FileMode) error) *cobra.Command {
 	var admin adminSelection
-	var keyPath, previousPath, backup, output string
+	var keyPath, previousPath, backup, output, configPath string
 	var burn uint64
 	command := &cobra.Command{
 		Use:   "sign <document.json>",
@@ -95,6 +96,11 @@ func trustSignWithPublish(publish func(string, []byte, fs.FileMode) error) *cobr
 			signer, key, err := state.signer(keyPath)
 			if err != nil {
 				return err
+			}
+			if configPath != "" {
+				if err := configuredSigner(configPath, key); err != nil {
+					return err
+				}
 			}
 			parent, err := trust.ReadSignedFile(previousPath, state.authorities)
 			if err != nil {
@@ -128,6 +134,8 @@ func trustSignWithPublish(publish func(string, []byte, fs.FileMode) error) *cobr
 	command.Flags().StringVar(&backup, "backup", "", "Directory of the second publisher copy instead of the recorded one")
 	command.Flags().StringVar(&output, "out", "", "Signed output file instead of the recorded output directory")
 	command.Flags().Uint64Var(&burn, "burn-through", 0, "Highest uncertain or forked height to skip")
+	command.Flags().StringVar(&configPath, "config", "", "Node configuration whose auth.authority must list the signer")
+	command.MarkFlagFilename("config")
 	command.RegisterFlagCompletionFunc("burn-through", func(*cobra.Command, []string, string) ([]string, cobra.ShellCompDirective) {
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	})
@@ -322,6 +330,25 @@ func (m meshState) signer(keyPath string) (crypto.Signer, trust.AuthorityKey, er
 		return nil, trust.AuthorityKey{}, fmt.Errorf("%s: key is not an authority of %s", keyPath, m.dir)
 	}
 	return signer, key, nil
+}
+
+// configuredSigner refuses a signer that the named node configuration does not
+// list in auth.authority, whose nodes would refuse what it signs
+func configuredSigner(path string, key trust.AuthorityKey) error {
+	loaded, err := config.Load(path)
+	if err != nil {
+		return err
+	}
+	for _, text := range loaded.Auth.Authority {
+		listed, err := trust.ParseAuthorityKey(text)
+		if err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if bytes.Equal(listed.DER, key.DER) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%s: auth.authority does not list the signer", path)
 }
 
 type meshCreation struct {

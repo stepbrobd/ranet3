@@ -540,6 +540,46 @@ func TestTrustSignLeavesDaemonState(t *testing.T) {
 	}
 }
 
+func TestTrustSignChecksConfiguredAuthority(t *testing.T) {
+	keyPath, input, public := trustSigningFixture(t)
+	paths := publisherTestArgs(t)
+	directory := t.TempDir()
+	parent := filepath.Join(directory, "parent.cose")
+	output := filepath.Join(directory, "successor.cose")
+	if _, _, err := runTrustAtPublisher(paths, "trust", "init", "--key", keyPath, "--out", parent, input); err != nil {
+		t.Fatal(err)
+	}
+	_, other := writeTrustTestKey(t, filepath.Join(directory, "other.pem"), 0x43)
+	configPath := filepath.Join(directory, "trust.toml")
+	configure := func(authority string) {
+		t.Helper()
+		configuration := fmt.Sprintf("node = \"example/laptop\"\n[auth]\nkey = \"key.pem\"\ntrust = \"trust.cose\"\nauthority = [%q]\n[link]\nport = 13000\nendpoints = [{serial = \"0\", family = \"ip4\"}]\n[dial]\nall = true\n", authority)
+		if err := os.WriteFile(configPath, []byte(configuration), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sign := []string{"trust", "sign", "--key", keyPath, "--previous", parent, "--config", configPath, "--out", output, input}
+	configure(other)
+	out, stderr, err := runTrustAtPublisher(paths, sign...)
+	if err == nil || out != "" || stderr != configPath+": auth.authority does not list the signer\n" {
+		t.Fatalf("signed for nodes that refuse the signer: stdout %q, stderr %q, error %v", out, stderr, err)
+	}
+	if err := os.WriteFile(configPath, []byte("not valid configuration"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err = runTrustAtPublisher(paths, sign...)
+	if err == nil || out != "" || !strings.Contains(stderr, configPath) {
+		t.Fatalf("sign ignored an invalid named configuration: stdout %q, stderr %q, error %v", out, stderr, err)
+	}
+	if _, err := os.Lstat(output); !os.IsNotExist(err) {
+		t.Fatalf("a refused signer left output: %v", err)
+	}
+	configure(public)
+	if out, stderr, err := runTrustAtPublisher(paths, sign...); err != nil || out != "" || !strings.HasPrefix(stderr, "height 2\n") {
+		t.Fatalf("sign for nodes listing the signer: stdout %q, stderr %q, error %v", out, stderr, err)
+	}
+}
+
 func TestTrustReadRefusalClasses(t *testing.T) {
 	path, _ := trustVector(t)
 	for _, verb := range []string{"show", "verify"} {

@@ -190,14 +190,14 @@ files of the same signed format at startup and reload, as
 describes. [Trust order](trust.md#order-and-refusals) describes what the daemon
 takes.
 
-| Command                      | Help                                               | Flags                                                                                       |
-| ---------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| `key generate`               | Generate an authority key                          | `--type`, `--out`                                                                           |
-| `trust show <signed file>`   | Show a verified trust document                     | `--authority`, `--config`, `--mesh`                                                         |
-| `trust verify <signed file>` | Verify a signed trust document                     | `--authority`, `--config`                                                                   |
-| `trust init <document.json>` | Sign a new mesh trust document                     | `--mesh`, `--admin-dir`, `--type`, `--key`, `--authority`, `--backup`, `--out-dir`, `--out` |
-| `trust sign <document.json>` | Sign a successor trust document                    | `--mesh`, `--admin-dir`, `--previous`, `--key`, `--backup`, `--out`, `--burn-through`       |
-| `trust reset`                | Replace the stopped daemon's stored trust snapshot | `--digest`, `--config`, `--state-dir`                                                       |
+| Command                      | Help                                               | Flags                                                                                             |
+| ---------------------------- | -------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `key generate`               | Generate an authority key                          | `--type`, `--out`                                                                                 |
+| `trust show <signed file>`   | Show a verified trust document                     | `--authority`, `--config`, `--mesh`                                                               |
+| `trust verify <signed file>` | Verify a signed trust document                     | `--authority`, `--config`                                                                         |
+| `trust init <document.json>` | Sign a new mesh trust document                     | `--mesh`, `--admin-dir`, `--type`, `--key`, `--authority`, `--backup`, `--out-dir`, `--out`       |
+| `trust sign <document.json>` | Sign a successor trust document                    | `--mesh`, `--admin-dir`, `--previous`, `--key`, `--backup`, `--out`, `--burn-through`, `--config` |
+| `trust reset`                | Replace the stopped daemon's stored trust snapshot | `--digest`, `--config`, `--state-dir`                                                             |
 
 - `key generate` requires `--type` (`ed25519`, `p256` or `p384`) and `--out`. It
   writes a new PKCS8 PEM private key at mode 0600 without replacing a file, then
@@ -236,7 +236,8 @@ takes.
   with the admin state's signer, or with `--key` when its public half is one of
   the mesh's authorities. `--backup` names the second copy for one call in place
   of the recorded one, and `--out` a signed file in place of the recorded output
-  directory.
+  directory. `--config` names a node configuration and refuses a signer its
+  `auth.authority` does not list.
 - Both compare the authored bytes against the canonical render and self-verify
   the signed output. [Publisher state](trust.md#publisher-state) specifies
   durable issuance, identical retries, `--burn-through` and recovery. Neither

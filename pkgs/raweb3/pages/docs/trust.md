@@ -117,8 +117,10 @@ exists only in `authority.key`, so copy it once to offline storage, as init's
 notice says. Neither the admin state nor the backup copies it. With `--key` the
 key stays where it is, and each `trust sign` names it with `--key`.
 `trust sign --key` accepts a key whose public half the admin state lists and
-refuses any other. `trust init --authority` lists another signer's public key,
-whose private half is kept apart.
+refuses any other. `trust sign --config` also refuses a signer that a node
+configuration's `auth.authority` does not list, since its nodes would refuse the
+snapshot. `trust init --authority` lists another signer's public key, whose
+private half is kept apart.
 
 What recovery takes depends on what is lost:
 
