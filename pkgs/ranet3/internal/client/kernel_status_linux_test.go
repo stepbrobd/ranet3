@@ -7,9 +7,13 @@ package client
 
 import (
 	"context"
+	"net/netip"
 	"os"
+	"reflect"
 	"testing"
 
+	"ranet3.com/pkgs/ranet3/control"
+	"ranet3.com/pkgs/ranet3/internal/config"
 	"ranet3.com/pkgs/ranet3/internal/kernel"
 	"ranet3.com/pkgs/ranet3/internal/kernel/kerneltest"
 	"ranet3.com/pkgs/ranet3/internal/netnstest"
@@ -65,5 +69,47 @@ func TestReconcilerOfCountsTheDownAndDropsItForTheOperatorsStop(t *testing.T) {
 	}
 	if extra, _ := kerneltest.NotDownSet(dumped, nil); len(extra) != 0 {
 		t.Errorf("the operator's stop left the rules %+v", extra)
+	}
+}
+
+func TestReconcilerOfStatusNamesResolvers(t *testing.T) {
+	if os.Getuid() != 0 {
+		t.Skip("the reconciler's netlink writes need root on linux")
+	}
+	ns := netnstest.StartThread(t)
+	c, _, _, _ := reloadOf(t, func(*config.Config) {})
+	want := []control.KernelResolver{{Link: "uplink", Address: "203.0.113.53"}}
+	runtime := c.KernelRuntime()
+	runtime.Interface = "lo"
+	runtime.Network = func() kernel.NetworkState { return kernel.NetworkState{} }
+	runtime.Sessions = func() int { return 1 }
+	runtime.Resolvers = func() ([]kernel.LinkResolver, error) {
+		return []kernel.LinkResolver{{Link: "uplink", Address: netip.MustParseAddr("203.0.113.53")}}, nil
+	}
+	var routes *kernel.Reconciler
+	table := kernel.Table{ID: kernel.DefaultTable, Proto: kernel.DefaultProtocol}.WithMode(&kernel.ExitMode{Fallback: kernel.FallbackNone})
+	if err := ns.Do(func() (err error) {
+		routes, err = kernel.New(table, runtime, netstack.NewRouteTable())
+		return err
+	}); err != nil {
+		t.Fatalf("build the reconciler: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	runner := netnstest.JoinThread(t, ns.Path)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := runner.Do(func() error { return routes.Run(ctx) }); err != nil {
+			t.Errorf("run the reconciler: %v", err)
+		}
+	}()
+	t.Cleanup(func() { routes.DropHold(); cancel(); <-done })
+	c.SetReconciler(ReconcilerOf(routes))
+	waitFor(t, convergeBudget, "the reconciler to record the fallback switch", func() bool {
+		stats := routes.Stats()
+		return stats.Exit != nil && stats.Exit.Fallback != nil
+	})
+	if got := c.Status().Kernel.Exit.Fallback.Resolvers; !reflect.DeepEqual(got, want) {
+		t.Errorf("status names resolvers %v, want %v", got, want)
 	}
 }
