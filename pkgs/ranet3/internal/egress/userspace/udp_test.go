@@ -1920,11 +1920,11 @@ func TestPassBeforeANewDestinationsFirstDatagramKeepsIt(t *testing.T) {
 // two, the other port's, not port 53's shorter one from the later datagram
 // (RFC 4787 REQ-5 and REQ-5a)
 func TestMappingTimeOnlyGrows(t *testing.T) {
-	now := time.Unix(1_000_000, 0)
+	now := time.Minute
 	var m mapping
 	m.refresh(now, netip.AddrPortFrom(server4, 4000))
-	m.refresh(now.Add(time.Second), netip.AddrPortFrom(server4, 53))
-	if got, want := time.Duration(m.deadline.Load()-now.UnixNano()), mappingTimeout; got != want {
+	m.refresh(now+time.Second, netip.AddrPortFrom(server4, 53))
+	if got, want := time.Duration(m.deadline.Load())-now, mappingTimeout; got != want {
 		t.Errorf("a datagram to port 53 left the mapping %s past the earlier datagram, want %s", got, want)
 	}
 }

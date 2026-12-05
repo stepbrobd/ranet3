@@ -71,6 +71,10 @@ const (
 type udpRelay struct {
 	x   *Exit
 	now func() time.Time
+	// epoch is when the relay started, which every deadline counts from in
+	// nanoseconds. Sub compares the monotonic readings now and epoch carry, so
+	// no wall step moves a mapping's end (RFC 4787 REQ-5).
+	epoch time.Time
 	// drained is nil but in a test, which hands failed an answer of its own in
 	// place of whether the socket's queue held an error
 	drained func(queued bool) bool
@@ -122,8 +126,8 @@ type mapping struct {
 	port      uint16
 	receiving *net.UDPConn
 	// deadline is when the mapping ends once no destination of it is left, in
-	// unix nanoseconds: a sweep's spacing after it opened, or later where a
-	// hairpinned datagram moved it. Nothing coming in moves it.
+	// nanoseconds past the relay's epoch: a sweep's spacing after it opened, or
+	// later where a hairpinned datagram moved it. Nothing coming in moves it.
 	deadline atomic.Int64
 
 	mu           sync.RWMutex
@@ -198,7 +202,7 @@ const (
 )
 
 func newUDPRelay(x *Exit) *udpRelay {
-	u := &udpRelay{x: x, now: time.Now, mappings: map[netip.AddrPort][]*mapping{}, ports: map[netip.AddrPort]*mapping{}}
+	u := &udpRelay{x: x, now: time.Now, epoch: time.Now(), mappings: map[netip.AddrPort][]*mapping{}, ports: map[netip.AddrPort]*mapping{}}
 	if runtime.GOOS == "darwin" {
 		u.boundMTU = socketBoundMTU
 	}
@@ -388,9 +392,15 @@ func timeoutFor(to netip.AddrPort) time.Duration {
 	return mappingTimeout
 }
 
-// refresh keeps m at least to's time past now
-func (m *mapping) refresh(now time.Time, to netip.AddrPort) {
-	next := now.Add(timeoutFor(to)).UnixNano()
+// elapsed is the time past epoch on the monotonic clock, the scale of every
+// deadline
+func (u *udpRelay) elapsed() time.Duration {
+	return u.now().Sub(u.epoch)
+}
+
+// refresh keeps m at least to's time past now, the relay's elapsed time
+func (m *mapping) refresh(now time.Duration, to netip.AddrPort) {
+	next := int64(now + timeoutFor(to))
 	for {
 		old := m.deadline.Load()
 		if next <= old || m.deadline.CompareAndSwap(old, next) {
@@ -494,7 +504,7 @@ func (u *udpRelay) mapping(leaf netip.AddrPort, source netip.Addr) (*mapping, bo
 		return nil, false, socketReason(err)
 	}
 	m = &mapping{leaf: leaf, source: source, port: uint16(receiving.LocalAddr().(*net.UDPAddr).Port), receiving: receiving, destinations: map[netip.AddrPort]*destination{}}
-	m.deadline.Store(u.now().Add(mappingSweep).UnixNano())
+	m.deadline.Store(int64(u.elapsed() + mappingSweep))
 	u.mappings[leaf] = append(slices.Clip(u.mappings[leaf]), m)
 	u.ports[m.external()] = m
 	u.readers.Add(1)
@@ -548,7 +558,7 @@ func (u *udpRelay) destination(m *mapping, to netip.AddrPort) (dst *destination,
 		return nil, false, false, err
 	}
 	dst = &destination{to: to, conn: conn}
-	dst.deadline.Store(u.now().Add(mappingSweep).UnixNano())
+	dst.deadline.Store(int64(u.elapsed() + mappingSweep))
 	m.destinations[to] = dst
 	u.readers.Add(1)
 	go u.read(m, conn, dst)
@@ -734,7 +744,7 @@ func (u *udpRelay) send(raw []byte, d datagram, dst *destination, dontFragment b
 			end, mtu = u.failed(dst, raw, d, err, 0, dontFragment)
 		}
 	}
-	before := dst.deadline.Swap(u.now().Add(timeoutFor(d.to)).UnixNano())
+	before := dst.deadline.Swap(int64(u.elapsed() + timeoutFor(d.to)))
 	for writes := 1; end == writeAgain; writes++ {
 		_, err := dst.conn.Write(d.payload())
 		if err == nil {
@@ -1301,7 +1311,7 @@ func (u *udpRelay) hairpin(raw []byte, d datagram) {
 		u.refuse(raw, reason)
 		return
 	}
-	sender.refresh(u.now(), d.to)
+	sender.refresh(u.elapsed(), d.to)
 	from := sender.external()
 	sender.hairpinTo(d.to)
 	if !target.admits(from.Addr()) {
@@ -1711,11 +1721,13 @@ func moved(checksum uint16, from, to []byte) uint16 {
 	return checksum
 }
 
-// expire ends each destination past its time at now, and each mapping left
-// with none whose own deadline is past too, so a mapping ends with the last of
-// its destinations and its hairpinned datagrams
-func (u *udpRelay) expire(now time.Time) {
-	at := now.UnixNano()
+// expire ends each destination past its time, and each mapping left with none
+// whose own deadline is past too, so a mapping ends with the last of its
+// destinations and its hairpinned datagrams. It reads the relay's clock, which
+// set every deadline, and not the sweep's time, which may carry a wall reading
+// alone.
+func (u *udpRelay) expire(_ time.Time) {
+	at := int64(u.elapsed())
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for _, mappings := range u.mappings {
