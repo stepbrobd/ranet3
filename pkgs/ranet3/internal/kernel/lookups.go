@@ -93,7 +93,8 @@ func (r *Reconciler) lookUp(network passNetwork) error {
 		if !r.installed[hold] {
 			continue
 		}
-		if address, ok := lookupAddress(hold.Destination, r.addresses, network.carved); ok {
+		// the tun's listed addresses, another writer's among them, since local answers each
+		if address, ok := lookupAddress(hold.Destination, r.tun, network.carved); ok {
 			asked = append(asked, Lookup{Family: familyOf(address), Prefix: hold.Destination, Address: address})
 			reads = append(reads, RouteRead{Destination: address})
 		}

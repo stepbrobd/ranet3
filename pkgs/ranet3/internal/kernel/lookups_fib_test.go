@@ -152,3 +152,30 @@ func TestFIBPlatformAsksTheOverlayAloneAndJudgesByRoute(t *testing.T) {
 		t.Errorf("the events are %q, want %q", got, want)
 	}
 }
+
+// An address the tun holds inside a hold, though the table assigns none, as
+// darwin's root rigs assign theirs through the platform, is answered by the
+// host's own route on lo0 ahead of the hold. A pass asks into each hold past
+// the tun's addresses and stands.
+func TestPassAsksIntoTheHoldPastTheTunsAddresses(t *testing.T) {
+	reconciler, _, covering := rejectingHarness(t, nil, coverAddresses...)
+	k := &fibLookingKernel{rejectingKernel: covering, tun: reconciler.rt.Interface}
+	reconciler.use(k)
+	reconciler.rules = nil
+	k.answer = func(read RouteRead) BatchAnswer {
+		if slices.ContainsFunc(coverAddresses, func(held netip.Prefix) bool { return held.Addr() == read.Destination }) {
+			return endedAt(netip.PrefixFrom(read.Destination, read.Destination.BitLen()).String(), Loopback, netip.Addr{}, false)
+		}
+		if read.Destination.Is4() {
+			return endedAt("192.0.2.0/24", Loopback, addr("127.0.0.1"), true)
+		}
+		return endedAt("3fff:c::/32", Loopback, netip.IPv6Loopback(), true)
+	}
+	if err := reconciler.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	want := []RouteRead{{Destination: addr("192.0.2.2")}, {Destination: addr("3fff:c:0:1::")}}
+	if len(k.asked) != 1 || !slices.Equal(k.asked[0], want) {
+		t.Errorf("the pass asked %v, want %v", k.asked, want)
+	}
+}
