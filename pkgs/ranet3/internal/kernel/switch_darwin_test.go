@@ -245,7 +245,7 @@ func TestDarwinSwitchCrashHelper(t *testing.T) {
 // route announces is refused at its hold. A link whose connected network is
 // a prefix of the overlay carves it, so no hold goes in there and that link
 // carries the prefix's traffic. Another program's route inside a hold reads as
-// taken, and its removal ends it. With the session gone past the capture's
+// taken and fails the pass, and its removal ends it. With the session gone past the capture's
 // grace no half is left, every unbound send beyond the connected networks is
 // refused with ENETUNREACH and the switch reports holding. The stop removes
 // the rejects and the holds.
@@ -342,7 +342,9 @@ func TestDarwinSwitchPassesThenHolds(t *testing.T) {
 			}
 			taking = append(taking, inside)
 		}
-		rig.pass(t, "the pass with another program's routes inside the holds")
+		if err := rig.reconcile.reconcile(); err == nil {
+			t.Fatal("the pass with another program's routes inside the holds reported success, want its taken lookups to fail it")
+		}
 		for _, lookup := range rig.reconcile.Stats().Lookups {
 			if !lookup.Taken || !strings.Contains(lookup.Answer, other) {
 				t.Errorf("the lookup of %s inside %s reads %+v, want it taken by %s", lookup.Address, lookup.Prefix, lookup, other)
